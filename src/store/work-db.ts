@@ -1,0 +1,507 @@
+import { mkdirSync } from 'node:fs';
+import { dirname } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import {
+  assertSafeRepoPath,
+  autonomySchema,
+  quietHoursSchema,
+  shouldAutoPromote,
+  type ProjectAutonomy,
+  type QuietHours,
+  type TaskCategory,
+  type TaskRisk,
+} from '../domain/autonomy.ts';
+import type { TaskKind, WorkerName } from '../domain/budget.ts';
+
+export const TASK_STATUSES = [
+  'proposed',
+  'ready',
+  'running',
+  'review',
+  'done',
+  'rejected',
+  'failed',
+] as const;
+export type TaskStatus = (typeof TASK_STATUSES)[number];
+
+export interface ProjectRecord {
+  readonly id: string;
+  readonly repoPath: string;
+  readonly defaultBranch: string;
+  readonly priority: number;
+  readonly concurrency: number;
+  readonly testCommand: string | null;
+  readonly lintCommand: string | null;
+  readonly slackChannel: string | null;
+  readonly quietHours: QuietHours | null;
+  readonly autonomy: ProjectAutonomy;
+  readonly enabled: boolean;
+  readonly sourceManifest: string | null;
+  readonly lastScannedAt: string | null;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export interface UpsertProjectInput {
+  readonly id: string;
+  readonly repoPath: string;
+  readonly defaultBranch: string;
+  readonly priority: number;
+  readonly concurrency: number;
+  readonly testCommand: string | null;
+  readonly lintCommand: string | null;
+  readonly slackChannel: string | null;
+  readonly quietHours: QuietHours | null;
+  readonly autonomy: ProjectAutonomy;
+  readonly enabled: boolean;
+  readonly sourceManifest: string | null;
+}
+
+export interface TaskRecord {
+  readonly id: number;
+  readonly projectId: string;
+  readonly title: string;
+  readonly description: string;
+  readonly kind: TaskKind;
+  readonly category: TaskCategory;
+  readonly risk: TaskRisk;
+  readonly priority: number;
+  readonly status: TaskStatus;
+  readonly preferredWorker: WorkerName | null;
+  readonly assignedWorker: WorkerName | null;
+  readonly orchestrator: string | null;
+  readonly pardevRun: string | null;
+  readonly pardevTask: string | null;
+  readonly branch: string | null;
+  readonly worktreePath: string | null;
+  readonly resultSummary: string | null;
+  readonly verificationSummary: string | null;
+  readonly createdBy: string;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+  readonly startedAt: string | null;
+  readonly finishedAt: string | null;
+}
+
+export interface CreateTaskInput {
+  readonly projectId: string;
+  readonly title: string;
+  readonly description: string;
+  readonly kind: TaskKind;
+  readonly category: TaskCategory;
+  readonly risk: TaskRisk;
+  readonly priority: number;
+  readonly proposed: boolean;
+  readonly preferredWorker?: WorkerName | null;
+  readonly createdBy: string;
+}
+
+export interface RunningMeta {
+  readonly worker: WorkerName;
+  readonly orchestrator: string;
+  readonly pardevRun: string;
+  readonly pardevTask: string;
+  readonly branch: string;
+  readonly worktreePath: string;
+}
+
+export interface FinishMeta {
+  readonly status: 'review' | 'done' | 'failed';
+  readonly resultSummary: string;
+  readonly verificationSummary: string;
+  readonly exitCode: number;
+  readonly diffStat: string;
+}
+
+const SCHEMA_SQL = `
+CREATE TABLE IF NOT EXISTS projects (
+  id TEXT PRIMARY KEY,
+  repo_path TEXT NOT NULL,
+  default_branch TEXT NOT NULL DEFAULT 'main',
+  priority INTEGER NOT NULL DEFAULT 50,
+  concurrency INTEGER NOT NULL DEFAULT 1,
+  test_command TEXT,
+  lint_command TEXT,
+  slack_channel TEXT,
+  quiet_hours_json TEXT,
+  autonomy_json TEXT NOT NULL,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  source_manifest TEXT,
+  last_scanned_at TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS tasks (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  title TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  kind TEXT NOT NULL DEFAULT 'implement',
+  category TEXT NOT NULL DEFAULT 'feature',
+  risk TEXT NOT NULL DEFAULT 'medium',
+  priority INTEGER NOT NULL DEFAULT 50,
+  status TEXT NOT NULL DEFAULT 'ready',
+  preferred_worker TEXT,
+  assigned_worker TEXT,
+  orchestrator TEXT,
+  pardev_run TEXT,
+  pardev_task TEXT,
+  branch TEXT,
+  worktree_path TEXT,
+  result_summary TEXT,
+  verification_summary TEXT,
+  created_by TEXT NOT NULL DEFAULT 'user',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  started_at TEXT,
+  finished_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS runs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  task_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+  worker TEXT NOT NULL,
+  orchestrator TEXT NOT NULL,
+  started_at TEXT NOT NULL,
+  finished_at TEXT,
+  exit_code INTEGER,
+  diff_stat TEXT,
+  notes TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_tasks_status_priority ON tasks(status, priority DESC, id ASC);
+CREATE INDEX IF NOT EXISTS idx_tasks_project_status ON tasks(project_id, status);
+`;
+
+function str(value: unknown): string {
+  return typeof value === 'string' ? value : '';
+}
+
+function optStr(value: unknown): string | null {
+  return typeof value === 'string' && value.length > 0 ? value : null;
+}
+
+function num(value: unknown): number {
+  return typeof value === 'number' ? value : Number(value ?? 0);
+}
+
+function mapProject(row: Record<string, unknown>): ProjectRecord {
+  const quietRaw = optStr(row.quiet_hours_json);
+  return {
+    id: str(row.id),
+    repoPath: str(row.repo_path),
+    defaultBranch: str(row.default_branch),
+    priority: num(row.priority),
+    concurrency: num(row.concurrency),
+    testCommand: optStr(row.test_command),
+    lintCommand: optStr(row.lint_command),
+    slackChannel: optStr(row.slack_channel),
+    quietHours: quietRaw ? quietHoursSchema.parse(JSON.parse(quietRaw)) : null,
+    autonomy: autonomySchema.parse(JSON.parse(str(row.autonomy_json))),
+    enabled: num(row.enabled) === 1,
+    sourceManifest: optStr(row.source_manifest),
+    lastScannedAt: optStr(row.last_scanned_at),
+    createdAt: str(row.created_at),
+    updatedAt: str(row.updated_at),
+  };
+}
+
+function mapTask(row: Record<string, unknown>): TaskRecord {
+  return {
+    id: num(row.id),
+    projectId: str(row.project_id),
+    title: str(row.title),
+    description: str(row.description),
+    kind: str(row.kind) as TaskKind,
+    category: str(row.category) as TaskCategory,
+    risk: str(row.risk) as TaskRisk,
+    priority: num(row.priority),
+    status: str(row.status) as TaskStatus,
+    preferredWorker: optStr(row.preferred_worker) as WorkerName | null,
+    assignedWorker: optStr(row.assigned_worker) as WorkerName | null,
+    orchestrator: optStr(row.orchestrator),
+    pardevRun: optStr(row.pardev_run),
+    pardevTask: optStr(row.pardev_task),
+    branch: optStr(row.branch),
+    worktreePath: optStr(row.worktree_path),
+    resultSummary: optStr(row.result_summary),
+    verificationSummary: optStr(row.verification_summary),
+    createdBy: str(row.created_by),
+    createdAt: str(row.created_at),
+    updatedAt: str(row.updated_at),
+    startedAt: optStr(row.started_at),
+    finishedAt: optStr(row.finished_at),
+  };
+}
+
+export class WorkDb {
+  private readonly db: DatabaseSync;
+  private readonly protectedPaths: readonly string[];
+
+  constructor(dbPath: string, protectedPaths: readonly string[] = []) {
+    mkdirSync(dirname(dbPath), { recursive: true, mode: 0o700 });
+    this.protectedPaths = protectedPaths;
+    this.db = new DatabaseSync(dbPath);
+    this.db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
+    this.db.exec(SCHEMA_SQL);
+  }
+
+  close(): void {
+    this.db.close();
+  }
+
+  upsertProject(input: UpsertProjectInput, now: Date = new Date()): ProjectRecord {
+    const safePath = assertSafeRepoPath(input.repoPath, this.protectedPaths);
+    const ts = now.toISOString();
+    this.db
+      .prepare(
+        `INSERT INTO projects (
+          id, repo_path, default_branch, priority, concurrency, test_command, lint_command,
+          slack_channel, quiet_hours_json, autonomy_json, enabled, source_manifest, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          repo_path = excluded.repo_path,
+          default_branch = excluded.default_branch,
+          priority = excluded.priority,
+          concurrency = excluded.concurrency,
+          test_command = excluded.test_command,
+          lint_command = excluded.lint_command,
+          slack_channel = excluded.slack_channel,
+          quiet_hours_json = excluded.quiet_hours_json,
+          autonomy_json = excluded.autonomy_json,
+          enabled = excluded.enabled,
+          source_manifest = excluded.source_manifest,
+          updated_at = excluded.updated_at`,
+      )
+      .run(
+        input.id,
+        safePath,
+        input.defaultBranch,
+        input.priority,
+        input.concurrency,
+        input.testCommand,
+        input.lintCommand,
+        input.slackChannel,
+        input.quietHours ? JSON.stringify(input.quietHours) : null,
+        JSON.stringify(input.autonomy),
+        input.enabled ? 1 : 0,
+        input.sourceManifest,
+        ts,
+        ts,
+      );
+    const record = this.getProject(input.id);
+    if (!record) throw new Error(`Failed to read project after upsert: ${input.id}`);
+    return record;
+  }
+
+  getProject(id: string): ProjectRecord | null {
+    const row = this.db.prepare('SELECT * FROM projects WHERE id = ?').get(id) as
+      | Record<string, unknown>
+      | undefined;
+    return row ? mapProject(row) : null;
+  }
+
+  listProjects(): readonly ProjectRecord[] {
+    const rows = this.db
+      .prepare('SELECT * FROM projects ORDER BY enabled DESC, priority DESC, id ASC')
+      .all() as Record<string, unknown>[];
+    return rows.map(mapProject);
+  }
+
+  setProjectEnabled(id: string, enabled: boolean, now: Date = new Date()): ProjectRecord {
+    const res = this.db
+      .prepare('UPDATE projects SET enabled = ?, updated_at = ? WHERE id = ?')
+      .run(enabled ? 1 : 0, now.toISOString(), id);
+    if (res.changes === 0) throw new Error(`Project not found: ${id}`);
+    const updated = this.getProject(id);
+    if (!updated) throw new Error(`Project not found after update: ${id}`);
+    return updated;
+  }
+
+  touchProjectScanned(id: string, now: Date = new Date()): void {
+    this.db
+      .prepare('UPDATE projects SET last_scanned_at = ?, updated_at = ? WHERE id = ?')
+      .run(now.toISOString(), now.toISOString(), id);
+  }
+
+  createTask(input: CreateTaskInput, now: Date = new Date()): TaskRecord {
+    const project = this.getProject(input.projectId);
+    if (!project) throw new Error(`Unknown project: ${input.projectId}`);
+
+    const initialStatus: TaskStatus = !input.proposed
+      ? 'ready'
+      : shouldAutoPromote({ risk: input.risk, category: input.category }, project.autonomy)
+        ? 'ready'
+        : 'proposed';
+
+    const ts = now.toISOString();
+    const res = this.db
+      .prepare(
+        `INSERT INTO tasks (
+          project_id, title, description, kind, category, risk, priority, status,
+          preferred_worker, created_by, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        input.projectId,
+        input.title.trim(),
+        input.description.trim(),
+        input.kind,
+        input.category,
+        input.risk,
+        input.priority,
+        initialStatus,
+        input.preferredWorker ?? null,
+        input.createdBy,
+        ts,
+        ts,
+      );
+    const created = this.getTask(Number(res.lastInsertRowid));
+    if (!created) throw new Error('Failed to load task after insert');
+    return created;
+  }
+
+  getTask(id: number): TaskRecord | null {
+    const row = this.db.prepare('SELECT * FROM tasks WHERE id = ?').get(id) as
+      | Record<string, unknown>
+      | undefined;
+    return row ? mapTask(row) : null;
+  }
+
+  listTasks(filter?: {
+    readonly projectId?: string;
+    readonly status?: TaskStatus;
+    readonly limit?: number;
+  }): readonly TaskRecord[] {
+    const clauses: string[] = [];
+    const params: (string | number)[] = [];
+    if (filter?.projectId) {
+      clauses.push('project_id = ?');
+      params.push(filter.projectId);
+    }
+    if (filter?.status) {
+      clauses.push('status = ?');
+      params.push(filter.status);
+    }
+    const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+    const limit = filter?.limit ? `LIMIT ${Math.max(1, Math.min(500, filter.limit))}` : '';
+    const rows = this.db
+      .prepare(`SELECT * FROM tasks ${where} ORDER BY priority DESC, id ASC ${limit}`)
+      .all(...params) as Record<string, unknown>[];
+    return rows.map(mapTask);
+  }
+
+  countRunningTasksByProject(projectId: string): number {
+    const row = this.db
+      .prepare("SELECT COUNT(*) AS cnt FROM tasks WHERE project_id = ? AND status = 'running'")
+      .get(projectId) as Record<string, unknown>;
+    return num(row.cnt);
+  }
+
+  countRunningTasksByWorker(worker: WorkerName): number {
+    const row = this.db
+      .prepare("SELECT COUNT(*) AS cnt FROM tasks WHERE assigned_worker = ? AND status = 'running'")
+      .get(worker) as Record<string, unknown>;
+    return num(row.cnt);
+  }
+
+  approveTask(id: number, now: Date = new Date()): TaskRecord {
+    const task = this.getTask(id);
+    if (!task) throw new Error(`Task not found: ${id}`);
+    if (task.status !== 'proposed' && task.status !== 'failed') {
+      throw new Error(`Task #${id} cannot be approved from status "${task.status}"`);
+    }
+    this.db
+      .prepare("UPDATE tasks SET status = 'ready', updated_at = ? WHERE id = ?")
+      .run(now.toISOString(), id);
+    return this.getTask(id)!;
+  }
+
+  rejectTask(id: number, reason: string, now: Date = new Date()): TaskRecord {
+    const task = this.getTask(id);
+    if (!task) throw new Error(`Task not found: ${id}`);
+    this.db
+      .prepare("UPDATE tasks SET status = 'rejected', result_summary = ?, updated_at = ? WHERE id = ?")
+      .run(reason, now.toISOString(), id);
+    return this.getTask(id)!;
+  }
+
+  markTaskDone(id: number, summary?: string, now: Date = new Date()): TaskRecord {
+    const task = this.getTask(id);
+    if (!task) throw new Error(`Task not found: ${id}`);
+    const ts = now.toISOString();
+    this.db
+      .prepare(
+        "UPDATE tasks SET status = 'done', result_summary = COALESCE(?, result_summary), finished_at = COALESCE(finished_at, ?), updated_at = ? WHERE id = ?",
+      )
+      .run(summary ?? null, ts, ts, id);
+    return this.getTask(id)!;
+  }
+
+  markTaskRunning(id: number, meta: RunningMeta, now: Date = new Date()): TaskRecord {
+    const task = this.getTask(id);
+    if (!task) throw new Error(`Task not found: ${id}`);
+    if (task.status !== 'ready') {
+      throw new Error(`Task #${id} must be "ready" before starting (got "${task.status}")`);
+    }
+    const ts = now.toISOString();
+    this.db
+      .prepare(
+        `UPDATE tasks SET
+          status = 'running', assigned_worker = ?, orchestrator = ?,
+          pardev_run = ?, pardev_task = ?, branch = ?, worktree_path = ?,
+          started_at = ?, updated_at = ?
+        WHERE id = ?`,
+      )
+      .run(
+        meta.worker,
+        meta.orchestrator,
+        meta.pardevRun,
+        meta.pardevTask,
+        meta.branch,
+        meta.worktreePath,
+        ts,
+        ts,
+        id,
+      );
+    this.db
+      .prepare('INSERT INTO runs (task_id, worker, orchestrator, started_at) VALUES (?, ?, ?, ?)')
+      .run(id, meta.worker, meta.orchestrator, ts);
+    return this.getTask(id)!;
+  }
+
+  markTaskFinished(id: number, meta: FinishMeta, now: Date = new Date()): TaskRecord {
+    const task = this.getTask(id);
+    if (!task) throw new Error(`Task not found: ${id}`);
+    const ts = now.toISOString();
+    this.db
+      .prepare(
+        `UPDATE tasks SET
+          status = ?, result_summary = ?, verification_summary = ?,
+          finished_at = ?, updated_at = ?
+        WHERE id = ?`,
+      )
+      .run(meta.status, meta.resultSummary, meta.verificationSummary, ts, ts, id);
+    this.db
+      .prepare(
+        `UPDATE runs SET finished_at = ?, exit_code = ?, diff_stat = ?, notes = ?
+        WHERE id = (SELECT id FROM runs WHERE task_id = ? ORDER BY id DESC LIMIT 1)`,
+      )
+      .run(ts, meta.exitCode, meta.diffStat, meta.verificationSummary, id);
+    return this.getTask(id)!;
+  }
+
+  autoPromotePending(now: Date = new Date()): readonly TaskRecord[] {
+    const proposed = this.listTasks({ status: 'proposed' });
+    const promoted: TaskRecord[] = [];
+    for (const task of proposed) {
+      const project = this.getProject(task.projectId);
+      if (!project) continue;
+      if (shouldAutoPromote({ risk: task.risk, category: task.category }, project.autonomy)) {
+        promoted.push(this.approveTask(task.id, now));
+      }
+    }
+    return promoted;
+  }
+}

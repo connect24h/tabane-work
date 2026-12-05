@@ -1,0 +1,14 @@
+node_modules/
+dist/
+coverage/
+.env
+.env.*
+*.key
+*.pem
+*.age
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+config.local.json
+secrets/

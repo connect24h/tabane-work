@@ -1,0 +1,55 @@
+{
+  "name": "tabane-work",
+  "version": "0.1.0",
+  "description": "Quota-aware project, task, and multi-CLI orchestration companion for tabane.",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22.5"
+  },
+  "bin": {
+    "tabane-work": "dist/tabane-work.mjs"
+  },
+  "files": [
+    "dist/tabane-work.mjs",
+    "examples/",
+    "scripts/install.sh",
+    "README.md",
+    "LICENSE",
+    "SECURITY.md"
+  ],
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "typecheck": "tsc",
+    "lint": "eslint .",
+    "test": "vitest run",
+    "coverage": "vitest run --coverage",
+    "audit:privacy": "node scripts/privacy-audit.mjs",
+    "check": "pnpm typecheck && pnpm lint && pnpm audit:privacy && pnpm test",
+    "prepack": "pnpm build"
+  },
+  "dependencies": {
+    "yaml": "^2.7.0",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "@types/node": "22.20.7",
+    "@vitest/coverage-v8": "5.1.2",
+    "esbuild": "0.28.2",
+    "eslint": "10.16.0",
+    "globals": "17.15.0",
+    "typescript": "6.0.3",
+    "typescript-eslint": "8.74.0",
+    "vitest": "5.1.2"
+  },
+  "packageManager": "pnpm@10.34.5",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/connect24h/tabane-work.git"
+  },
+  "homepage": "https://github.com/connect24h/tabane-work#readme",
+  "bugs": {
+    "url": "https://github.com/connect24h/tabane-work/issues"
+  }
+}

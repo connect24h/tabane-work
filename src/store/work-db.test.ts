@@ -1,0 +1,154 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { DEFAULT_AUTONOMY } from '../domain/autonomy.ts';
+import { WorkDb } from './work-db.ts';
+
+describe('WorkDb', () => {
+  let dir: string;
+  let db: WorkDb;
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'tabane-work-db-'));
+    db = new WorkDb(join(dir, 'work.db'), ['/tmp/protected-vault']);
+  });
+
+  afterEach(() => {
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('should upsert and list projects while rejecting protected paths', () => {
+    const project = db.upsertProject({
+      id: 'demo-app',
+      repoPath: '/tmp/demo-app',
+      defaultBranch: 'main',
+      priority: 80,
+      concurrency: 2,
+      testCommand: 'pnpm test',
+      lintCommand: 'pnpm lint',
+      slackChannel: 'C0000000000',
+      quietHours: { start: '24:00', end: '07:00' },
+      autonomy: DEFAULT_AUTONOMY,
+      enabled: true,
+      sourceManifest: '/tmp/manifests/demo-app.yaml',
+    });
+
+    expect(project.id).toBe('demo-app');
+    expect(db.listProjects()).toHaveLength(1);
+
+    expect(() =>
+      db.upsertProject({
+        id: 'vault',
+        repoPath: '/tmp/protected-vault',
+        defaultBranch: 'main',
+        priority: 50,
+        concurrency: 1,
+        testCommand: null,
+        lintCommand: null,
+        slackChannel: null,
+        quietHours: null,
+        autonomy: DEFAULT_AUTONOMY,
+        enabled: true,
+        sourceManifest: null,
+      }),
+    ).toThrow(/protected/i);
+  });
+
+  it('should auto-promote low-risk maintenance proposals and keep medium-risk proposals pending', () => {
+    db.upsertProject({
+      id: 'demo',
+      repoPath: '/tmp/demo',
+      defaultBranch: 'main',
+      priority: 70,
+      concurrency: 1,
+      testCommand: null,
+      lintCommand: null,
+      slackChannel: null,
+      quietHours: null,
+      autonomy: { ...DEFAULT_AUTONOMY, auto_promote_low_risk: 'auto' },
+      enabled: true,
+      sourceManifest: null,
+    });
+
+    const low = db.createTask({
+      projectId: 'demo',
+      title: 'Add unit tests for parser edge cases',
+      description: 'Cover nullish timestamps.',
+      kind: 'implement',
+      category: 'test',
+      risk: 'low',
+      priority: 60,
+      proposed: true,
+      createdBy: 'agy',
+    });
+    const med = db.createTask({
+      projectId: 'demo',
+      title: 'Add OAuth login flow',
+      description: 'New auth provider.',
+      kind: 'implement',
+      category: 'feature',
+      risk: 'medium',
+      priority: 90,
+      proposed: true,
+      createdBy: 'claude',
+    });
+
+    expect(low.status).toBe('ready');
+    expect(med.status).toBe('proposed');
+
+    const approved = db.approveTask(med.id);
+    expect(approved.status).toBe('ready');
+  });
+
+  it('should transition task through claim, review, and done cleanly', () => {
+    db.upsertProject({
+      id: 'demo',
+      repoPath: '/tmp/demo',
+      defaultBranch: 'main',
+      priority: 70,
+      concurrency: 1,
+      testCommand: null,
+      lintCommand: null,
+      slackChannel: null,
+      quietHours: null,
+      autonomy: DEFAULT_AUTONOMY,
+      enabled: true,
+      sourceManifest: null,
+    });
+
+    const task = db.createTask({
+      projectId: 'demo',
+      title: 'Fix lint warning',
+      description: 'Remove unused var',
+      kind: 'implement',
+      category: 'lint',
+      risk: 'low',
+      priority: 50,
+      proposed: false,
+      createdBy: 'user',
+    });
+
+    const claimed = db.markTaskRunning(task.id, {
+      worker: 'codex',
+      orchestrator: 'agy',
+      pardevRun: 'run-1',
+      pardevTask: 't1',
+      branch: 'pardev/run-1/t1',
+      worktreePath: '/tmp/wt/t1',
+    });
+    expect(claimed.status).toBe('running');
+    expect(claimed.assignedWorker).toBe('codex');
+
+    const reviewed = db.markTaskFinished(task.id, {
+      status: 'review',
+      resultSummary: 'Fixed unused var',
+      verificationSummary: 'pnpm check passed',
+      exitCode: 0,
+      diffStat: '1 file changed',
+    });
+    expect(reviewed.status).toBe('review');
+    expect(reviewed.verificationSummary).toBe('pnpm check passed');
+  });
+});

@@ -1,0 +1,10 @@
+[Unit]
+Description=tabane-work: rebuild project and task board HTML
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/tabane-work board -o %h/.local/state/tabane/work.html
+TimeoutStartSec=120
+StandardOutput=journal
+StandardError=journal

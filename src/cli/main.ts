@@ -1,0 +1,393 @@
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { parseArgs } from 'node:util';
+import { defaultStateDir, loadLocalConfig, type LocalConfig } from '../config/local-config.ts';
+import {
+  DEFAULT_AUTONOMY,
+  TASK_CATEGORIES,
+  TASK_RISKS,
+  type TaskCategory,
+  type TaskRisk,
+} from '../domain/autonomy.ts';
+import {
+  TASK_KINDS,
+  WORKER_NAMES,
+  evaluateBudget,
+  selectWorker,
+  type BudgetSummary,
+  type TaskKind,
+  type WorkerName,
+} from '../domain/budget.ts';
+import { renderWorkBoard } from '../render/work-board.ts';
+import {
+  executeDispatchPlan,
+  planDispatch,
+  syncRunningTasks,
+} from '../services/dispatcher.ts';
+import { importPlatformManifests } from '../services/importer.ts';
+import { readTabaneStatus } from '../services/tabane-status.ts';
+import { TASK_STATUSES, WorkDb, type TaskStatus } from '../store/work-db.ts';
+
+export interface CliRuntime {
+  readonly stdout: { write(chunk: string): void };
+  readonly stderr: { write(chunk: string): void };
+  readonly dbPath?: string;
+  readonly readStatus?: () => ReturnType<typeof readTabaneStatus>;
+  readonly now?: () => Date;
+}
+
+const HELP = `Usage: tabane <command> [options]
+
+Workspace commands (tabane-work):
+  budget [--kind <kind>] [--json]       Show 95% pacing budget and recommended worker
+  project list|add|import|enable|pause  Manage tracked repositories and autonomy rules
+  task list|add|propose|approve|reject|done  Manage backlog and auto-discovered proposals
+  dispatch [--dry-run] [--allow-auto-scan] [--max N] [--orchestrator <cli>] [--json]
+  sync [--json]                         Harvest finished pardev runs and run verification
+  board [-o <path>]                     Render HTML project & task board
+`;
+
+function defaultDbPath(): string {
+  return process.env.TABANE_WORK_DB ?? join(defaultStateDir(), 'work.db');
+}
+
+function asEnum<T extends string>(value: string | undefined, allowed: readonly T[], fallback: T): T {
+  if (value === undefined) return fallback;
+  if ((allowed as readonly string[]).includes(value)) return value as T;
+  throw new Error(`Invalid value "${value}". Expected one of: ${allowed.join(', ')}`);
+}
+
+function asOptWorker(value: string | undefined): WorkerName | null {
+  if (!value || value === 'auto') return null;
+  if ((WORKER_NAMES as readonly string[]).includes(value)) return value as WorkerName;
+  throw new Error(`Invalid worker "${value}". Expected one of: ${WORKER_NAMES.join(', ')}, auto`);
+}
+
+function writeOut(rt: CliRuntime, data: unknown, json: boolean, text: string): void {
+  rt.stdout.write(json ? `${JSON.stringify(data, null, 2)}\n` : `${text}\n`);
+}
+
+function handleBudget(args: readonly string[], rt: CliRuntime): number {
+  const { values } = parseArgs({
+    args: [...args],
+    options: {
+      json: { type: 'boolean', default: false },
+      kind: { type: 'string' },
+      preferred: { type: 'string' },
+    },
+    allowPositionals: true,
+  });
+  const now = (rt.now ?? (() => new Date()))();
+  const status = (rt.readStatus ?? readTabaneStatus)();
+  const budget = evaluateBudget(status, now);
+  const kind = asEnum(values.kind, TASK_KINDS, 'implement');
+  const recommended = selectWorker(budget, kind, asOptWorker(values.preferred));
+  const payload = { ...budget, taskKind: kind, recommended };
+
+  const lines = [
+    `mode: ${budget.mode} | totalSlack: ${budget.totalSlack}% | totalConcurrency: ${budget.totalConcurrency}`,
+    ...WORKER_NAMES.map((name) => {
+      const w = budget.workers[name];
+      const used = w.usedPercent === null ? 'n/a' : `${w.usedPercent}%`;
+      const fiveH = w.fiveHourUsedPercent === null ? '' : ` | 5h:${w.fiveHourUsedPercent}%`;
+      return `  ${name.padEnd(7)} used:${used.padEnd(6)} target:${w.targetPercent}% slack:${w.slack}% conc:${w.recommendedConcurrency}${fiveH} (${w.reason})`;
+    }),
+    `recommended(${kind}): ${recommended ? `${recommended.worker} [${recommended.reason}]` : 'none (all blocked)'}`,
+  ];
+  writeOut(rt, payload, Boolean(values.json), lines.join('\n'));
+  return budget.mode === 'stop' ? 2 : 0;
+}
+
+function handleProject(args: readonly string[], db: WorkDb, cfg: LocalConfig, rt: CliRuntime): number {
+  const sub = args[0] ?? 'list';
+  const rest = args.slice(1);
+  if (sub === 'list') {
+    const { values } = parseArgs({ args: [...rest], options: { json: { type: 'boolean', default: false } } });
+    const projects = db.listProjects();
+    const text =
+      projects.length === 0
+        ? 'No projects registered.'
+        : projects
+            .map(
+              (p) =>
+                `${p.id.padEnd(16)} ${(p.enabled ? 'enabled' : 'paused').padEnd(8)} prio:${String(p.priority).padEnd(3)} conc:${p.concurrency} ${p.repoPath}`,
+            )
+            .join('\n');
+    writeOut(rt, projects, Boolean(values.json), text);
+    return 0;
+  }
+  if (sub === 'import') {
+    const { values } = parseArgs({
+      args: [...rest],
+      options: {
+        dir: { type: 'string' },
+        disable: { type: 'string' },
+        json: { type: 'boolean', default: false },
+      },
+    });
+    const dir = values.dir ?? cfg.manifestsDir;
+    if (!dir) {
+      throw new Error('Usage: project import --dir <manifests-dir> (or set manifestsDir in local config)');
+    }
+    const cliDisabled = (values.disable ?? '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const disabledIds = new Set([...cfg.defaultDisabledProjects, ...cliDisabled]);
+    const imported = importPlatformManifests(db, dir, {
+      disabledIds,
+      protectedPaths: cfg.protectedPaths,
+    });
+    writeOut(
+      rt,
+      imported,
+      Boolean(values.json),
+      `Imported ${imported.length} projects: ${imported.map((p) => `${p.id}(${p.enabled ? 'on' : 'paused'})`).join(', ')}`,
+    );
+    return 0;
+  }
+  if (sub === 'add') {
+    const { values } = parseArgs({
+      args: [...rest],
+      options: {
+        id: { type: 'string' },
+        repo: { type: 'string' },
+        branch: { type: 'string', default: 'main' },
+        priority: { type: 'string', default: '50' },
+        concurrency: { type: 'string', default: '1' },
+        test: { type: 'string' },
+        lint: { type: 'string' },
+        paused: { type: 'boolean', default: false },
+        json: { type: 'boolean', default: false },
+      },
+    });
+    if (!values.id || !values.repo) throw new Error('Usage: project add --id <id> --repo <path>');
+    const record = db.upsertProject({
+      id: values.id,
+      repoPath: values.repo,
+      defaultBranch: values.branch,
+      priority: Number(values.priority),
+      concurrency: Number(values.concurrency),
+      testCommand: values.test ?? null,
+      lintCommand: values.lint ?? null,
+      slackChannel: null,
+      quietHours: null,
+      autonomy: DEFAULT_AUTONOMY,
+      enabled: !values.paused,
+      sourceManifest: null,
+    });
+    writeOut(rt, record, Boolean(values.json), `Saved project ${record.id} (${record.repoPath})`);
+    return 0;
+  }
+  if (sub === 'enable' || sub === 'pause') {
+    const id = rest[0];
+    if (!id) throw new Error(`Usage: project ${sub} <id>`);
+    const record = db.setProjectEnabled(id, sub === 'enable');
+    rt.stdout.write(`Project ${record.id}: ${record.enabled ? 'enabled' : 'paused'}\n`);
+    return 0;
+  }
+  throw new Error(`Unknown project subcommand: ${sub}`);
+}
+
+function handleTask(args: readonly string[], db: WorkDb, rt: CliRuntime): number {
+  const sub = args[0] ?? 'list';
+  const rest = args.slice(1);
+  if (sub === 'list') {
+    const { values } = parseArgs({
+      args: [...rest],
+      options: {
+        project: { type: 'string' },
+        status: { type: 'string' },
+        json: { type: 'boolean', default: false },
+      },
+    });
+    const statusFilter = values.status ? asEnum<TaskStatus>(values.status, TASK_STATUSES, 'ready') : undefined;
+    const tasks = db.listTasks({
+      ...(values.project ? { projectId: values.project } : {}),
+      ...(statusFilter ? { status: statusFilter } : {}),
+    });
+    const text =
+      tasks.length === 0
+        ? 'No matching tasks.'
+        : tasks
+            .map(
+              (t) =>
+                `#${String(t.id).padEnd(4)} ${t.projectId.padEnd(14)} ${t.status.padEnd(9)} ${t.category}/${t.risk} prio:${t.priority} ${t.title}`,
+            )
+            .join('\n');
+    writeOut(rt, tasks, Boolean(values.json), text);
+    return 0;
+  }
+  if (sub === 'add' || sub === 'propose') {
+    const { values } = parseArgs({
+      args: [...rest],
+      options: {
+        project: { type: 'string' },
+        title: { type: 'string' },
+        desc: { type: 'string', default: '' },
+        kind: { type: 'string', default: 'implement' },
+        category: { type: 'string', default: 'feature' },
+        risk: { type: 'string', default: 'medium' },
+        priority: { type: 'string', default: '50' },
+        worker: { type: 'string' },
+        by: { type: 'string', default: sub === 'propose' ? 'agent' : 'user' },
+        json: { type: 'boolean', default: false },
+      },
+    });
+    if (!values.project || !values.title) {
+      throw new Error(`Usage: task ${sub} --project <id> --title <title> [--desc <text>]`);
+    }
+    const created = db.createTask({
+      projectId: values.project,
+      title: values.title,
+      description: values.desc,
+      kind: asEnum<TaskKind>(values.kind, TASK_KINDS, 'implement'),
+      category: asEnum<TaskCategory>(values.category, TASK_CATEGORIES, 'feature'),
+      risk: asEnum<TaskRisk>(values.risk, TASK_RISKS, 'medium'),
+      priority: Number(values.priority),
+      proposed: sub === 'propose',
+      preferredWorker: asOptWorker(values.worker),
+      createdBy: values.by,
+    });
+    writeOut(
+      rt,
+      created,
+      Boolean(values.json),
+      `Task #${created.id} [${created.status}] (${created.projectId}): ${created.title}`,
+    );
+    return 0;
+  }
+  if (sub === 'approve') {
+    const id = Number(rest[0]);
+    if (!Number.isInteger(id)) throw new Error('Usage: task approve <id>');
+    const updated = db.approveTask(id);
+    rt.stdout.write(`Approved task #${updated.id} -> ${updated.status}\n`);
+    return 0;
+  }
+  if (sub === 'reject') {
+    const id = Number(rest[0]);
+    if (!Number.isInteger(id)) throw new Error('Usage: task reject <id> [reason]');
+    const reason = rest.slice(1).join(' ') || 'rejected by user';
+    const updated = db.rejectTask(id, reason);
+    rt.stdout.write(`Rejected task #${updated.id}\n`);
+    return 0;
+  }
+  if (sub === 'done') {
+    const id = Number(rest[0]);
+    if (!Number.isInteger(id)) throw new Error('Usage: task done <id> [summary]');
+    const summary = rest.slice(1).join(' ') || undefined;
+    const updated = db.markTaskDone(id, summary);
+    rt.stdout.write(`Completed task #${updated.id}\n`);
+    return 0;
+  }
+  throw new Error(`Unknown task subcommand: ${sub}`);
+}
+
+function handleDispatch(args: readonly string[], db: WorkDb, rt: CliRuntime): number {
+  const { values } = parseArgs({
+    args: [...args],
+    options: {
+      'dry-run': { type: 'boolean', default: false },
+      'allow-auto-scan': { type: 'boolean', default: false },
+      max: { type: 'string' },
+      orchestrator: { type: 'string', default: process.env.TABANE_ORCHESTRATOR ?? 'cli' },
+      json: { type: 'boolean', default: false },
+    },
+  });
+  const now = (rt.now ?? (() => new Date()))();
+  const budget: BudgetSummary = evaluateBudget((rt.readStatus ?? readTabaneStatus)(), now);
+  const plan = planDispatch(db, budget, {
+    now,
+    ...(values.max ? { maxDispatch: Number(values.max) } : {}),
+    allowAutoScan: Boolean(values['allow-auto-scan']),
+  });
+
+  if (values['dry-run']) {
+    const text = [
+      `mode: ${budget.mode} (dry-run)`,
+      `promoted: ${plan.promotedTaskIds.length}`,
+      `assignments: ${plan.assignments.map((a) => `#${a.task.id}->${a.worker}`).join(', ') || 'none'}`,
+      `autoScan: ${plan.autoScanProjects.join(', ') || 'none'}`,
+    ].join('\n');
+    writeOut(rt, { budget, plan, executed: [] }, Boolean(values.json), text);
+    return 0;
+  }
+
+  const executed = executeDispatchPlan(db, plan, {
+    orchestrator: values.orchestrator,
+    budget,
+    now,
+  });
+  const text =
+    executed.length === 0
+      ? `No tasks dispatched (mode: ${budget.mode}).`
+      : executed
+          .map((e) => `started #${e.taskId} (${e.projectId}) on ${e.worker} -> ${e.pardevRun}/${e.pardevTask}`)
+          .join('\n');
+  writeOut(rt, { budget, plan, executed }, Boolean(values.json), text);
+  return 0;
+}
+
+function handleSync(args: readonly string[], db: WorkDb, rt: CliRuntime): number {
+  const { values } = parseArgs({ args: [...args], options: { json: { type: 'boolean', default: false } } });
+  const results = syncRunningTasks(db, { now: (rt.now ?? (() => new Date()))() });
+  const text =
+    results.length === 0
+      ? 'No running tasks.'
+      : results.map((r) => `#${r.taskId} -> ${r.status} (${r.verificationSummary})`).join('\n');
+  writeOut(rt, results, Boolean(values.json), text);
+  return 0;
+}
+
+function handleBoard(args: readonly string[], db: WorkDb, cfg: LocalConfig, rt: CliRuntime): number {
+  const { values } = parseArgs({
+    args: [...args],
+    options: {
+      output: { type: 'string', short: 'o', default: cfg.boardOutputPath },
+    },
+  });
+  const now = (rt.now ?? (() => new Date()))();
+  const budget = evaluateBudget((rt.readStatus ?? readTabaneStatus)(), now);
+  const html = renderWorkBoard({
+    budget,
+    projects: db.listProjects(),
+    tasks: db.listTasks(),
+    generatedAt: now,
+    timeZone: cfg.timeZone,
+  });
+  mkdirSync(dirname(values.output), { recursive: true });
+  writeFileSync(values.output, html, { mode: 0o644 });
+  rt.stdout.write(`Board: ${values.output}\n`);
+  return 0;
+}
+
+export function runCli(argv: readonly string[], rt: CliRuntime): number {
+  const cmd = argv[0];
+  if (!cmd || cmd === '-h' || cmd === '--help') {
+    rt.stdout.write(HELP);
+    return 0;
+  }
+  if (cmd === 'budget') return handleBudget(argv.slice(1), rt);
+
+  const cfg = loadLocalConfig();
+  const db = new WorkDb(rt.dbPath ?? defaultDbPath(), cfg.protectedPaths);
+  try {
+    switch (cmd) {
+      case 'project':
+        return handleProject(argv.slice(1), db, cfg, rt);
+      case 'task':
+        return handleTask(argv.slice(1), db, rt);
+      case 'dispatch':
+        return handleDispatch(argv.slice(1), db, rt);
+      case 'sync':
+        return handleSync(argv.slice(1), db, rt);
+      case 'board':
+        return handleBoard(argv.slice(1), db, cfg, rt);
+      default:
+        rt.stderr.write(`Unknown command: ${cmd}\n`);
+        return 2;
+    }
+  } finally {
+    db.close();
+  }
+}

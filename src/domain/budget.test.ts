@@ -1,0 +1,277 @@
+import { describe, expect, it } from 'vitest';
+import {
+  DEFAULT_BUDGET_POLICY,
+  evaluateBudget,
+  selectWorker,
+  type TabaneStatusOutput,
+} from './budget.ts';
+
+const NOW = new Date('2026-12-05T02:36:00.000Z');
+
+function sampleStatus(overrides?: Partial<TabaneStatusOutput>): TabaneStatusOutput {
+  return {
+    windows: [
+      {
+        source: 'agy',
+        window: '5h',
+        resetsAt: '2026-12-05T05:35:15.000Z',
+        observedAt: '2026-12-05T02:36:00.000Z',
+        level: 'ok',
+        usedPercent: 19.3,
+        elapsed: 0.4,
+        projectedPercent: 48,
+        unusedPercent: 52,
+        stale: false,
+      },
+      {
+        source: 'agy',
+        window: '7d',
+        resetsAt: '2026-12-08T05:58:47.000Z',
+        observedAt: '2026-12-05T02:36:00.000Z',
+        level: 'ok',
+        usedPercent: 18.2,
+        elapsed: 0.55,
+        projectedPercent: 33,
+        unusedPercent: 67,
+        stale: false,
+      },
+      {
+        source: 'claude',
+        window: '7d',
+        resetsAt: '2026-12-09T17:00:00.000Z',
+        observedAt: '2026-12-05T02:36:00.000Z',
+        level: 'ok',
+        usedPercent: 6,
+        elapsed: 0.34,
+        projectedPercent: 17.5,
+        unusedPercent: 82.5,
+        stale: false,
+      },
+      {
+        source: 'codex',
+        window: '7d',
+        resetsAt: '2026-12-10T08:30:42.000Z',
+        observedAt: '2026-12-05T02:28:00.000Z',
+        level: 'ok',
+        usedPercent: 9,
+        elapsed: 0.25,
+        projectedPercent: 36,
+        unusedPercent: 64,
+        stale: false,
+      },
+    ],
+    failures: [],
+    warning: false,
+    ...overrides,
+  };
+}
+
+describe('evaluateBudget', () => {
+  it('should compute slack against the 95% burn curve and enter accelerate mode when usage is far behind target', () => {
+    const budget = evaluateBudget(sampleStatus(), NOW, DEFAULT_BUDGET_POLICY);
+
+    expect(budget.mode).toBe('accelerate');
+    expect(budget.workers.claude.blocked).toBe(false);
+    expect(budget.workers.codex.blocked).toBe(false);
+    expect(budget.workers.agy.blocked).toBe(false);
+    expect(budget.workers.claude.slack).toBeGreaterThan(25);
+    expect(budget.workers.agy.slack).toBeGreaterThan(30);
+    expect(budget.workers.claude.recommendedConcurrency).toBeGreaterThanOrEqual(2);
+  });
+
+  it('should hard-stop any CLI that reaches 95% weekly usage', () => {
+    const status = sampleStatus({
+      windows: [
+        {
+          source: 'claude',
+          window: '7d',
+          resetsAt: '2026-12-09T17:00:00.000Z',
+          observedAt: '2026-12-05T02:36:00.000Z',
+          level: 'warning',
+          usedPercent: 95,
+          elapsed: 0.5,
+          projectedPercent: 100,
+          unusedPercent: 0,
+          stale: false,
+        },
+        {
+          source: 'codex',
+          window: '7d',
+          resetsAt: '2026-12-10T08:30:42.000Z',
+          observedAt: '2026-12-05T02:36:00.000Z',
+          level: 'warning',
+          usedPercent: 96,
+          elapsed: 0.6,
+          projectedPercent: 100,
+          unusedPercent: 0,
+          stale: false,
+        },
+        {
+          source: 'agy',
+          window: '7d',
+          resetsAt: '2026-12-08T05:58:47.000Z',
+          observedAt: '2026-12-05T02:36:00.000Z',
+          level: 'warning',
+          usedPercent: 95.1,
+          elapsed: 0.7,
+          projectedPercent: 100,
+          unusedPercent: 0,
+          stale: false,
+        },
+      ],
+    });
+
+    const budget = evaluateBudget(status, NOW);
+
+    expect(budget.mode).toBe('stop');
+    expect(budget.workers.claude.blocked).toBe(true);
+    expect(budget.workers.codex.blocked).toBe(true);
+    expect(budget.workers.agy.blocked).toBe(true);
+    expect(selectWorker(budget, 'implement')).toBeNull();
+  });
+
+  it('should block agy when its 5h window hits 90% even if 7d has room', () => {
+    const status = sampleStatus({
+      windows: [
+        {
+          source: 'agy',
+          window: '5h',
+          resetsAt: '2026-12-05T04:00:00.000Z',
+          observedAt: '2026-12-05T02:36:00.000Z',
+          level: 'warning',
+          usedPercent: 90,
+          elapsed: 0.7,
+          projectedPercent: 100,
+          unusedPercent: 0,
+          stale: false,
+        },
+        {
+          source: 'agy',
+          window: '7d',
+          resetsAt: '2026-12-08T05:58:47.000Z',
+          observedAt: '2026-12-05T02:36:00.000Z',
+          level: 'ok',
+          usedPercent: 20,
+          elapsed: 0.5,
+          projectedPercent: 40,
+          unusedPercent: 60,
+          stale: false,
+        },
+      ],
+    });
+
+    const budget = evaluateBudget(status, NOW);
+
+    expect(budget.workers.agy.blocked).toBe(true);
+    expect(budget.workers.agy.reason).toContain('5h');
+    expect(budget.workers.agy.recommendedConcurrency).toBe(0);
+  });
+
+  it('should raise target to 95% during the final 24 hours before weekly reset', () => {
+    const status = sampleStatus({
+      windows: [
+        {
+          source: 'codex',
+          window: '7d',
+          resetsAt: '2026-12-05T14:36:00.000Z', // 12h left
+          observedAt: '2026-12-05T02:36:00.000Z',
+          level: 'ok',
+          usedPercent: 75,
+          elapsed: 0.92,
+          projectedPercent: 81,
+          unusedPercent: 19,
+          stale: false,
+        },
+      ],
+    });
+
+    const budget = evaluateBudget(status, NOW);
+
+    expect(budget.workers.codex.targetPercent).toBe(95);
+    expect(budget.workers.codex.slack).toBe(20);
+  });
+
+  it('should boost agy priority when 5h window is nearing reset with unused quota', () => {
+    const status = sampleStatus({
+      windows: [
+        {
+          source: 'agy',
+          window: '5h',
+          resetsAt: '2026-12-05T03:10:00.000Z', // 34 min left
+          observedAt: '2026-12-05T02:36:00.000Z',
+          level: 'ok',
+          usedPercent: 30,
+          elapsed: 0.89,
+          projectedPercent: 34,
+          unusedPercent: 66,
+          stale: false,
+        },
+        {
+          source: 'agy',
+          window: '7d',
+          resetsAt: '2026-12-08T05:58:47.000Z',
+          observedAt: '2026-12-05T02:36:00.000Z',
+          level: 'ok',
+          usedPercent: 45,
+          elapsed: 0.5,
+          projectedPercent: 90,
+          unusedPercent: 10,
+          stale: false,
+        },
+        {
+          source: 'claude',
+          window: '7d',
+          resetsAt: '2026-12-09T17:00:00.000Z',
+          observedAt: '2026-12-05T02:36:00.000Z',
+          level: 'ok',
+          usedPercent: 40,
+          elapsed: 0.5,
+          projectedPercent: 80,
+          unusedPercent: 20,
+          stale: false,
+        },
+      ],
+    });
+
+    const budget = evaluateBudget(status, NOW);
+
+    expect(budget.workers.agy.fiveHourUrgency).toBe(true);
+    expect(selectWorker(budget, 'research')?.worker).toBe('agy');
+  });
+
+  it('should route implementation to another CLI when preferred worker is near cap', () => {
+    const status = sampleStatus({
+      windows: [
+        {
+          source: 'codex',
+          window: '7d',
+          resetsAt: '2026-12-10T08:30:42.000Z',
+          observedAt: '2026-12-05T02:36:00.000Z',
+          level: 'ok',
+          usedPercent: 92,
+          elapsed: 0.5,
+          projectedPercent: 100,
+          unusedPercent: 0,
+          stale: false,
+        },
+        {
+          source: 'claude',
+          window: '7d',
+          resetsAt: '2026-12-09T17:00:00.000Z',
+          observedAt: '2026-12-05T02:36:00.000Z',
+          level: 'ok',
+          usedPercent: 10,
+          elapsed: 0.5,
+          projectedPercent: 20,
+          unusedPercent: 80,
+          stale: false,
+        },
+      ],
+    });
+
+    const budget = evaluateBudget(status, NOW);
+    const selected = selectWorker(budget, 'implement');
+
+    expect(selected?.worker).toBe('claude');
+  });
+});
