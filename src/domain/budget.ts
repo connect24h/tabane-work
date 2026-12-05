@@ -88,6 +88,11 @@ const ROLE_AFFINITY: Readonly<Record<TaskKind, Readonly<Record<WorkerName, numbe
   propose: { claude: 0.95, agy: 0.95, codex: 0.75 },
 };
 
+const NEAR_CAP_USED_PERCENT = 90;
+const ROLE_AFFINITY_WEIGHT = 25;
+// Keep the implementation role fit ahead of differences in slack for Codex with quota to spare.
+const CODEX_IMPLEMENT_AFFINITY_WEIGHT = 125;
+
 function round1(value: number): number {
   return Math.round(value * 10) / 10;
 }
@@ -273,17 +278,21 @@ export function selectWorker(
   preferred?: WorkerName | null,
 ): WorkerSelection | null {
   const candidates = WORKER_NAMES.map((name) => budget.workers[name]).filter(
-    (w) => !w.blocked && (w.slack > 0 || w.fiveHourUrgency || (w.usedPercent ?? 100) < 90),
+    (w) => !w.blocked && (w.slack > 0 || w.fiveHourUrgency || (w.usedPercent ?? 100) < NEAR_CAP_USED_PERCENT),
   );
   if (candidates.length === 0) return null;
 
   const scored = candidates
     .map((candidate) => {
       const affinity = ROLE_AFFINITY[kind][candidate.worker];
+      const usedPercent = candidate.usedPercent ?? 100;
+      const prioritizeCodex = kind === 'implement' && candidate.worker === 'codex' &&
+        candidate.slack > 0 && usedPercent < NEAR_CAP_USED_PERCENT;
+      const affinityWeight = prioritizeCodex ? CODEX_IMPLEMENT_AFFINITY_WEIGHT : ROLE_AFFINITY_WEIGHT;
       const preferredBoost = preferred === candidate.worker ? 12 : 0;
       const urgencyBoost = candidate.fiveHourUrgency ? 28 : 0;
-      const slackFactor = candidate.slack * 0.9 + (100 - (candidate.usedPercent ?? 100)) * 0.2;
-      const score = round1(affinity * 25 + slackFactor + preferredBoost + urgencyBoost);
+      const slackFactor = candidate.slack * 0.9 + (100 - usedPercent) * 0.2;
+      const score = round1(affinity * affinityWeight + slackFactor + preferredBoost + urgencyBoost);
       return {
         worker: candidate.worker,
         score,
