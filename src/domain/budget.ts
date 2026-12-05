@@ -92,6 +92,8 @@ const NEAR_CAP_USED_PERCENT = 90;
 const ROLE_AFFINITY_WEIGHT = 25;
 // Keep the implementation role fit ahead of differences in slack for Codex with quota to spare.
 const CODEX_IMPLEMENT_AFFINITY_WEIGHT = 125;
+// agy is a research/verification/review role, so implementation goes only to Codex or Claude.
+const IMPLEMENT_EXCLUDED_WORKERS: ReadonlySet<WorkerName> = new Set<WorkerName>(['agy']);
 
 function round1(value: number): number {
   return Math.round(value * 10) / 10;
@@ -278,7 +280,8 @@ export function selectWorker(
   preferred?: WorkerName | null,
 ): WorkerSelection | null {
   const candidates = WORKER_NAMES.map((name) => budget.workers[name]).filter(
-    (w) => !w.blocked && (w.slack > 0 || w.fiveHourUrgency || (w.usedPercent ?? 100) < NEAR_CAP_USED_PERCENT),
+    (w) => !(kind === 'implement' && IMPLEMENT_EXCLUDED_WORKERS.has(w.worker)) &&
+      !w.blocked && (w.slack > 0 || w.fiveHourUrgency || (w.usedPercent ?? 100) < NEAR_CAP_USED_PERCENT),
   );
   if (candidates.length === 0) return null;
 
