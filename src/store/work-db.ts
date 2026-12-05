@@ -1,6 +1,7 @@
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { z } from 'zod';
 import {
   assertSafeRepoPath,
   autonomySchema,
@@ -24,6 +25,8 @@ export const TASK_STATUSES = [
 ] as const;
 export type TaskStatus = (typeof TASK_STATUSES)[number];
 
+export type ReviewStatus = 'pending' | 'running' | 'passed' | 'needs_fix';
+
 export interface ProjectRecord {
   readonly id: string;
   readonly repoPath: string;
@@ -38,6 +41,7 @@ export interface ProjectRecord {
   readonly enabled: boolean;
   readonly sourceManifest: string | null;
   readonly lastScannedAt: string | null;
+  readonly focusedUntil: string | null;
   readonly createdAt: string;
   readonly updatedAt: string;
 }
@@ -76,6 +80,12 @@ export interface TaskRecord {
   readonly worktreePath: string | null;
   readonly resultSummary: string | null;
   readonly verificationSummary: string | null;
+  readonly reviewStatus: ReviewStatus;
+  readonly reviewWorker: WorkerName | null;
+  readonly reviewNotes: string | null;
+  readonly reviewRounds: number;
+  readonly reviewPardevRun: string | null;
+  readonly reviewPardevTask: string | null;
   readonly createdBy: string;
   readonly createdAt: string;
   readonly updatedAt: string;
@@ -113,6 +123,16 @@ export interface FinishMeta {
   readonly diffStat: string;
 }
 
+interface ReviewRun {
+  readonly pardevRun: string;
+  readonly pardevTask: string;
+}
+
+interface ReviewFeedback {
+  readonly reviewNotes: string;
+  readonly expectedRun?: ReviewRun;
+}
+
 const SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS projects (
   id TEXT PRIMARY KEY,
@@ -128,6 +148,7 @@ CREATE TABLE IF NOT EXISTS projects (
   enabled INTEGER NOT NULL DEFAULT 1,
   source_manifest TEXT,
   last_scanned_at TEXT,
+  focused_until TEXT,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
@@ -151,6 +172,12 @@ CREATE TABLE IF NOT EXISTS tasks (
   worktree_path TEXT,
   result_summary TEXT,
   verification_summary TEXT,
+  review_status TEXT NOT NULL DEFAULT 'pending',
+  review_worker TEXT,
+  review_notes TEXT,
+  review_rounds INTEGER NOT NULL DEFAULT 0,
+  review_pardev_run TEXT,
+  review_pardev_task TEXT,
   created_by TEXT NOT NULL DEFAULT 'user',
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
@@ -173,6 +200,36 @@ CREATE TABLE IF NOT EXISTS runs (
 CREATE INDEX IF NOT EXISTS idx_tasks_status_priority ON tasks(status, priority DESC, id ASC);
 CREATE INDEX IF NOT EXISTS idx_tasks_project_status ON tasks(project_id, status);
 `;
+
+const COLUMN_MIGRATIONS = [
+  ['PRAGMA table_info(projects)', [
+    ['focused_until', 'ALTER TABLE projects ADD COLUMN focused_until TEXT'],
+  ]],
+  ['PRAGMA table_info(tasks)', [
+    ['review_status', "ALTER TABLE tasks ADD COLUMN review_status TEXT NOT NULL DEFAULT 'pending'"],
+    ['review_worker', 'ALTER TABLE tasks ADD COLUMN review_worker TEXT'],
+    ['review_notes', 'ALTER TABLE tasks ADD COLUMN review_notes TEXT'],
+    ['review_rounds', 'ALTER TABLE tasks ADD COLUMN review_rounds INTEGER NOT NULL DEFAULT 0'],
+    ['review_pardev_run', 'ALTER TABLE tasks ADD COLUMN review_pardev_run TEXT'],
+    ['review_pardev_task', 'ALTER TABLE tasks ADD COLUMN review_pardev_task TEXT'],
+  ]],
+] as const;
+
+function migrateColumns(db: DatabaseSync): void {
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    for (const [pragma, migrations] of COLUMN_MIGRATIONS) {
+      const columns = new Set(db.prepare(pragma).all().map((column) => column.name));
+      for (const [name, sql] of migrations) {
+        if (!columns.has(name)) db.exec(sql);
+      }
+    }
+    db.exec('COMMIT');
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
+}
 
 function str(value: unknown): string {
   return typeof value === 'string' ? value : '';
@@ -202,6 +259,7 @@ function mapProject(row: Record<string, unknown>): ProjectRecord {
     enabled: num(row.enabled) === 1,
     sourceManifest: optStr(row.source_manifest),
     lastScannedAt: optStr(row.last_scanned_at),
+    focusedUntil: optStr(row.focused_until),
     createdAt: str(row.created_at),
     updatedAt: str(row.updated_at),
   };
@@ -227,6 +285,12 @@ function mapTask(row: Record<string, unknown>): TaskRecord {
     worktreePath: optStr(row.worktree_path),
     resultSummary: optStr(row.result_summary),
     verificationSummary: optStr(row.verification_summary),
+    reviewStatus: str(row.review_status) as ReviewStatus,
+    reviewWorker: optStr(row.review_worker) as WorkerName | null,
+    reviewNotes: optStr(row.review_notes),
+    reviewRounds: num(row.review_rounds),
+    reviewPardevRun: optStr(row.review_pardev_run),
+    reviewPardevTask: optStr(row.review_pardev_task),
     createdBy: str(row.created_by),
     createdAt: str(row.created_at),
     updatedAt: str(row.updated_at),
@@ -243,8 +307,14 @@ export class WorkDb {
     mkdirSync(dirname(dbPath), { recursive: true, mode: 0o700 });
     this.protectedPaths = protectedPaths;
     this.db = new DatabaseSync(dbPath);
-    this.db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
-    this.db.exec(SCHEMA_SQL);
+    try {
+      this.db.exec('PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
+      this.db.exec(SCHEMA_SQL);
+      migrateColumns(this.db);
+    } catch (error) {
+      this.db.close();
+      throw error;
+    }
   }
 
   close(): void {
@@ -317,6 +387,15 @@ export class WorkDb {
     const updated = this.getProject(id);
     if (!updated) throw new Error(`Project not found after update: ${id}`);
     return updated;
+  }
+
+  setProjectFocus(id: string, untilIso: string | null, now: Date = new Date()): ProjectRecord {
+    const until = untilIso === null ? null : z.iso.datetime({ offset: true }).parse(untilIso);
+    const updated = this.db
+      .prepare('UPDATE projects SET focused_until = ?, updated_at = ? WHERE id = ? RETURNING *')
+      .get(until, now.toISOString(), id);
+    if (!updated) throw new Error(`Project not found: ${id}`);
+    return mapProject(updated);
   }
 
   touchProjectScanned(id: string, now: Date = new Date()): void {
@@ -394,15 +473,18 @@ export class WorkDb {
 
   countRunningTasksByProject(projectId: string): number {
     const row = this.db
-      .prepare("SELECT COUNT(*) AS cnt FROM tasks WHERE project_id = ? AND status = 'running'")
+      .prepare(`SELECT COUNT(*) AS cnt FROM tasks WHERE project_id = ?
+        AND (status = 'running' OR (status = 'review' AND review_status = 'running'))`)
       .get(projectId) as Record<string, unknown>;
     return num(row.cnt);
   }
 
   countRunningTasksByWorker(worker: WorkerName): number {
     const row = this.db
-      .prepare("SELECT COUNT(*) AS cnt FROM tasks WHERE assigned_worker = ? AND status = 'running'")
-      .get(worker) as Record<string, unknown>;
+      .prepare(`SELECT COUNT(*) AS cnt FROM tasks
+        WHERE (assigned_worker = ? AND status = 'running')
+           OR (review_worker = ? AND status = 'review' AND review_status = 'running')`)
+      .get(worker, worker) as Record<string, unknown>;
     return num(row.cnt);
   }
 
@@ -490,6 +572,58 @@ export class WorkDb {
       )
       .run(ts, meta.exitCode, meta.diffStat, meta.verificationSummary, id);
     return this.getTask(id)!;
+  }
+
+  markReviewRunning(
+    id: number,
+    meta: ReviewRun & { readonly worker: WorkerName; readonly expectedRound?: number },
+    now: Date = new Date(),
+  ): TaskRecord {
+    const updated = this.db.prepare(`
+      UPDATE tasks SET review_status = 'running', review_worker = ?, review_notes = NULL,
+        review_pardev_run = ?, review_pardev_task = ?, updated_at = ?
+      WHERE id = ? AND status = 'review' AND review_status = 'pending'
+        AND assigned_worker <> ? AND review_rounds = COALESCE(?, review_rounds)
+      RETURNING *
+    `).get(meta.worker, meta.pardevRun, meta.pardevTask, now.toISOString(), id, meta.worker, meta.expectedRound ?? null);
+    if (!updated) throw new Error(`Task #${id} is not pending review by ${meta.worker}`);
+    return mapTask(updated);
+  }
+
+  markReviewFinished(
+    id: number,
+    meta: ReviewFeedback & { readonly reviewStatus: 'passed' | 'needs_fix' },
+    now: Date = new Date(),
+  ): TaskRecord {
+    const updated = this.db.prepare(`
+      UPDATE tasks SET review_status = ?, review_notes = ?, updated_at = ?
+      WHERE id = ? AND status = 'review' AND review_status = 'running'
+        AND review_pardev_run = COALESCE(?, review_pardev_run)
+        AND review_pardev_task = COALESCE(?, review_pardev_task)
+      RETURNING *
+    `).get(meta.reviewStatus, meta.reviewNotes, now.toISOString(), id,
+      meta.expectedRun?.pardevRun ?? null, meta.expectedRun?.pardevTask ?? null);
+    if (!updated) throw new Error(`Task #${id} does not have a matching running review`);
+    return mapTask(updated);
+  }
+
+  requeueTaskForRework(id: number, meta: ReviewFeedback, now: Date = new Date()): TaskRecord {
+    const updated = this.db.prepare(`
+      UPDATE tasks SET status = 'ready', review_status = 'pending', preferred_worker = 'codex',
+        description = description || ?, review_notes = ?, review_rounds = review_rounds + 1,
+        review_pardev_run = NULL, review_pardev_task = NULL,
+        started_at = NULL, finished_at = NULL, updated_at = ?
+      WHERE id = ? AND status = 'review' AND review_status = 'running' AND review_rounds < 2
+        AND review_pardev_run = COALESCE(?, review_pardev_run)
+        AND review_pardev_task = COALESCE(?, review_pardev_task)
+      RETURNING *
+    `).get(`
+
+## クロスレビューの指摘
+${meta.reviewNotes}`, meta.reviewNotes, now.toISOString(), id,
+      meta.expectedRun?.pardevRun ?? null, meta.expectedRun?.pardevTask ?? null);
+    if (!updated) throw new Error(`Task #${id} does not have a matching review eligible for rework`);
+    return mapTask(updated);
   }
 
   autoPromotePending(now: Date = new Date()): readonly TaskRecord[] {

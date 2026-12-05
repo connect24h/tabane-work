@@ -278,9 +278,10 @@ export function selectWorker(
   budget: BudgetSummary,
   kind: TaskKind,
   preferred?: WorkerName | null,
+  excludeWorkers?: ReadonlySet<WorkerName>,
 ): WorkerSelection | null {
   const candidates = WORKER_NAMES.map((name) => budget.workers[name]).filter(
-    (w) => !(kind === 'implement' && IMPLEMENT_EXCLUDED_WORKERS.has(w.worker)) &&
+    (w) => !excludeWorkers?.has(w.worker) && !(kind === 'implement' && IMPLEMENT_EXCLUDED_WORKERS.has(w.worker)) &&
       !w.blocked && (w.slack > 0 || w.fiveHourUrgency || (w.usedPercent ?? 100) < NEAR_CAP_USED_PERCENT),
   );
   if (candidates.length === 0) return null;
@@ -305,4 +306,8 @@ export function selectWorker(
     .toSorted((a, b) => b.score - a.score || a.worker.localeCompare(b.worker));
 
   return scored[0] ?? null;
+}
+
+export function selectCrossReviewer(budget: BudgetSummary, authorWorker: WorkerName): WorkerSelection | null {
+  return selectWorker(budget, 'review', null, new Set([authorWorker]));
 }

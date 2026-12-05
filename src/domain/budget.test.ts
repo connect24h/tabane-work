@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_BUDGET_POLICY,
   evaluateBudget,
+  selectCrossReviewer,
   selectWorker,
   type TabaneStatusOutput,
 } from './budget.ts';
@@ -302,4 +303,15 @@ describe('evaluateBudget', () => {
       },
     );
   });
+});
+
+it('should choose a cross-reviewer outside the author and unavailable workers', () => {
+  const budget = evaluateBudget(sampleStatus(), NOW);
+  for (const author of ['claude', 'codex', 'agy'] as const) {
+    const reviewer = selectCrossReviewer(budget, author);
+    expect(reviewer).not.toBeNull();
+    expect(reviewer?.worker).not.toBe(author);
+  }
+  expect(selectWorker(budget, 'review', 'claude', new Set(['claude', 'codex']))?.worker).toBe('agy');
+  expect(selectWorker(budget, 'review', null, new Set(['claude', 'codex', 'agy']))).toBeNull();
 });
