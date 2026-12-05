@@ -263,4 +263,43 @@ describe('evaluateBudget', () => {
     expect(budget.workers.codex).toMatchObject({ blocked, slack });
     expect(selectWorker(budget, 'implement')?.worker).toBe('claude');
   });
+
+  describe('implement excludes agy', () => {
+    const urgentAgyStatus = (codexUsedPercent: number, claudeUsedPercent: number): TabaneStatusOutput => {
+      const status = sampleStatus();
+      const windows = status.windows.map((window) => {
+        if (window.source === 'agy' && window.window === '5h') {
+          return { ...window, resetsAt: '2026-12-05T03:10:00.000Z', usedPercent: 30, elapsed: 0.89 };
+        }
+        if (window.source === 'codex') return { ...window, usedPercent: codexUsedPercent, elapsed: 0.95 };
+        if (window.source === 'claude') return { ...window, usedPercent: claudeUsedPercent, elapsed: 0.95 };
+        return window;
+      });
+      return { ...status, windows };
+    };
+
+    it('should fall back to Claude rather than an urgent, preferred agy when Codex is blocked', () => {
+      const budget = evaluateBudget(urgentAgyStatus(95, 40), NOW);
+
+      expect(budget.workers.codex.blocked).toBe(true);
+      expect(budget.workers.agy.fiveHourUrgency).toBe(true);
+      expect(selectWorker(budget, 'implement', 'agy')?.worker).toBe('claude');
+    });
+
+    it('should return null for implementation when only agy is available', () => {
+      const budget = evaluateBudget(urgentAgyStatus(95, 95), NOW);
+
+      expect(budget.workers.agy.blocked).toBe(false);
+      expect(selectWorker(budget, 'implement', 'agy')).toBeNull();
+    });
+
+    it.each(['research', 'verify', 'audit', 'review', 'propose'] as const)(
+      'should still route %s to agy when it is the only available worker',
+      (kind) => {
+        const budget = evaluateBudget(urgentAgyStatus(95, 95), NOW);
+
+        expect(selectWorker(budget, kind)?.worker).toBe('agy');
+      },
+    );
+  });
 });
