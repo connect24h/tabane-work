@@ -1,5 +1,5 @@
-import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { existsSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { z } from 'zod';
@@ -11,11 +11,16 @@ import {
   type TaskRisk,
 } from '../domain/autonomy.ts';
 import {
+  selectCrossReviewer,
   selectWorker,
+  WORKER_NAMES,
   type BudgetSummary,
   type WorkerName,
 } from '../domain/budget.ts';
 import type { ProjectRecord, TaskRecord, WorkDb } from '../store/work-db.ts';
+import { readMetadata, readWorktreeDiffStat } from './pardev-worktree.ts';
+
+export { executeDispatchPlan, type ExecutedTask } from './pardev-dispatch.ts';
 
 export interface PlannedAssignment {
   readonly task: TaskRecord;
@@ -27,7 +32,9 @@ export interface PlannedAssignment {
 export interface DispatchPlan {
   readonly promotedTaskIds: readonly number[];
   readonly assignments: readonly PlannedAssignment[];
+  readonly reviewAssignments: readonly PlannedAssignment[];
   readonly autoScanProjects: readonly string[];
+  readonly autoScanWorkers?: Readonly<Record<string, WorkerName>>;
   readonly skippedReasons: readonly string[];
 }
 
@@ -37,6 +44,8 @@ export interface PlanDispatchOptions {
   readonly timeZone?: string;
   readonly allowAutoScan?: boolean;
   readonly scanCooldownHours?: number;
+  readonly interactiveWorkers?: ReadonlySet<WorkerName>;
+  readonly activeRepoIds?: ReadonlySet<string>;
 }
 
 const DEFAULT_SCAN_COOLDOWN_HOURS = 6;
@@ -47,169 +56,161 @@ function scanCooldownElapsed(project: ProjectRecord, now: Date, cooldownHours: n
   return elapsedHours >= cooldownHours;
 }
 
-export function planDispatch(
-  db: WorkDb,
-  budget: BudgetSummary,
-  options: PlanDispatchOptions = {},
-): DispatchPlan {
+interface PlanningState {
+  readonly now: Date;
+  readonly options: PlanDispatchOptions;
+  readonly budget: BudgetSummary;
+  readonly projects: ReadonlyMap<string, ProjectRecord>;
+  readonly runningPerProject: Map<string, number>;
+  readonly runningPerWorker: Map<WorkerName, number>;
+  readonly skippedReasons: string[];
+}
+
+export function planDispatch(db: WorkDb, budget: BudgetSummary, options: PlanDispatchOptions = {}): DispatchPlan {
   const now = options.now ?? new Date();
-  const timeZone = options.timeZone ?? 'Asia/Tokyo';
   const maxDispatch = options.maxDispatch ?? Math.max(1, budget.totalConcurrency);
-  const scanCooldownHours = options.scanCooldownHours ?? DEFAULT_SCAN_COOLDOWN_HOURS;
-
-  const promoted = db.autoPromotePending(now);
-  const skippedReasons: string[] = [];
-
+  const promotedTaskIds = db.autoPromotePending(now).map((task) => task.id);
+  const projects = db.listProjects();
+  const state: PlanningState = {
+    now, options, budget,
+    projects: new Map(projects.map((project) => [project.id, project])),
+    runningPerProject: new Map(projects.map(({ id }) => [id, db.countRunningTasksByProject(id)])),
+    runningPerWorker: new Map(WORKER_NAMES.map((worker) => [worker, db.countRunningTasksByWorker(worker)])),
+    skippedReasons: [],
+  };
   if (budget.mode === 'stop') {
     return {
-      promotedTaskIds: promoted.map((t) => t.id),
-      assignments: [],
-      autoScanProjects: [],
+      promotedTaskIds, assignments: [], reviewAssignments: [], autoScanProjects: [], autoScanWorkers: {},
       skippedReasons: ['all CLI workers reached hard stop threshold'],
     };
   }
 
-  const projects = db.listProjects();
-  const projectMap = new Map(projects.map((p) => [p.id, p]));
-  const runningPerProject = new Map<string, number>();
-  const runningPerWorker = new Map<WorkerName, number>();
+  const reviewAssignments = assignTasks(db.listTasks({ status: 'review' })
+    .filter((task) => task.reviewStatus === 'pending'), state, maxDispatch);
+  const remaining = maxDispatch - reviewAssignments.length;
+  const ready = db.listTasks({ status: 'ready' }).toSorted((a, b) => {
+    const pa = state.projects.get(a.projectId)?.priority ?? 0;
+    const pb = state.projects.get(b.projectId)?.priority ?? 0;
+    return pb + b.priority - (pa + a.priority) || a.id - b.id;
+  });
+  const assignments = assignTasks(ready, state, remaining);
+  const autoScans = assignments.length === 0 ? planAutoScans(state, remaining) : [];
+  return {
+    promotedTaskIds, assignments, reviewAssignments,
+    autoScanProjects: autoScans.map(([id]) => id),
+    autoScanWorkers: Object.fromEntries(autoScans),
+    skippedReasons: state.skippedReasons,
+  };
+}
 
-  for (const project of projects) {
-    runningPerProject.set(project.id, db.countRunningTasksByProject(project.id));
-  }
-  for (const w of ['claude', 'codex', 'agy'] as const) {
-    runningPerWorker.set(w, db.countRunningTasksByWorker(w));
-  }
-
-  const readyTasks = db
-    .listTasks({ status: 'ready' })
-    .toSorted((a, b) => {
-      const pa = projectMap.get(a.projectId)?.priority ?? 0;
-      const pb = projectMap.get(b.projectId)?.priority ?? 0;
-      return pb + b.priority - (pa + a.priority) || a.id - b.id;
-    });
-
+function assignTasks(tasks: readonly TaskRecord[], state: PlanningState, limit: number): PlannedAssignment[] {
   const assignments: PlannedAssignment[] = [];
-  for (const task of readyTasks) {
-    if (assignments.length >= maxDispatch) break;
-    const project = projectMap.get(task.projectId);
-    if (!project || !project.enabled) {
-      skippedReasons.push(`task #${task.id}: project ${task.projectId} is disabled`);
+  for (const task of tasks) {
+    if (assignments.length >= limit) break;
+    const project = state.projects.get(task.projectId);
+    const review = task.status === 'review';
+    const skip = project ? projectSkipReason(project, state, review) : `project ${task.projectId} is missing`;
+    if (!project || skip) {
+      state.skippedReasons.push(`task #${task.id}: ${skip}`);
       continue;
     }
-    if (isInQuietHours(now, project.quietHours, timeZone)) {
-      skippedReasons.push(`task #${task.id}: project ${project.id} is in quiet hours`);
-      continue;
-    }
-    const projRunning = runningPerProject.get(project.id) ?? 0;
-    if (projRunning >= project.concurrency) {
-      skippedReasons.push(`task #${task.id}: project ${project.id} concurrency (${project.concurrency}) full`);
+    if (review && (!task.worktreePath || !statSync(task.worktreePath, { throwIfNoEntry: false })?.isDirectory())) {
+      state.skippedReasons.push(`task #${task.id}: implementation worktree is missing`);
       continue;
     }
 
-    const picked = pickAvailableWorker(budget, task, runningPerWorker);
+    const budget = availableBudget(state);
+    const picked = review
+      ? (task.assignedWorker && selectCrossReviewer(budget, task.assignedWorker))
+      : selectWorker(budget, task.kind, task.preferredWorker);
     if (!picked) {
-      skippedReasons.push(`task #${task.id}: no worker capacity left under 95% pacing cap`);
+      const role = review ? 'cross-reviewer' : 'worker';
+      state.skippedReasons.push(`task #${task.id}: no ${role} capacity left under dispatch caps`);
       continue;
     }
 
     assignments.push({ task, project, worker: picked.worker, reason: picked.reason });
-    runningPerProject.set(project.id, projRunning + 1);
-    runningPerWorker.set(picked.worker, (runningPerWorker.get(picked.worker) ?? 0) + 1);
+    reserveSlot(state, project.id, picked.worker);
   }
+  return assignments;
+}
 
-  const autoScanProjects: string[] = [];
-  const hasSlackForScan = budget.mode === 'accelerate' || budget.totalSlack >= 15;
-  if (options.allowAutoScan && assignments.length === 0 && hasSlackForScan) {
-    for (const project of projects) {
-      if (autoScanProjects.length >= maxDispatch) break;
-      if (!project.enabled) continue;
-      if (isInQuietHours(now, project.quietHours, timeZone)) continue;
-      if ((runningPerProject.get(project.id) ?? 0) >= project.concurrency) continue;
-      if (!scanCooldownElapsed(project, now, scanCooldownHours)) continue;
-      autoScanProjects.push(project.id);
+function projectSkipReason(project: ProjectRecord, state: PlanningState, review = false): string | null {
+  const { now, options, runningPerProject } = state;
+  if (!project.enabled) return `project ${project.id} is disabled`;
+  if (!review) {
+    if (project.focusedUntil && Date.parse(project.focusedUntil) > now.getTime()) {
+      return `project ${project.id} is focused until ${project.focusedUntil}`;
     }
+    if (options.activeRepoIds?.has(project.id)) return `project ${project.id} has recent repo activity (active)`;
   }
-
-  return {
-    promotedTaskIds: promoted.map((t) => t.id),
-    assignments,
-    autoScanProjects,
-    skippedReasons,
-  };
-}
-
-function pickAvailableWorker(
-  budget: BudgetSummary,
-  task: TaskRecord,
-  runningPerWorker: ReadonlyMap<WorkerName, number>,
-): { readonly worker: WorkerName; readonly reason: string } | null {
-  const filteredWorkers = {
-    claude: adjustWorkerCap(budget.workers.claude, runningPerWorker.get('claude') ?? 0),
-    codex: adjustWorkerCap(budget.workers.codex, runningPerWorker.get('codex') ?? 0),
-    agy: adjustWorkerCap(budget.workers.agy, runningPerWorker.get('agy') ?? 0),
-  };
-  const adjustedBudget: BudgetSummary = { ...budget, workers: filteredWorkers };
-  return selectWorker(adjustedBudget, task.kind, task.preferredWorker);
-}
-
-function adjustWorkerCap(
-  worker: BudgetSummary['workers'][WorkerName],
-  running: number,
-): BudgetSummary['workers'][WorkerName] {
-  if (worker.blocked || running >= worker.recommendedConcurrency) {
-    return { ...worker, blocked: true, recommendedConcurrency: 0 };
+  if (isInQuietHours(now, project.quietHours, options.timeZone ?? 'Asia/Tokyo')) {
+    return `project ${project.id} is in quiet hours`;
   }
-  return worker;
+  if ((runningPerProject.get(project.id) ?? 0) >= project.concurrency) {
+    return `project ${project.id} concurrency (${project.concurrency}) full`;
+  }
+  return null;
 }
 
-export function buildTaskPrompt(project: ProjectRecord, task: TaskRecord): string {
-  const verifyLines: string[] = [];
-  if (project.testCommand) verifyLines.push(`- テスト: \`${project.testCommand}\``);
-  if (project.lintCommand) verifyLines.push(`- Lint: \`${project.lintCommand}\``);
-  const verifySection =
-    verifyLines.length > 0 ? verifyLines.join('\n') : '- リポジトリの標準テスト・型チェックを実行すること';
+function planAutoScans(state: PlanningState, limit: number): (readonly [string, WorkerName])[] {
+  const { options, budget, now } = state;
+  const scans: (readonly [string, WorkerName])[] = [];
+  if (!options.allowAutoScan || (budget.mode !== 'accelerate' && budget.totalSlack < 15)) return scans;
 
-  return [
-    `# タスク #${task.id}: ${task.title}`,
-    '',
-    `- プロジェクト: ${project.id} (${project.repoPath})`,
-    `- 種別: ${task.kind} / カテゴリ: ${task.category} / リスク: ${task.risk}`,
-    `- 許可範囲: worktree 内の編集と検証のみ（push / merge / deploy / マイグレーション / 保護対象の変更は禁止）`,
-    '',
-    '## 依頼内容',
-    task.description || task.title,
-    '',
-    '## 完了条件',
-    verifySection,
-    '- 変更したファイル・検証結果・残る懸念を簡潔に報告すること。',
-    '- commit は不要（親が差分検証後に `pardev merge` で取り込む）。',
-  ].join('\n');
+  for (const project of state.projects.values()) {
+    if (scans.length >= limit) break;
+    const skip = projectSkipReason(project, state);
+    if (skip) {
+      state.skippedReasons.push(`auto-scan: ${skip}`);
+      continue;
+    }
+    if (!scanCooldownElapsed(project, now, options.scanCooldownHours ?? DEFAULT_SCAN_COOLDOWN_HOURS)) continue;
+    const picked = selectWorker(availableBudget(state), 'propose');
+    if (!picked) break;
+    scans.push([project.id, picked.worker]);
+    reserveSlot(state, project.id, picked.worker);
+  }
+  return scans;
 }
 
-export function buildAutoScanPrompt(project: ProjectRecord): string {
-  return [
-    `# 改善スキャンと新規タスク提案 (${project.id})`,
-    '',
-    `リポジトリ \`${project.repoPath}\` を読み取り専用で調査し、価値の高い改善点・未テスト領域・バグ要因・次期機能提案を最大3件まで抽出してください。`,
-    '',
-    '## ルール',
-    '- このタスクではソースコードを直接編集・作成しないこと。',
-    '- 根拠のない抽象論や大規模リライトは提案しないこと。',
-    '- 回答の末尾に、以下の形式の JSON 配列を ```json ... ``` コードブロックで必ず出力すること（0件なら `[]`）。',
-    '',
-    '```json',
-    '[',
-    '  {',
-    '    "title": "具体的なタスクタイトル",',
-    '    "description": "対象ファイル・根拠・完了条件",',
-    '    "category": "test | lint | typecheck | docs | refactor-safe | bugfix | feature | security | dependency",',
-    '    "risk": "low | medium | high",',
-    '    "priority": 60',
-    '  }',
-    ']',
-    '```',
-  ].join('\n');
+function reserveSlot(state: PlanningState, projectId: string, worker: WorkerName): void {
+  state.runningPerProject.set(projectId, (state.runningPerProject.get(projectId) ?? 0) + 1);
+  state.runningPerWorker.set(worker, (state.runningPerWorker.get(worker) ?? 0) + 1);
+}
+
+function availableBudget(state: PlanningState): BudgetSummary {
+  const workers = { ...state.budget.workers };
+  for (const name of WORKER_NAMES) {
+    const worker = workers[name];
+    const cap = state.options.interactiveWorkers?.has(name)
+      ? Math.min(worker.recommendedConcurrency, 1)
+      : worker.recommendedConcurrency;
+    const blocked = worker.blocked || (state.runningPerWorker.get(name) ?? 0) >= cap;
+    workers[name] = { ...worker, blocked, recommendedConcurrency: blocked ? 0 : cap };
+  }
+  return { ...state.budget, workers };
+}
+
+export { buildTaskPrompt, buildAutoScanPrompt, buildCrossReviewPrompt } from './dispatch-prompts.ts';
+
+const reviewVerdictSchema = z.object({
+  verdict: z.enum(['PASS', 'NEEDS_FIX']),
+  summary: z.string().trim().min(1).max(2_000),
+  issues: z.array(z.string().trim().min(1).max(2_000)).max(20),
+});
+
+export function parseReviewVerdict(output: string): z.infer<typeof reviewVerdictSchema> | null {
+  const text = output.trim();
+  const opening = [...text.matchAll(/(?:^|\n)```json[ \t\r\n]+/gi)].at(-1);
+  if (opening && !text.endsWith('```')) return null;
+  const json = opening ? text.slice(opening.index + opening[0].length, -3) : text;
+  try {
+    const parsed = reviewVerdictSchema.safeParse(JSON.parse(json));
+    return parsed.success ? parsed.data : null;
+  } catch {
+    return null;
+  }
 }
 
 const proposalItemSchema = z.object({
@@ -243,147 +244,9 @@ export function parseProposalsFromOutput(text: string): readonly ParsedProposal[
   return [];
 }
 
-export interface ExecutedTask {
-  readonly taskId: number;
-  readonly projectId: string;
-  readonly worker: WorkerName;
-  readonly pardevRun: string;
-  readonly pardevTask: string;
-  readonly worktreePath: string;
-}
-
-export function executeDispatchPlan(
-  db: WorkDb,
-  plan: DispatchPlan,
-  options: {
-    readonly orchestrator: string;
-    readonly budget?: BudgetSummary;
-    readonly pardevBin?: string;
-    readonly pardevHome?: string;
-    readonly stateDir?: string;
-    readonly now?: Date;
-  },
-): readonly ExecutedTask[] {
-  const now = options.now ?? new Date();
-  const pardevBin = options.pardevBin ?? join(homedir(), '.local/bin/pardev');
-  const pardevHome = options.pardevHome ?? join(homedir(), '.local/state/pardev');
-  const promptDir = join(options.stateDir ?? join(homedir(), '.local/state/tabane'), 'prompts');
-  mkdirSync(promptDir, { recursive: true, mode: 0o700 });
-
-  const runId = `tw-${now.toISOString().replace(/[-:TZ.]/g, '').slice(0, 14)}`;
-  const started: ExecutedTask[] = [];
-
-  for (const item of plan.assignments) {
-    started.push(
-      launchTaskOnPardev(db, item.project, item.task, {
-        worker: item.worker,
-        orchestrator: options.orchestrator,
-        runId,
-        promptText: buildTaskPrompt(item.project, item.task),
-        pardevBin,
-        pardevHome,
-        promptDir,
-        now,
-      }),
-    );
-  }
-
-  for (const projectId of plan.autoScanProjects) {
-    const project = db.getProject(projectId);
-    if (!project) continue;
-    const picked = options.budget ? selectWorker(options.budget, 'propose') : null;
-    const worker: WorkerName = picked?.worker ?? 'agy';
-    const scanTask = db.createTask(
-      {
-        projectId: project.id,
-        title: `改善スキャンと新規タスク提案 (${project.id})`,
-        description: '余剰枠による自動監査と改善提案の抽出',
-        kind: 'propose',
-        category: 'docs',
-        risk: 'low',
-        priority: 40,
-        proposed: false,
-        preferredWorker: worker,
-        createdBy: options.orchestrator,
-      },
-      now,
-    );
-    db.touchProjectScanned(project.id, now);
-    started.push(
-      launchTaskOnPardev(db, project, scanTask, {
-        worker,
-        orchestrator: options.orchestrator,
-        runId,
-        promptText: buildAutoScanPrompt(project),
-        pardevBin,
-        pardevHome,
-        promptDir,
-        now,
-      }),
-    );
-  }
-
-  return started;
-}
-
-function launchTaskOnPardev(
-  db: WorkDb,
-  project: ProjectRecord,
-  task: TaskRecord,
-  ctx: {
-    readonly worker: WorkerName;
-    readonly orchestrator: string;
-    readonly runId: string;
-    readonly promptText: string;
-    readonly pardevBin: string;
-    readonly pardevHome: string;
-    readonly promptDir: string;
-    readonly now: Date;
-  },
-): ExecutedTask {
-  const taskSlug = `t${task.id}`;
-  const promptPath = join(ctx.promptDir, `${ctx.runId}-${taskSlug}.md`);
-  writeFileSync(promptPath, ctx.promptText, { mode: 0o600 });
-
-  const env: NodeJS.ProcessEnv = { ...process.env, PARDEV_HOME: ctx.pardevHome };
-  if (ctx.worker === 'agy' && task.kind !== 'propose' && task.kind !== 'research') {
-    env.PARDEV_AGY_YOLO = '1';
-  }
-  execFileSync(
-    ctx.pardevBin,
-    ['add', project.repoPath, ctx.runId, taskSlug, ctx.worker, promptPath, project.defaultBranch],
-    { env, encoding: 'utf-8' },
-  );
-
-  const taskMetaDir = join(ctx.pardevHome, ctx.runId, taskSlug);
-  const branch = readTrimmed(join(taskMetaDir, 'branch')) || `pardev/${ctx.runId}/${taskSlug}`;
-  const worktreePath = readTrimmed(join(taskMetaDir, 'worktree'));
-
-  db.markTaskRunning(
-    task.id,
-    {
-      worker: ctx.worker,
-      orchestrator: ctx.orchestrator,
-      pardevRun: ctx.runId,
-      pardevTask: taskSlug,
-      branch,
-      worktreePath,
-    },
-    ctx.now,
-  );
-  return {
-    taskId: task.id,
-    projectId: project.id,
-    worker: ctx.worker,
-    pardevRun: ctx.runId,
-    pardevTask: taskSlug,
-    worktreePath,
-  };
-}
-
 export interface SyncedTaskResult {
   readonly taskId: number;
-  readonly status: 'running' | 'review' | 'done' | 'failed';
+  readonly status: 'running' | 'review' | 'ready' | 'done' | 'failed';
   readonly verificationSummary: string;
 }
 
@@ -392,33 +255,75 @@ export function syncRunningTasks(
   options: { readonly pardevHome?: string; readonly now?: Date } = {},
 ): readonly SyncedTaskResult[] {
   const now = options.now ?? new Date();
-  const pardevHome = options.pardevHome ?? join(homedir(), '.local/state/pardev');
-  const running = db.listTasks({ status: 'running' });
+  const home = options.pardevHome ?? process.env.PARDEV_HOME ?? join(homedir(), '.local/state/pardev');
   const results: SyncedTaskResult[] = [];
-
-  for (const task of running) {
+  for (const task of db.listTasks({ status: 'running' })) {
     if (!task.pardevRun || !task.pardevTask) continue;
-    const metaDir = join(pardevHome, task.pardevRun, task.pardevTask);
-    const statePath = join(metaDir, 'state');
-    const initialState = readTrimmed(statePath);
-    const missingPid = initialState === 'running' ? findMissingWorkerPid(metaDir) : null;
-    // A worker can write its final state and exit between the read and the PID probe.
-    const state = missingPid === null ? initialState : readTrimmed(statePath);
-    const deadPid = state === 'running' ? missingPid : null;
-    if (state === '' || (state === 'running' && deadPid === null)) {
-      results.push({ taskId: task.id, status: 'running', verificationSummary: 'still running' });
-      continue;
-    }
-    results.push(syncFinishedTask(db, task, { metaDir, deadPid, now }));
+    const meta = inspectRun(join(home, task.pardevRun, task.pardevTask));
+    results.push(meta.running
+      ? { taskId: task.id, status: 'running', verificationSummary: 'still running' }
+      : syncFinishedTask(db, task, { ...meta, now }));
   }
 
+  for (const task of db.listTasks({ status: 'review' })) {
+    if (task.reviewStatus !== 'running' || !task.reviewPardevRun || !task.reviewPardevTask) continue;
+    const meta = inspectRun(join(home, task.reviewPardevRun, task.reviewPardevTask));
+    results.push(syncReviewTask(db, task, { ...meta, now }));
+  }
   return results;
+}
+
+interface RunState {
+  readonly metaDir: string;
+  readonly deadPid: number | null;
+  readonly running: boolean;
+  readonly state: string;
+}
+
+function inspectRun(metaDir: string): RunState {
+  const initial = readMetadata(metaDir, 'state');
+  const missingPid = initial === 'running' ? findMissingWorkerPid(metaDir) : null;
+  // The worker may finish between the state read and the PID probe.
+  const state = missingPid === null ? initial : readMetadata(metaDir, 'state');
+  const deadPid = state === 'running' ? missingPid : null;
+  return { metaDir, deadPid, running: state === '' || (state === 'running' && deadPid === null), state };
+}
+
+function syncReviewTask(db: WorkDb, task: TaskRecord, run: RunState & { readonly now: Date }): SyncedTaskResult {
+  const { metaDir, deadPid, now, state } = run;
+  const starting = state === '' || (state === 'running' && !workerPidSchema.safeParse(readMetadata(metaDir, 'pid')).success);
+  const missingMetadata = starting && now.getTime() - Date.parse(task.updatedAt) >= 60_000;
+  if (run.running && !missingMetadata) {
+    return { taskId: task.id, status: 'review', verificationSummary: 'cross-review still running' };
+  }
+
+  const expectedRun = { pardevRun: task.reviewPardevRun!, pardevTask: task.reviewPardevTask! };
+  const exit = readMetadata(metaDir, 'exit') || '1';
+  const verdict = deadPid === null && !missingMetadata && exit === '0'
+    ? parseReviewVerdict(readMetadata(metaDir, 'result.md'))
+    : null;
+  const reviewNotes = verdict
+    ? [verdict.summary, ...verdict.issues.map((issue) => `- ${issue}`)].join('\n')
+    : reviewFailure(deadPid, missingMetadata, exit);
+  if (verdict?.verdict === 'NEEDS_FIX' && task.reviewRounds < 2) {
+    db.requeueTaskForRework(task.id, { reviewNotes, expectedRun }, now);
+    return { taskId: task.id, status: 'ready', verificationSummary: reviewNotes };
+  }
+  const reviewStatus = verdict?.verdict === 'PASS' ? 'passed' : 'needs_fix';
+  db.markReviewFinished(task.id, { reviewStatus, reviewNotes, expectedRun }, now);
+  return { taskId: task.id, status: 'review', verificationSummary: reviewNotes };
+}
+
+function reviewFailure(deadPid: number | null, missingMetadata: boolean, exit: string): string {
+  if (deadPid !== null) return `cross-review worker PID ${deadPid} no longer exists`;
+  if (missingMetadata) return 'cross-review worker did not register its process metadata';
+  return exit === '0' ? 'cross-review returned no valid verdict' : `cross-review worker exited ${exit}`;
 }
 
 const workerPidSchema = z.string().regex(/^[1-9]\d*$/).transform(Number).pipe(z.int32().positive());
 
 function findMissingWorkerPid(metaDir: string): number | null {
-  const pid = workerPidSchema.safeParse(readTrimmed(join(metaDir, 'pid')));
+  const pid = workerPidSchema.safeParse(readMetadata(metaDir, 'pid'));
   if (!pid.success) return null;
 
   try {
@@ -438,21 +343,25 @@ function syncFinishedTask(
   task: TaskRecord,
   { metaDir, deadPid, now }: { readonly metaDir: string; readonly deadPid: number | null; readonly now: Date },
 ): SyncedTaskResult {
-  const exitCode = deadPid === null ? Number(readTrimmed(join(metaDir, 'exit')) || '1') : 1;
-  const fullResultText = readTrimmed(join(metaDir, 'result.md'));
+  const exitCode = deadPid === null ? Number(readMetadata(metaDir, 'exit') || '1') : 1;
+  const fullResultText = readMetadata(metaDir, 'result.md');
   const project = db.getProject(task.projectId);
-  const diffStat =
-    task.worktreePath && existsSync(task.worktreePath) ? readGitDiffStat(task.worktreePath) : '';
-
   let verificationSummary = deadPid === null ? `worker exited ${exitCode}` : `worker PID ${deadPid} no longer exists`;
   let verifyPassed = exitCode === 0;
+  let diffStat = '';
+  if (task.worktreePath && existsSync(task.worktreePath)) {
+    try {
+      diffStat = readWorktreeDiffStat(task.worktreePath, readMetadata(metaDir, 'base'));
+    } catch (error) {
+      verifyPassed = false;
+      verificationSummary = `could not inspect implementation diff: ${error instanceof Error ? error.message : error}`;
+    }
+  }
 
   if (verifyPassed && task.kind === 'propose') {
     const registered = registerProposals(db, task, fullResultText, now);
     verificationSummary = `registered ${registered} proposals from scan`;
-  } else if (
-    verifyPassed && project?.testCommand && task.worktreePath && existsSync(task.worktreePath) && diffStat.length > 0
-  ) {
+  } else if (verifyPassed && project?.testCommand && task.worktreePath && diffStat.length > 0) {
     const check = spawnSync('bash', ['-lc', project.testCommand], {
       cwd: task.worktreePath,
       encoding: 'utf-8',
@@ -509,17 +418,4 @@ function registerProposals(db: WorkDb, sourceTask: TaskRecord, output: string, n
     count += 1;
   }
   return count;
-}
-
-function readTrimmed(path: string): string {
-  return existsSync(path) ? readFileSync(path, 'utf-8').trim() : '';
-}
-
-function readGitDiffStat(worktreePath: string): string {
-  const res = spawnSync('git', ['-C', worktreePath, 'status', '--porcelain'], {
-    encoding: 'utf-8',
-  });
-  if (res.status !== 0) return '';
-  const lines = res.stdout.trim().split('\n').filter(Boolean);
-  return lines.length === 0 ? '' : `${lines.length} files changed`;
 }

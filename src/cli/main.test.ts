@@ -1,8 +1,10 @@
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { TabaneStatusOutput } from '../domain/budget.ts';
+import { WorkDb } from '../store/work-db.ts';
 import { runCli } from './main.ts';
 
 const MOCK_STATUS: TabaneStatusOutput = {
@@ -94,8 +96,63 @@ describe('tabane-work CLI', () => {
     expect(['claude', 'codex', 'agy']).toContain(parsed.recommended.worker);
   });
 
+  it('should focus by default for one hour, update the board, and clear focus', () => {
+    exec(['project', 'add', '--id', 'demo', '--repo', join(dir, 'repo')]);
+    expect(exec(['project', 'focus', 'demo']).out).toContain('2026-12-05T03:36:00.000Z');
+    expect(exec(['project', 'focus', 'demo', '--minutes', '15']).out).toContain('2026-12-05T02:51:00.000Z');
+    expect(() => exec(['project', 'focus', 'demo', '--minutes', '0'])).toThrow(/minutes/);
+
+    const htmlPath = join(dir, 'work.html');
+    exec(['board', '-o', htmlPath]);
+    expect(readFileSync(htmlPath, 'utf-8')).toContain('フォーカス中');
+
+    expect(exec(['project', 'unfocus', 'demo']).code).toBe(0);
+    expect(JSON.parse(exec(['project', 'list', '--json']).out)).toMatchObject([{ focusedUntil: null }]);
+  });
+
+  it('should detect a recently changed repository during dispatch', () => {
+    const repo = join(dir, 'repo');
+    const now = new Date('2026-12-05T02:36:00.000Z');
+    execFileSync('git', ['init', '-b', 'main', repo]);
+    const changed = join(repo, 'draft.txt');
+    writeFileSync(changed, 'interactive work');
+    utimesSync(changed, now, now);
+    exec(['project', 'add', '--id', 'demo', '--repo', repo]);
+    exec(['task', 'add', '--project', 'demo', '--title', 'Run later']);
+
+    const plan = JSON.parse(exec(['dispatch', '--dry-run', '--allow-auto-scan', '--json']).out).plan;
+    expect(plan.assignments).toEqual([]);
+    expect(plan.autoScanProjects).toEqual([]);
+    expect(plan.skippedReasons).toContainEqual(expect.stringMatching(/demo.*recent repo activity/));
+  });
+
+  it('should show the reviewer and escaped review notes on the board', () => {
+    exec(['project', 'add', '--id', 'demo', '--repo', join(dir, 'repo')]);
+    exec(['task', 'add', '--project', 'demo', '--title', 'Review my diff']);
+    const db = new WorkDb(dbPath);
+    try {
+      const id = db.listTasks()[0]!.id;
+      db.markTaskRunning(id, {
+        worker: 'codex', orchestrator: 'test', pardevRun: 'test', pardevTask: 't1', branch: 'main', worktreePath: dir,
+      });
+      db.markTaskFinished(id, {
+        status: 'review', resultSummary: 'Done', verificationSummary: 'Verified', exitCode: 0, diffStat: '1 file changed',
+      });
+      db.markReviewRunning(id, { worker: 'agy', pardevRun: 'test', pardevTask: 'r1-0' });
+      db.markReviewFinished(id, { reviewStatus: 'passed', reviewNotes: 'Check <tag> & whitespace' });
+    } finally {
+      db.close();
+    }
+
+    const htmlPath = join(dir, 'work.html');
+    exec(['board', '-o', htmlPath]);
+    const html = readFileSync(htmlPath, 'utf-8');
+    expect(html).toMatch(/<span class="pill">passed<\/span>\s+<div class="sub">agy<\/div>/);
+    expect(html).toContain('Check &lt;tag&gt; &amp; whitespace');
+  });
+
   it('should support full project, task, dry-run dispatch, and HTML board workflow', () => {
-    expect(exec(['project', 'add', '--id', 'demo', '--repo', '/tmp/demo']).code).toBe(0);
+    expect(exec(['project', 'add', '--id', 'demo', '--repo', join(dir, 'repo')]).code).toBe(0);
     const low = exec([
       'task', 'propose', '--project', 'demo', '--title', 'Add tests',
       '--category', 'test', '--risk', 'low', '--json',

@@ -1,6 +1,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { parseArgs } from 'node:util';
+import { z } from 'zod';
 import { defaultStateDir, loadLocalConfig, type LocalConfig } from '../config/local-config.ts';
 import {
   DEFAULT_AUTONOMY,
@@ -25,6 +26,7 @@ import {
   syncRunningTasks,
 } from '../services/dispatcher.ts';
 import { importPlatformManifests } from '../services/importer.ts';
+import { detectInteractiveWorkers, isRepoRecentlyActive } from '../services/interactive.ts';
 import { readTabaneStatus } from '../services/tabane-status.ts';
 import { TASK_STATUSES, WorkDb, type TaskStatus } from '../store/work-db.ts';
 
@@ -41,6 +43,8 @@ const HELP = `Usage: tabane <command> [options]
 Workspace commands (tabane-work):
   budget [--kind <kind>] [--json]       Show 95% pacing budget and recommended worker
   project list|add|import|enable|pause  Manage tracked repositories and autonomy rules
+  project focus <id> [--minutes 60]     Pause work on a repository during an interactive session
+  project unfocus <id>                 Clear the focus period
   task list|add|propose|approve|reject|done  Manage backlog and auto-discovered proposals
   dispatch [--dry-run] [--allow-auto-scan] [--max N] [--orchestrator <cli>] [--json]
   sync [--json]                         Harvest finished pardev runs and run verification
@@ -98,7 +102,12 @@ function handleBudget(args: readonly string[], rt: CliRuntime): number {
   return budget.mode === 'stop' ? 2 : 0;
 }
 
-function handleProject(args: readonly string[], db: WorkDb, cfg: LocalConfig, rt: CliRuntime): number {
+interface ProjectCliContext {
+  readonly cfg: LocalConfig;
+  readonly rt: CliRuntime;
+}
+
+function handleProject(args: readonly string[], db: WorkDb, { cfg, rt }: ProjectCliContext): number {
   const sub = args[0] ?? 'list';
   const rest = args.slice(1);
   if (sub === 'list') {
@@ -116,69 +125,9 @@ function handleProject(args: readonly string[], db: WorkDb, cfg: LocalConfig, rt
     writeOut(rt, projects, Boolean(values.json), text);
     return 0;
   }
-  if (sub === 'import') {
-    const { values } = parseArgs({
-      args: [...rest],
-      options: {
-        dir: { type: 'string' },
-        disable: { type: 'string' },
-        json: { type: 'boolean', default: false },
-      },
-    });
-    const dir = values.dir ?? cfg.manifestsDir;
-    if (!dir) {
-      throw new Error('Usage: project import --dir <manifests-dir> (or set manifestsDir in local config)');
-    }
-    const cliDisabled = (values.disable ?? '')
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean);
-    const disabledIds = new Set([...cfg.defaultDisabledProjects, ...cliDisabled]);
-    const imported = importPlatformManifests(db, dir, {
-      disabledIds,
-      protectedPaths: cfg.protectedPaths,
-    });
-    writeOut(
-      rt,
-      imported,
-      Boolean(values.json),
-      `Imported ${imported.length} projects: ${imported.map((p) => `${p.id}(${p.enabled ? 'on' : 'paused'})`).join(', ')}`,
-    );
-    return 0;
-  }
-  if (sub === 'add') {
-    const { values } = parseArgs({
-      args: [...rest],
-      options: {
-        id: { type: 'string' },
-        repo: { type: 'string' },
-        branch: { type: 'string', default: 'main' },
-        priority: { type: 'string', default: '50' },
-        concurrency: { type: 'string', default: '1' },
-        test: { type: 'string' },
-        lint: { type: 'string' },
-        paused: { type: 'boolean', default: false },
-        json: { type: 'boolean', default: false },
-      },
-    });
-    if (!values.id || !values.repo) throw new Error('Usage: project add --id <id> --repo <path>');
-    const record = db.upsertProject({
-      id: values.id,
-      repoPath: values.repo,
-      defaultBranch: values.branch,
-      priority: Number(values.priority),
-      concurrency: Number(values.concurrency),
-      testCommand: values.test ?? null,
-      lintCommand: values.lint ?? null,
-      slackChannel: null,
-      quietHours: null,
-      autonomy: DEFAULT_AUTONOMY,
-      enabled: !values.paused,
-      sourceManifest: null,
-    });
-    writeOut(rt, record, Boolean(values.json), `Saved project ${record.id} (${record.repoPath})`);
-    return 0;
-  }
+  if (sub === 'import') return handleProjectImport(rest, db, { cfg, rt });
+  if (sub === 'add') return handleProjectAdd(rest, db, rt);
+  if (sub === 'focus' || sub === 'unfocus') return handleProjectFocus(args, db, rt);
   if (sub === 'enable' || sub === 'pause') {
     const id = rest[0];
     if (!id) throw new Error(`Usage: project ${sub} <id>`);
@@ -187,6 +136,97 @@ function handleProject(args: readonly string[], db: WorkDb, cfg: LocalConfig, rt
     return 0;
   }
   throw new Error(`Unknown project subcommand: ${sub}`);
+}
+
+function handleProjectImport(rest: readonly string[], db: WorkDb, { cfg, rt }: ProjectCliContext): number {
+  const { values } = parseArgs({
+    args: [...rest],
+    options: {
+      dir: { type: 'string' },
+      disable: { type: 'string' },
+      json: { type: 'boolean', default: false },
+    },
+  });
+  const dir = values.dir ?? cfg.manifestsDir;
+  if (!dir) {
+    throw new Error('Usage: project import --dir <manifests-dir> (or set manifestsDir in local config)');
+  }
+  const cliDisabled = (values.disable ?? '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const disabledIds = new Set([...cfg.defaultDisabledProjects, ...cliDisabled]);
+  const imported = importPlatformManifests(db, dir, {
+    disabledIds,
+    protectedPaths: cfg.protectedPaths,
+  });
+  writeOut(
+    rt,
+    imported,
+    Boolean(values.json),
+    `Imported ${imported.length} projects: ${imported.map((p) => `${p.id}(${p.enabled ? 'on' : 'paused'})`).join(', ')}`,
+  );
+  return 0;
+}
+
+function handleProjectAdd(rest: readonly string[], db: WorkDb, rt: CliRuntime): number {
+  const { values } = parseArgs({
+    args: [...rest],
+    options: {
+      id: { type: 'string' },
+      repo: { type: 'string' },
+      branch: { type: 'string', default: 'main' },
+      priority: { type: 'string', default: '50' },
+      concurrency: { type: 'string', default: '1' },
+      test: { type: 'string' },
+      lint: { type: 'string' },
+      paused: { type: 'boolean', default: false },
+      json: { type: 'boolean', default: false },
+    },
+  });
+  if (!values.id || !values.repo) throw new Error('Usage: project add --id <id> --repo <path>');
+  const record = db.upsertProject({
+    id: values.id,
+    repoPath: values.repo,
+    defaultBranch: values.branch,
+    priority: Number(values.priority),
+    concurrency: Number(values.concurrency),
+    testCommand: values.test ?? null,
+    lintCommand: values.lint ?? null,
+    slackChannel: null,
+    quietHours: null,
+    autonomy: DEFAULT_AUTONOMY,
+    enabled: !values.paused,
+    sourceManifest: null,
+  });
+  writeOut(rt, record, Boolean(values.json), `Saved project ${record.id} (${record.repoPath})`);
+  return 0;
+}
+
+const focusMinutes = z.coerce.number().int().positive();
+const focusDate = z.date();
+
+function handleProjectFocus(args: readonly string[], db: WorkDb, rt: CliRuntime): number {
+  const focus = args[0] === 'focus';
+  const { positionals, values } = parseArgs({
+    args: [...args.slice(1)],
+    allowPositionals: true,
+    options: focus ? { minutes: { type: 'string', default: '60' } } : {},
+  });
+  const [id] = positionals;
+  if (!id || positionals.length !== 1) throw new Error(`Usage: project ${args[0]} <id>`);
+  const now = (rt.now ?? (() => new Date()))();
+  let until: string | null = null;
+  if (focus) {
+    const minutes = focusMinutes.safeParse(values.minutes);
+    if (!minutes.success) throw new Error('--minutes must be a positive integer');
+    const date = focusDate.safeParse(new Date(now.getTime() + minutes.data * 60_000));
+    if (!date.success) throw new Error('--minutes exceeds the supported date range');
+    until = date.data.toISOString();
+  }
+  const project = db.setProjectFocus(id, until, now);
+  rt.stdout.write(`Project ${project.id}: ${until ? `focused until ${until}` : 'focus cleared'}\n`);
+  return 0;
 }
 
 function handleTask(args: readonly string[], db: WorkDb, rt: CliRuntime): number {
@@ -300,6 +340,10 @@ function handleDispatch(args: readonly string[], db: WorkDb, rt: CliRuntime): nu
     now,
     ...(values.max ? { maxDispatch: Number(values.max) } : {}),
     allowAutoScan: Boolean(values['allow-auto-scan']),
+    interactiveWorkers: detectInteractiveWorkers(),
+    activeRepoIds: new Set(db.listProjects()
+      .filter((project) => project.enabled && isRepoRecentlyActive(project.repoPath, now))
+      .map((project) => project.id)),
   });
 
   if (values['dry-run']) {
@@ -307,17 +351,15 @@ function handleDispatch(args: readonly string[], db: WorkDb, rt: CliRuntime): nu
       `mode: ${budget.mode} (dry-run)`,
       `promoted: ${plan.promotedTaskIds.length}`,
       `assignments: ${plan.assignments.map((a) => `#${a.task.id}->${a.worker}`).join(', ') || 'none'}`,
+      `reviews: ${plan.reviewAssignments.map((a) => `#${a.task.id}->${a.worker}`).join(', ') || 'none'}`,
       `autoScan: ${plan.autoScanProjects.join(', ') || 'none'}`,
+      ...plan.skippedReasons,
     ].join('\n');
     writeOut(rt, { budget, plan, executed: [] }, Boolean(values.json), text);
     return 0;
   }
 
-  const executed = executeDispatchPlan(db, plan, {
-    orchestrator: values.orchestrator,
-    budget,
-    now,
-  });
+  const executed = executeDispatchPlan(db, plan, { orchestrator: values.orchestrator, stateDir: defaultStateDir(), now });
   const text =
     executed.length === 0
       ? `No tasks dispatched (mode: ${budget.mode}).`
@@ -374,7 +416,7 @@ export function runCli(argv: readonly string[], rt: CliRuntime): number {
   try {
     switch (cmd) {
       case 'project':
-        return handleProject(argv.slice(1), db, cfg, rt);
+        return handleProject(argv.slice(1), db, { cfg, rt });
       case 'task':
         return handleTask(argv.slice(1), db, rt);
       case 'dispatch':

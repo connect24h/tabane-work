@@ -1,5 +1,6 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { DEFAULT_AUTONOMY } from '../domain/autonomy.ts';
@@ -54,6 +55,41 @@ describe('WorkDb', () => {
         sourceManifest: null,
       }),
     ).toThrow(/protected/i);
+  });
+
+  it('should migrate persisted project and task rows on every reopen safely', () => {
+    const project = db.upsertProject({
+      id: 'demo', repoPath: '/tmp/demo', defaultBranch: 'main', priority: 50, concurrency: 1,
+      testCommand: null, lintCommand: null, slackChannel: null, quietHours: null,
+      autonomy: DEFAULT_AUTONOMY, enabled: true, sourceManifest: null,
+    });
+    const task = db.createTask({
+      projectId: project.id, title: 'Existing task', description: 'Keep me', kind: 'implement',
+      category: 'feature', risk: 'medium', priority: 50, proposed: false, createdBy: 'user',
+    });
+    const path = join(dir, 'work.db');
+    db.close();
+    const oldDb = new DatabaseSync(path);
+    oldDb.exec(`
+      ALTER TABLE projects DROP COLUMN focused_until;
+      ALTER TABLE tasks DROP COLUMN review_status;
+      ALTER TABLE tasks DROP COLUMN review_worker;
+      ALTER TABLE tasks DROP COLUMN review_notes;
+      ALTER TABLE tasks DROP COLUMN review_rounds;
+      ALTER TABLE tasks DROP COLUMN review_pardev_run;
+      ALTER TABLE tasks DROP COLUMN review_pardev_task;
+    `);
+    oldDb.close();
+    db = new WorkDb(path, ['/tmp/protected-vault']);
+    expect(db.getProject(project.id)?.focusedUntil).toBeNull();
+    expect(db.getTask(task.id)).toMatchObject({
+      description: 'Keep me', reviewStatus: 'pending', reviewRounds: 0, reviewPardevRun: null, reviewPardevTask: null,
+    });
+    const date = '2026-12-05T03:36:00.000Z';
+    expect(db.setProjectFocus(project.id, date).focusedUntil).toBe(date);
+    db.close();
+    db = new WorkDb(path, ['/tmp/protected-vault']);
+    expect(db.getProject(project.id)?.focusedUntil).toBe(date);
   });
 
   it('should auto-promote low-risk maintenance proposals and keep medium-risk proposals pending', () => {
@@ -148,7 +184,7 @@ describe('WorkDb', () => {
       exitCode: 0,
       diffStat: '1 file changed',
     });
-    expect(reviewed.status).toBe('review');
+    expect(reviewed).toMatchObject({ status: 'review', reviewStatus: 'pending', reviewRounds: 0, reviewWorker: null });
     expect(reviewed.verificationSummary).toBe('pnpm check passed');
   });
 });
