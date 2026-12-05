@@ -239,39 +239,28 @@ describe('evaluateBudget', () => {
     expect(selectWorker(budget, 'research')?.worker).toBe('agy');
   });
 
-  it('should route implementation to another CLI when preferred worker is near cap', () => {
-    const status = sampleStatus({
-      windows: [
-        {
-          source: 'codex',
-          window: '7d',
-          resetsAt: '2026-12-10T08:30:42.000Z',
-          observedAt: '2026-12-05T02:36:00.000Z',
-          level: 'ok',
-          usedPercent: 92,
-          elapsed: 0.5,
-          projectedPercent: 100,
-          unusedPercent: 0,
-          stale: false,
-        },
-        {
-          source: 'claude',
-          window: '7d',
-          resetsAt: '2026-12-09T17:00:00.000Z',
-          observedAt: '2026-12-05T02:36:00.000Z',
-          level: 'ok',
-          usedPercent: 10,
-          elapsed: 0.5,
-          projectedPercent: 20,
-          unusedPercent: 80,
-          stale: false,
-        },
-      ],
-    });
+  it('should prefer Codex for implementation when other CLIs have more slack', () => {
+    const budget = evaluateBudget(sampleStatus(), NOW);
+    const { agy, claude, codex } = budget.workers;
 
-    const budget = evaluateBudget(status, NOW);
-    const selected = selectWorker(budget, 'implement');
+    expect(codex.slack).toBeGreaterThan(0);
+    expect(codex.slack).toBeLessThan(claude.slack);
+    expect(codex.slack).toBeLessThan(agy.slack);
+    expect(selectWorker(budget, 'implement')?.worker).toBe('codex');
+  });
 
-    expect(selected?.worker).toBe('claude');
+  it.each([
+    { scenario: 'is blocked', usedPercent: 95, elapsed: 0.95, blocked: true, slack: 0 },
+    { scenario: 'is near its weekly cap', usedPercent: 90, elapsed: 0.95, blocked: false, slack: 5 },
+    { scenario: 'has no slack', usedPercent: 40, elapsed: 0.25, blocked: false, slack: 0 },
+  ])('should route implementation to Claude when Codex $scenario', ({ usedPercent, elapsed, blocked, slack }) => {
+    const status = sampleStatus();
+    const windows = status.windows
+      .filter((window) => window.source !== 'agy')
+      .map((window) => window.source === 'codex' ? { ...window, usedPercent, elapsed } : window);
+    const budget = evaluateBudget({ ...status, windows }, NOW);
+
+    expect(budget.workers.codex).toMatchObject({ blocked, slack });
+    expect(selectWorker(budget, 'implement')?.worker).toBe('claude');
   });
 });
