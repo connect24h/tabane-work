@@ -4,6 +4,7 @@ After=network-online.target
 
 [Service]
 Type=oneshot
+KillMode=process
 ExecStart=/usr/bin/flock -n %t/tabane-work.lock /bin/bash -c '%h/.local/bin/tabane-work sync && %h/.local/bin/tabane-work dispatch --allow-auto-scan --orchestrator timer && %h/.local/bin/tabane-work board -o %h/.local/state/tabane/work.html'
 TimeoutStartSec=600
 StandardOutput=journal

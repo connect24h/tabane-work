@@ -399,64 +399,84 @@ export function syncRunningTasks(
   for (const task of running) {
     if (!task.pardevRun || !task.pardevTask) continue;
     const metaDir = join(pardevHome, task.pardevRun, task.pardevTask);
-    const state = readTrimmed(join(metaDir, 'state'));
-    if (state === 'running' || state === '') {
+    const statePath = join(metaDir, 'state');
+    const initialState = readTrimmed(statePath);
+    const missingPid = initialState === 'running' ? findMissingWorkerPid(metaDir) : null;
+    // A worker can write its final state and exit between the read and the PID probe.
+    const state = missingPid === null ? initialState : readTrimmed(statePath);
+    const deadPid = state === 'running' ? missingPid : null;
+    if (state === '' || (state === 'running' && deadPid === null)) {
       results.push({ taskId: task.id, status: 'running', verificationSummary: 'still running' });
       continue;
     }
-
-    const exitCode = Number(readTrimmed(join(metaDir, 'exit')) || '1');
-    const fullResultText = readTrimmed(join(metaDir, 'result.md'));
-    const resultText = fullResultText.slice(0, 1500);
-    const project = db.getProject(task.projectId);
-    const diffStat =
-      task.worktreePath && existsSync(task.worktreePath) ? readGitDiffStat(task.worktreePath) : '';
-
-    let verificationSummary = exitCode === 0 ? 'worker exited 0' : `worker exited ${exitCode}`;
-    let verifyPassed = exitCode === 0;
-
-    if (verifyPassed && task.kind === 'propose') {
-      const registered = registerProposals(db, task, fullResultText, now);
-      verificationSummary = `registered ${registered} proposals from scan`;
-    } else if (
-      verifyPassed &&
-      project?.testCommand &&
-      task.worktreePath &&
-      existsSync(task.worktreePath) &&
-      diffStat.length > 0
-    ) {
-      const check = spawnSync('bash', ['-lc', project.testCommand], {
-        cwd: task.worktreePath,
-        encoding: 'utf-8',
-        timeout: 300_000,
-      });
-      verifyPassed = check.status === 0;
-      verificationSummary = verifyPassed
-        ? `verified: ${project.testCommand}`
-        : `verify failed (${check.status ?? 'timeout'}): ${project.testCommand}`;
-    }
-
-    const nextStatus = !verifyPassed
-      ? 'failed'
-      : task.kind === 'propose' || diffStat.length === 0
-        ? 'done'
-        : 'review';
-
-    db.markTaskFinished(
-      task.id,
-      {
-        status: nextStatus,
-        resultSummary: resultText || verificationSummary,
-        verificationSummary,
-        exitCode,
-        diffStat,
-      },
-      now,
-    );
-    results.push({ taskId: task.id, status: nextStatus, verificationSummary });
+    results.push(syncFinishedTask(db, task, { metaDir, deadPid, now }));
   }
 
   return results;
+}
+
+const workerPidSchema = z.string().regex(/^[1-9]\d*$/).transform(Number).pipe(z.int32().positive());
+
+function findMissingWorkerPid(metaDir: string): number | null {
+  const pid = workerPidSchema.safeParse(readTrimmed(join(metaDir, 'pid')));
+  if (!pid.success) return null;
+
+  try {
+    process.kill(pid.data, 0);
+  } catch (error) {
+    if (error instanceof Error && 'code' in error) {
+      if (error.code === 'ESRCH') return pid.data;
+      if (error.code === 'EPERM') return null;
+    }
+    throw error;
+  }
+  return null;
+}
+
+function syncFinishedTask(
+  db: WorkDb,
+  task: TaskRecord,
+  { metaDir, deadPid, now }: { readonly metaDir: string; readonly deadPid: number | null; readonly now: Date },
+): SyncedTaskResult {
+  const exitCode = deadPid === null ? Number(readTrimmed(join(metaDir, 'exit')) || '1') : 1;
+  const fullResultText = readTrimmed(join(metaDir, 'result.md'));
+  const project = db.getProject(task.projectId);
+  const diffStat =
+    task.worktreePath && existsSync(task.worktreePath) ? readGitDiffStat(task.worktreePath) : '';
+
+  let verificationSummary = deadPid === null ? `worker exited ${exitCode}` : `worker PID ${deadPid} no longer exists`;
+  let verifyPassed = exitCode === 0;
+
+  if (verifyPassed && task.kind === 'propose') {
+    const registered = registerProposals(db, task, fullResultText, now);
+    verificationSummary = `registered ${registered} proposals from scan`;
+  } else if (
+    verifyPassed && project?.testCommand && task.worktreePath && existsSync(task.worktreePath) && diffStat.length > 0
+  ) {
+    const check = spawnSync('bash', ['-lc', project.testCommand], {
+      cwd: task.worktreePath,
+      encoding: 'utf-8',
+      timeout: 300_000,
+    });
+    verifyPassed = check.status === 0;
+    verificationSummary = verifyPassed
+      ? `verified: ${project.testCommand}`
+      : `verify failed (${check.status ?? 'timeout'}): ${project.testCommand}`;
+  }
+
+  const nextStatus = !verifyPassed
+    ? 'failed'
+    : task.kind === 'propose' || diffStat.length === 0
+      ? 'done'
+      : 'review';
+  db.markTaskFinished(task.id, {
+    status: nextStatus,
+    resultSummary: fullResultText.slice(0, 1500) || verificationSummary,
+    verificationSummary,
+    exitCode,
+    diffStat,
+  }, now);
+  return { taskId: task.id, status: nextStatus, verificationSummary };
 }
 
 function registerProposals(db: WorkDb, sourceTask: TaskRecord, output: string, now: Date): number {

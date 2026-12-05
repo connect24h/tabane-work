@@ -1,11 +1,11 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_AUTONOMY } from '../domain/autonomy.ts';
 import { evaluateBudget, type TabaneStatusOutput } from '../domain/budget.ts';
 import { WorkDb } from '../store/work-db.ts';
-import { planDispatch, parseProposalsFromOutput } from './dispatcher.ts';
+import { planDispatch, parseProposalsFromOutput, syncRunningTasks } from './dispatcher.ts';
 
 const NOW = new Date('2026-12-05T02:36:00.000Z'); // 11:36 JST
 
@@ -64,20 +64,20 @@ const ABUNDANT_STATUS: TabaneStatusOutput = {
   warning: false,
 };
 
+let dir: string;
+let db: WorkDb;
+
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), 'tabane-work-dispatch-'));
+  db = new WorkDb(join(dir, 'work.db'));
+});
+
+afterEach(() => {
+  db.close();
+  rmSync(dir, { recursive: true, force: true });
+});
+
 describe('planDispatch', () => {
-  let dir: string;
-  let db: WorkDb;
-
-  beforeEach(() => {
-    dir = mkdtempSync(join(tmpdir(), 'tabane-work-dispatch-'));
-    db = new WorkDb(join(dir, 'work.db'));
-  });
-
-  afterEach(() => {
-    db.close();
-    rmSync(dir, { recursive: true, force: true });
-  });
-
   it('should schedule ready tasks respecting project concurrency and priority order', () => {
     db.upsertProject({
       id: 'proj-a',
@@ -234,5 +234,111 @@ describe('planDispatch', () => {
     expect(proposals[0]?.category).toBe('test');
     expect(proposals[0]?.risk).toBe('low');
     expect(proposals[1]?.category).toBe('feature');
+  });
+});
+
+describe('syncRunningTasks', () => {
+  const pid = 12345;
+  let taskId: number;
+  let metaDir: string;
+
+  beforeEach(() => {
+    db.upsertProject({
+      id: 'proj-a',
+      repoPath: '/tmp/a',
+      defaultBranch: 'main',
+      priority: 90,
+      concurrency: 1,
+      testCommand: null,
+      lintCommand: null,
+      slackChannel: null,
+      quietHours: null,
+      autonomy: DEFAULT_AUTONOMY,
+      enabled: true,
+      sourceManifest: null,
+    });
+    taskId = db.createTask({
+      projectId: 'proj-a',
+      title: 'Worker task',
+      description: '',
+      kind: 'implement',
+      category: 'bugfix',
+      risk: 'low',
+      priority: 90,
+      proposed: false,
+      createdBy: 'user',
+    }, NOW).id;
+    db.markTaskRunning(taskId, {
+      worker: 'codex',
+      orchestrator: 'test',
+      pardevRun: 'test-run',
+      pardevTask: 't1',
+      branch: 'pardev/test-run/t1',
+      worktreePath: '',
+    }, NOW);
+    metaDir = join(dir, 'test-run', 't1');
+    mkdirSync(metaDir, { recursive: true });
+    writeFileSync(join(metaDir, 'state'), 'running\n');
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('should fail a task and free its project slot when the worker PID no longer exists', () => {
+    writeFileSync(join(metaDir, 'pid'), `${pid}\n`);
+    const kill = vi.spyOn(process, 'kill').mockImplementationOnce(() => {
+      throw Object.assign(new Error('kill ESRCH'), { code: 'ESRCH' });
+    });
+
+    const results = syncRunningTasks(db, { pardevHome: dir, now: NOW });
+
+    expect(results).toEqual([{ taskId, status: 'failed', verificationSummary: `worker PID ${pid} no longer exists` }]);
+    expect(kill).toHaveBeenCalledWith(pid, 0);
+    expect(db.getTask(taskId)?.status).toBe('failed');
+    expect(db.countRunningTasksByProject('proj-a')).toBe(0);
+  });
+
+  it('should keep the task running when the worker PID cannot be probed due to permissions', () => {
+    writeFileSync(join(metaDir, 'pid'), `${pid}\n`);
+    vi.spyOn(process, 'kill').mockImplementationOnce(() => {
+      throw Object.assign(new Error('kill EPERM'), { code: 'EPERM' });
+    });
+
+    expect(syncRunningTasks(db, { pardevHome: dir, now: NOW })[0]?.status).toBe('running');
+    expect(db.getTask(taskId)?.status).toBe('running');
+  });
+
+  it.each([undefined, '', '-1', '0', 'invalid', '4294967297'])(
+    'should keep the task running without probing unusable PID metadata %s',
+    (pidFile) => {
+      if (pidFile !== undefined) writeFileSync(join(metaDir, 'pid'), pidFile);
+      const kill = vi.spyOn(process, 'kill').mockReturnValue(true);
+
+      expect(syncRunningTasks(db, { pardevHome: dir, now: NOW })[0]?.status).toBe('running');
+      expect(kill).not.toHaveBeenCalled();
+      expect(db.getTask(taskId)?.status).toBe('running');
+    },
+  );
+
+  it('should keep the task running when the worker PID is alive', () => {
+    writeFileSync(join(metaDir, 'pid'), `${pid}\n`);
+    const kill = vi.spyOn(process, 'kill').mockReturnValue(true);
+
+    expect(syncRunningTasks(db, { pardevHome: dir, now: NOW })[0]?.status).toBe('running');
+    expect(kill).toHaveBeenCalledWith(pid, 0);
+    expect(db.getTask(taskId)?.status).toBe('running');
+  });
+
+  it('should use the exit result when the worker finishes during the PID probe', () => {
+    writeFileSync(join(metaDir, 'pid'), `${pid}\n`);
+    vi.spyOn(process, 'kill').mockImplementationOnce(() => {
+      writeFileSync(join(metaDir, 'exit'), '0\n');
+      writeFileSync(join(metaDir, 'state'), 'done\n');
+      throw Object.assign(new Error('kill ESRCH'), { code: 'ESRCH' });
+    });
+
+    expect(syncRunningTasks(db, { pardevHome: dir, now: NOW })[0]?.status).toBe('done');
+    expect(db.getTask(taskId)?.status).toBe('done');
   });
 });
