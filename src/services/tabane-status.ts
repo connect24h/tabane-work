@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, w
 import { dirname, join } from 'node:path';
 import { debuglog } from 'node:util';
 import { defaultStateDir } from '../config/local-config.ts';
-import { tabaneStatusSchema, type TabaneStatusOutput, type TabaneWindow } from '../domain/budget.ts';
+import { isActiveQuotaWindow, tabaneStatusSchema, type TabaneStatusOutput, type TabaneWindow } from '../domain/budget.ts';
 
 export interface StatusReaderOptions {
   readonly nodeBin?: string;
@@ -37,9 +37,7 @@ function resolveInvocation(options: StatusReaderOptions): { readonly cmd: string
 
 function isCacheable(window: TabaneWindow, now: number): boolean {
   const age = now - Date.parse(window.observedAt);
-  return age >= 0 && age <= CACHE_TTL_MS &&
-    window.usedPercent !== null && !window.stale && window.level !== 'reset' && window.level !== 'stale' &&
-    (window.resetsAt === null || Date.parse(window.resetsAt) > now);
+  return age >= 0 && age <= CACHE_TTL_MS && isActiveQuotaWindow(window, now);
 }
 
 function readCache(cachePath: string): TabaneWindow[] {
@@ -74,15 +72,16 @@ function fillMissingSources(status: TabaneStatusOutput): TabaneStatusOutput {
   const now = Date.now();
   const cached = readCache(cachePath).filter((window) => isCacheable(window, now));
   const fresh = status.windows.filter((window) => isCacheable(window, now));
+  const presentSources = new Set(fresh.map((window) => window.source));
+  const fallback = cached.filter((window) => !presentSources.has(window.source));
 
   if (fresh.length > 0) {
-    const freshSources = new Set(fresh.map((window) => window.source));
-    writeCache(cachePath, [...fresh, ...cached.filter((window) => !freshSources.has(window.source))]);
+    writeCache(cachePath, [...fresh, ...fallback]);
   }
 
-  const presentSources = new Set(status.windows.map((window) => window.source));
-  const fallback = cached.filter((window) => !presentSources.has(window.source));
-  return { ...status, windows: [...status.windows, ...fallback] };
+  // Account numbers are local to a snapshot. Replace or restore each source's windows together.
+  const restoredSources = new Set(fallback.map((window) => window.source));
+  return { ...status, windows: [...status.windows.filter((window) => !restoredSources.has(window.source)), ...fallback] };
 }
 
 export function readTabaneStatus(options: StatusReaderOptions = {}): TabaneStatusOutput {

@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { TabaneStatusOutput, TabaneWindow } from '../domain/budget.ts';
+import { evaluateBudget, type TabaneStatusOutput, type TabaneWindow } from '../domain/budget.ts';
 import { readTabaneStatus } from './tabane-status.ts';
 
 const { spawnStatus } = vi.hoisted(() => ({
@@ -72,6 +72,45 @@ describe('readTabaneStatus', () => {
     expect(statSync(cachePath).mode & 0o777).toBe(0o600);
   });
 
+  it.each<{ scenario: string; invalid: Partial<TabaneWindow> }>([
+    { scenario: 'marked stale', invalid: { stale: true } },
+    { scenario: 'at stale level', invalid: { level: 'stale' } },
+    { scenario: 'missing a usage percentage', invalid: { usedPercent: null } },
+    { scenario: 'at reset level', invalid: { level: 'reset', usedPercent: 0 } },
+    { scenario: 'past its reset time', invalid: { resetsAt: '2026-12-05T00:59:59.999Z' } },
+  ])('restores a valid cached source when its only live observation is $scenario', ({ invalid }) => {
+    const weekly = windowFor('claude', { accountLabel: 'cached', usedPercent: 95, level: 'warning' });
+    const short = windowFor('claude', { accountLabel: 'cached', window: '5h' });
+    read([weekly, short]);
+
+    const now = new Date('2026-12-05T01:00:00.000Z');
+    vi.setSystemTime(now);
+    const current = windowFor('claude', { accountLabel: 'live', observedAt: now.toISOString(), ...invalid });
+    const codex = windowFor('codex');
+    const status = read([current, codex]);
+
+    expect(status.windows).toEqual([codex, weekly, short]);
+    expect(evaluateBudget(status, now).workers.claude).toMatchObject({
+      available: true, blocked: true, usedPercent: 95, recommendedConcurrency: 0,
+    });
+
+    vi.setSystemTime(new Date('2026-12-05T06:00:00.001Z'));
+    expect(read([current]).windows).toEqual([current]);
+  });
+
+  it('keeps the live snapshot when a source has a valid 0% observation', () => {
+    const cached = windowFor('claude', { accountLabel: 'cached' });
+    read([cached]);
+
+    const live = [
+      windowFor('claude', { accountLabel: 'live', usedPercent: null }),
+      windowFor('claude', { accountLabel: 'live', window: '5h', usedPercent: 0 }),
+    ];
+
+    expect(read(live).windows).toEqual(live);
+    expect(read([]).windows).toEqual([live[1]]);
+  });
+
   it('drops a cached window at its reset time while retaining another window from that source', () => {
     const weekly = windowFor('claude');
     const resetsAt = '2026-12-05T01:00:00.000Z';
@@ -80,6 +119,26 @@ describe('readTabaneStatus', () => {
 
     vi.setSystemTime(new Date(resetsAt));
     expect(read([]).windows).toEqual([weekly]);
+  });
+
+  it('keeps every account window for a missing source and expires each independently', () => {
+    const resetsAt = '2026-12-05T01:00:00.000Z';
+    const first = { account: 1, accounts: 2, accountLabel: 'first' };
+    const second = { account: 2, accounts: 2, accountLabel: 'second' };
+    const weekly = [windowFor('claude', first), windowFor('claude', second)];
+    const short = windowFor('claude', { ...second, window: '5h' });
+    const expiring = windowFor('claude', { ...first, window: '5h', resetsAt });
+    const codex = windowFor('codex');
+    const snapshot = [...weekly, expiring, short];
+
+    expect(read(snapshot).windows).toEqual(snapshot);
+    expect(read([codex]).windows).toEqual([codex, ...snapshot]);
+    vi.setSystemTime(new Date(resetsAt));
+    expect(read([]).windows).toEqual([codex, ...weekly, short]);
+
+    const refreshed = windowFor('claude', { account: 1, accounts: 1, accountLabel: 'second' });
+    expect(read([refreshed]).windows).toEqual([refreshed, codex]);
+    expect(read([]).windows).toEqual([refreshed, codex]);
   });
 
   it('expires each observation after six hours despite repeated fallback and cache writes', () => {

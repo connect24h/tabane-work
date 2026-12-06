@@ -3,12 +3,27 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { z } from 'zod';
 
+function isBoardHref(href: string): boolean {
+  // Browsers interpret backslashes as slashes in HTTP(S) URLs.
+  if (href.startsWith('//') || /[\s\p{Cc}\\]/u.test(href)) return false;
+  return href.startsWith('/') || href.startsWith('./') || href.startsWith('../') ||
+    (href.startsWith('https://') && URL.canParse(href));
+}
+
+const boardLinkSchema = z.object({
+  label: z.string().min(1).max(40),
+  href: z.string().min(1).max(256).refine(isBoardHref, 'Expected a relative path or HTTPS URL'),
+});
+
+export type BoardLink = Readonly<z.infer<typeof boardLinkSchema>>;
+
 const localConfigSchema = z.object({
   protectedPaths: z.array(z.string().min(1)).default([]),
   defaultDisabledProjects: z.array(z.string().min(1)).default([]),
   manifestsDir: z.string().min(1).optional(),
   timeZone: z.string().min(1).optional(),
   boardOutputPath: z.string().min(1).optional(),
+  boardLinks: z.array(boardLinkSchema).max(6).default(() => [{ label: '← 使用量ダッシュボード (tabane)', href: './' }]),
 });
 
 export interface LocalConfig {
@@ -17,6 +32,7 @@ export interface LocalConfig {
   readonly manifestsDir: string | null;
   readonly timeZone: string;
   readonly boardOutputPath: string;
+  readonly boardLinks: readonly BoardLink[];
 }
 
 export function defaultConfigPath(env: NodeJS.ProcessEnv = process.env): string {
@@ -48,22 +64,13 @@ export function loadLocalConfig(
   const fallbackBoard = join(defaultStateDir(env), 'work.html');
   const fromEnv = envProtectedPaths(env);
 
-  if (!existsSync(configPath)) {
-    return {
-      protectedPaths: fromEnv,
-      defaultDisabledProjects: [],
-      manifestsDir: null,
-      timeZone: fallbackTz,
-      boardOutputPath: fallbackBoard,
-    };
-  }
-
-  const parsed = localConfigSchema.parse(JSON.parse(readFileSync(configPath, 'utf-8')));
+  const parsed = localConfigSchema.parse(existsSync(configPath) ? JSON.parse(readFileSync(configPath, 'utf-8')) : {});
   return {
     protectedPaths: [...new Set([...parsed.protectedPaths, ...fromEnv])],
     defaultDisabledProjects: parsed.defaultDisabledProjects,
     manifestsDir: parsed.manifestsDir ?? null,
     timeZone: parsed.timeZone ?? fallbackTz,
     boardOutputPath: parsed.boardOutputPath ?? fallbackBoard,
+    boardLinks: parsed.boardLinks,
   };
 }

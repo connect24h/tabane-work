@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TabaneStatusOutput } from '../domain/budget.ts';
 import { WorkDb } from '../store/work-db.ts';
 import { runCli } from './main.ts';
@@ -69,9 +69,11 @@ describe('tabane-work CLI', () => {
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), 'tabane-work-cli-'));
     dbPath = join(dir, 'work.db');
+    vi.stubEnv('TABANE_WORK_CONFIG', join(dir, 'config.json'));
   });
 
   afterEach(() => {
+    vi.unstubAllEnvs();
     rmSync(dir, { recursive: true, force: true });
   });
 
@@ -94,6 +96,16 @@ describe('tabane-work CLI', () => {
     const parsed = JSON.parse(res.out) as { mode: string; recommended: { worker: string } };
     expect(parsed.mode).toBe('accelerate');
     expect(['claude', 'codex', 'agy']).toContain(parsed.recommended.worker);
+  });
+
+  it('uses the locally configured navigation on the generated board', () => {
+    writeFileSync(join(dir, 'config.json'), JSON.stringify({ boardLinks: [{ label: 'Usage', href: '../usage/' }] }));
+    const htmlPath = join(dir, 'work.html');
+
+    expect(exec(['board', '-o', htmlPath]).code).toBe(0);
+    const html = readFileSync(htmlPath, 'utf-8');
+    expect(html).toContain('href="../usage/">Usage</a>');
+    expect(html).not.toContain('使用量ダッシュボード');
   });
 
   it('should focus by default for one hour, update the board, and clear focus', () => {

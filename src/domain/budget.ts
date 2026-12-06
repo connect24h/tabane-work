@@ -17,6 +17,9 @@ export const tabaneWindowSchema = z.object({
   projectedPercent: z.number().nullable(),
   unusedPercent: z.number().nullable(),
   stale: z.boolean(),
+  account: z.number().int().positive().optional(),
+  accounts: z.number().int().positive().optional(),
+  accountLabel: z.string().min(1).max(32).optional(),
 });
 
 export const tabaneStatusSchema = z.object({
@@ -55,6 +58,8 @@ export interface WorkerBudget {
   readonly available: boolean;
   readonly blocked: boolean;
   readonly reason: string;
+  readonly accountCount: number;
+  readonly activeAccountLabel: string | null;
   readonly usedPercent: number | null;
   readonly targetPercent: number;
   readonly slack: number;
@@ -126,80 +131,88 @@ function computeConcurrency(slack: number, urgent: boolean, policy: BudgetPolicy
   return 1;
 }
 
+export function isActiveQuotaWindow(window: TabaneWindow, now: number): window is TabaneWindow & { usedPercent: number } {
+  return window.usedPercent !== null && !window.stale && window.level !== 'stale' && window.level !== 'reset' &&
+    (window.resetsAt === null || Date.parse(window.resetsAt) > now);
+}
+
+function bestWindow(windows: readonly TabaneWindow[], now: Date): TabaneWindow | undefined {
+  return windows.filter((w) => isActiveQuotaWindow(w, now.getTime()))
+    .toSorted((a, b) => a.usedPercent - b.usedPercent)[0];
+}
+
+function selectAccountWindows(windows: readonly TabaneWindow[], now: Date) {
+  const weeklyWindows = windows.filter((w) => w.window === '7d');
+  const shortWindows = windows.filter((w) => w.window === '5h');
+  const weekly = bestWindow(weeklyWindows, now);
+  // tabane numbers accounts independently in each window. Labels can identify the same account across windows.
+  const matchingShort = shortWindows.filter((w) => w.accountLabel !== undefined && w.accountLabel === weekly?.accountLabel);
+  const fiveHour = bestWindow(matchingShort.length > 0 ? matchingShort : shortWindows, now);
+  const labels = new Set([...weeklyWindows, ...shortWindows].flatMap((w) => w.accountLabel ?? []));
+  const distinct = (group: readonly TabaneWindow[]) => new Set(group.map((w) => w.accountLabel ?? w.account ?? w)).size;
+  const accountCount = Math.max(labels.size, distinct(weeklyWindows), distinct(shortWindows));
+  const selected = weekly ?? fiveHour;
+  const selectedGroup = weekly ? weeklyWindows : shortWindows;
+  const ordinal = selected?.account ?? (selected ? selectedGroup.indexOf(selected) + 1 : 0);
+  const total = selected?.accounts ?? accountCount;
+  const activeAccountLabel = selected?.accountLabel ?? (selected && total > 1 ? `#${ordinal}/${total}` : null);
+  return { weekly, fiveHour, accountCount, activeAccountLabel };
+}
+
+function describeWorkerQuota(windows: readonly TabaneWindow[], now: Date, policy: BudgetPolicy) {
+  const { weekly, fiveHour, accountCount, activeAccountLabel } = selectAccountWindows(windows, now);
+  const available = weekly !== undefined || fiveHour !== undefined;
+  const hoursLeft = hoursUntil(weekly?.resetsAt ?? null, now);
+  const fiveHourHoursLeft = hoursUntil(fiveHour?.resetsAt ?? null, now);
+  return {
+    available,
+    accountCount,
+    activeAccountLabel,
+    usedPercent: weekly?.usedPercent ?? null,
+    targetPercent: available ? computeWeeklyTarget(weekly?.elapsed ?? null, hoursLeft, policy) : policy.weeklyTargetPercent,
+    elapsed: weekly?.elapsed ?? null,
+    hoursUntilReset: hoursLeft === null ? null : round1(hoursLeft),
+    fiveHourUsedPercent: fiveHour?.usedPercent ?? null,
+    fiveHourMinutesLeft: fiveHourHoursLeft === null ? null : Math.round(fiveHourHoursLeft * 60),
+  };
+}
+
+function blockedReason(quota: ReturnType<typeof describeWorkerQuota>, policy: BudgetPolicy): string | null {
+  if (!quota.available) return 'no active rate-limit observation in tabane status';
+  const { usedPercent, fiveHourUsedPercent } = quota;
+  if (usedPercent !== null && usedPercent >= policy.weeklyHardStop) {
+    return `weekly usage ${usedPercent}% reached hard stop (${policy.weeklyHardStop}%)`;
+  }
+  if (fiveHourUsedPercent !== null && fiveHourUsedPercent >= policy.fiveHourHardStop) {
+    return `5h usage ${fiveHourUsedPercent}% reached hard stop (${policy.fiveHourHardStop}%)`;
+  }
+  return null;
+}
+
 function evaluateWorker(
   worker: WorkerName,
   windows: readonly TabaneWindow[],
-  now: Date,
-  policy: BudgetPolicy,
+  { now, policy }: { readonly now: Date; readonly policy: BudgetPolicy },
 ): WorkerBudget {
-  const weekly = windows.find((w) => w.source === worker && w.window === '7d');
-  const fiveHour = windows.find((w) => w.source === worker && w.window === '5h');
+  const quota = describeWorkerQuota(windows.filter((w) => w.source === worker), now, policy);
+  const reason = blockedReason(quota, policy);
 
-  if (!weekly && !fiveHour) {
+  if (reason !== null) {
     return {
       worker,
-      available: false,
+      ...quota,
       blocked: true,
-      reason: 'no rate-limit observation in tabane status',
-      usedPercent: null,
-      targetPercent: policy.weeklyTargetPercent,
+      reason,
       slack: 0,
-      elapsed: null,
-      hoursUntilReset: null,
-      fiveHourUsedPercent: null,
-      fiveHourMinutesLeft: null,
       fiveHourUrgency: false,
       recommendedConcurrency: 0,
     };
   }
 
-  const used = weekly?.usedPercent ?? 0;
-  const hoursLeft = hoursUntil(weekly?.resetsAt ?? null, now);
-  const target = computeWeeklyTarget(weekly?.elapsed ?? null, hoursLeft, policy);
-
-  const fiveHourUsed = fiveHour?.usedPercent ?? null;
-  const fiveHourHoursLeft = hoursUntil(fiveHour?.resetsAt ?? null, now);
-  const fiveHourMinutesLeft = fiveHourHoursLeft === null ? null : Math.round(fiveHourHoursLeft * 60);
-
-  if (used >= policy.weeklyHardStop) {
-    return {
-      worker,
-      available: true,
-      blocked: true,
-      reason: `weekly usage ${used}% reached hard stop (${policy.weeklyHardStop}%)`,
-      usedPercent: used,
-      targetPercent: target,
-      slack: 0,
-      elapsed: weekly?.elapsed ?? null,
-      hoursUntilReset: hoursLeft === null ? null : round1(hoursLeft),
-      fiveHourUsedPercent: fiveHourUsed,
-      fiveHourMinutesLeft,
-      fiveHourUrgency: false,
-      recommendedConcurrency: 0,
-    };
-  }
-
-  if (fiveHourUsed !== null && fiveHourUsed >= policy.fiveHourHardStop) {
-    return {
-      worker,
-      available: true,
-      blocked: true,
-      reason: `5h usage ${fiveHourUsed}% reached hard stop (${policy.fiveHourHardStop}%)`,
-      usedPercent: used,
-      targetPercent: target,
-      slack: 0,
-      elapsed: weekly?.elapsed ?? null,
-      hoursUntilReset: hoursLeft === null ? null : round1(hoursLeft),
-      fiveHourUsedPercent: fiveHourUsed,
-      fiveHourMinutesLeft,
-      fiveHourUrgency: false,
-      recommendedConcurrency: 0,
-    };
-  }
-
-  const weeklySlack = Math.max(0, round1(target - used));
+  const { usedPercent, targetPercent, fiveHourUsedPercent, fiveHourMinutesLeft } = quota;
+  const weeklySlack = usedPercent === null ? 0 : Math.max(0, round1(targetPercent - usedPercent));
   const fiveHourRoom =
-    fiveHourUsed === null ? null : Math.max(0, round1(policy.fiveHourTargetPercent - fiveHourUsed));
+    fiveHourUsedPercent === null ? null : Math.max(0, round1(policy.fiveHourTargetPercent - fiveHourUsedPercent));
   const fiveHourUrgency =
     fiveHourMinutesLeft !== null &&
     fiveHourMinutesLeft <= policy.fiveHourUrgencyMinutes &&
@@ -209,18 +222,14 @@ function evaluateWorker(
 
   return {
     worker,
-    available: true,
+    ...quota,
     blocked: false,
     reason: fiveHourUrgency
       ? `5h window resets in ${fiveHourMinutesLeft}m with ${fiveHourRoom}% room`
-      : `slack ${effectiveSlack}% toward ${target}% target`,
-    usedPercent: used,
-    targetPercent: target,
+      : usedPercent === null
+        ? `slack ${effectiveSlack}% from 5h window`
+        : `slack ${effectiveSlack}% toward ${targetPercent}% target`,
     slack: effectiveSlack,
-    elapsed: weekly?.elapsed ?? null,
-    hoursUntilReset: hoursLeft === null ? null : round1(hoursLeft),
-    fiveHourUsedPercent: fiveHourUsed,
-    fiveHourMinutesLeft,
     fiveHourUrgency,
     recommendedConcurrency: concurrency,
   };
@@ -241,7 +250,7 @@ export function evaluateBudget(
   now: Date = new Date(),
   policy: BudgetPolicy = DEFAULT_BUDGET_POLICY,
 ): BudgetSummary {
-  const entries = WORKER_NAMES.map((name) => [name, evaluateWorker(name, status.windows, now, policy)] as const);
+  const entries = WORKER_NAMES.map((name) => [name, evaluateWorker(name, status.windows, { now, policy })] as const);
   const workers = Object.fromEntries(entries) as Record<WorkerName, WorkerBudget>;
   const list = WORKER_NAMES.map((name) => workers[name]);
 
@@ -282,14 +291,14 @@ export function selectWorker(
 ): WorkerSelection | null {
   const candidates = WORKER_NAMES.map((name) => budget.workers[name]).filter(
     (w) => !excludeWorkers?.has(w.worker) && !(kind === 'implement' && IMPLEMENT_EXCLUDED_WORKERS.has(w.worker)) &&
-      !w.blocked && (w.slack > 0 || w.fiveHourUrgency || (w.usedPercent ?? 100) < NEAR_CAP_USED_PERCENT),
+      !w.blocked && (w.slack > 0 || w.fiveHourUrgency || (w.usedPercent ?? 0) < NEAR_CAP_USED_PERCENT),
   );
   if (candidates.length === 0) return null;
 
   const scored = candidates
     .map((candidate) => {
       const affinity = ROLE_AFFINITY[kind][candidate.worker];
-      const usedPercent = candidate.usedPercent ?? 100;
+      const usedPercent = candidate.usedPercent ?? 0;
       const prioritizeCodex = kind === 'implement' && candidate.worker === 'codex' &&
         candidate.slack > 0 && usedPercent < NEAR_CAP_USED_PERCENT;
       const affinityWeight = prioritizeCodex ? CODEX_IMPLEMENT_AFFINITY_WEIGHT : ROLE_AFFINITY_WEIGHT;

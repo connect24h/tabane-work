@@ -5,6 +5,7 @@ import {
   selectCrossReviewer,
   selectWorker,
   type TabaneStatusOutput,
+  type TabaneWindow,
 } from './budget.ts';
 
 const NOW = new Date('2026-12-05T02:36:00.000Z');
@@ -67,7 +68,95 @@ function sampleStatus(overrides?: Partial<TabaneStatusOutput>): TabaneStatusOutp
   };
 }
 
+function claudeWindow(overrides: Partial<TabaneWindow>): TabaneWindow {
+  const weekly = sampleStatus().windows.find((window) => window.source === 'claude')!;
+  return { ...weekly, ...overrides };
+}
+
 describe('evaluateBudget', () => {
+  it.each<{ scenario: string; invalid: Partial<TabaneWindow> }>([
+    { scenario: 'marked stale', invalid: { stale: true } },
+    { scenario: 'at stale level', invalid: { level: 'stale' } },
+    { scenario: 'missing a usage percentage', invalid: { usedPercent: null } },
+    { scenario: 'at reset level', invalid: { level: 'reset', usedPercent: 0 } },
+    { scenario: 'at its reset time', invalid: { resetsAt: NOW.toISOString() } },
+    { scenario: 'past its reset time', invalid: { resetsAt: '2026-12-05T02:35:59.999Z' } },
+  ])('stops a worker whose only observation is $scenario', ({ invalid }) => {
+    const budget = evaluateBudget(sampleStatus({ windows: [claudeWindow(invalid)] }), NOW);
+
+    expect(budget.workers.claude).toMatchObject({
+      available: false, blocked: true, usedPercent: null, slack: 0, recommendedConcurrency: 0,
+      reason: 'no active rate-limit observation in tabane status',
+    });
+    expect(budget).toMatchObject({ mode: 'stop', totalSlack: 0, totalConcurrency: 0, rankedWorkers: [] });
+    expect(selectWorker(budget, 'implement')).toBeNull();
+  });
+
+  it('uses only 5h headroom when the weekly observation is stale', () => {
+    const windows = [claudeWindow({ stale: true }), claudeWindow({ window: '5h', usedPercent: 84 })];
+    const budget = evaluateBudget(sampleStatus({ windows }), NOW);
+
+    expect(budget.workers.claude).toMatchObject({
+      available: true, blocked: false, usedPercent: null, fiveHourUsedPercent: 84, slack: 0.6,
+    });
+    expect(budget.mode).toBe('conserve');
+  });
+
+  it('retains account count without choosing an account when all its observations are invalid', () => {
+    const windows = [
+      claudeWindow({ window: '5h', account: 1, accounts: 2, usedPercent: null }),
+      claudeWindow({ window: '5h', account: 2, accounts: 2, level: 'reset' }),
+    ];
+
+    expect(evaluateBudget(sampleStatus({ windows }), NOW).workers.claude).toMatchObject({
+      available: false, blocked: true, accountCount: 2, activeAccountLabel: null,
+      usedPercent: null, fiveHourUsedPercent: null,
+    });
+  });
+
+  it('selects the active weekly account with most headroom and pairs its labelled 5h window', () => {
+    const windows = [
+      claudeWindow({ account: 1, accounts: 2, accountLabel: 'personal', usedPercent: 72 }),
+      claudeWindow({ account: 2, accounts: 2, accountLabel: 'work', usedPercent: 24 }),
+      claudeWindow({ window: '5h', account: 1, accounts: 2, accountLabel: 'work', usedPercent: 36 }),
+      claudeWindow({ window: '5h', account: 2, accounts: 2, accountLabel: 'personal', usedPercent: 11 }),
+    ];
+
+    expect(evaluateBudget(sampleStatus({ windows }), NOW).workers.claude).toMatchObject({
+      usedPercent: 24, fiveHourUsedPercent: 36, accountCount: 2, activeAccountLabel: 'work',
+    });
+  });
+
+  it('prefers known active observations and reports the selected account number without labels', () => {
+    const windows = [
+      claudeWindow({ account: 1, accounts: 5, usedPercent: 1, stale: true }),
+      claudeWindow({ account: 2, accounts: 5, usedPercent: 2, level: 'reset' }),
+      claudeWindow({ account: 3, accounts: 5, usedPercent: null }),
+      claudeWindow({ account: 4, accounts: 5, usedPercent: 3, level: 'stale' }),
+      claudeWindow({ account: 5, accounts: 5, usedPercent: 24 }),
+      claudeWindow({ window: '5h', account: 1, accounts: 2, usedPercent: 90 }),
+      claudeWindow({ window: '5h', account: 2, accounts: 2, usedPercent: 15 }),
+    ];
+
+    expect(evaluateBudget(sampleStatus({ windows }), NOW).workers.claude).toMatchObject({
+      blocked: false, usedPercent: 24, fiveHourUsedPercent: 15, accountCount: 5, activeAccountLabel: '#5/5',
+    });
+  });
+
+  it('selects the best active 5h account when weekly observations are absent', () => {
+    const windows = [
+      claudeWindow({ window: '5h', usedPercent: 2, resetsAt: NOW.toISOString() }),
+      claudeWindow({ window: '5h', usedPercent: 58 }),
+      claudeWindow({ window: '5h', usedPercent: 18 }),
+    ];
+    const { claude, codex } = evaluateBudget(sampleStatus({ windows }), NOW).workers;
+
+    expect(claude).toMatchObject({
+      usedPercent: null, fiveHourUsedPercent: 18, accountCount: 3, activeAccountLabel: '#3/3',
+    });
+    expect(codex).toMatchObject({ accountCount: 0, activeAccountLabel: null });
+  });
+
   it('should compute slack against the 95% burn curve and enter accelerate mode when usage is far behind target', () => {
     const budget = evaluateBudget(sampleStatus(), NOW, DEFAULT_BUDGET_POLICY);
 

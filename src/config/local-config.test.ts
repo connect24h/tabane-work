@@ -23,6 +23,7 @@ describe('loadLocalConfig', () => {
     expect(cfg.protectedPaths).toEqual(['/tmp/a', '/tmp/b']);
     expect(cfg.defaultDisabledProjects).toEqual([]);
     expect(cfg.manifestsDir).toBeNull();
+    expect(cfg.boardLinks).toEqual([{ label: '← 使用量ダッシュボード (tabane)', href: './' }]);
   });
 
   it('should merge file config and environment protected paths without duplicates', () => {
@@ -42,5 +43,45 @@ describe('loadLocalConfig', () => {
     expect(cfg.defaultDisabledProjects).toEqual(['legacy']);
     expect(cfg.manifestsDir).toBe('/tmp/manifests');
     expect(cfg.timeZone).toBe('UTC');
+    expect(cfg.boardLinks).toEqual([{ label: '← 使用量ダッシュボード (tabane)', href: './' }]);
+  });
+
+  it('accepts paths and HTTPS links in their configured order', () => {
+    const boardLinks = [
+      { label: 'Root', href: '/dash/usage' },
+      { label: 'Usage', href: './usage.html' },
+      { label: 'Parent', href: '../' },
+      { label: 'Docs', href: 'https://example.com/docs?x=1&y=2' },
+    ];
+    const file = join(dir, 'config.json');
+    writeFileSync(file, JSON.stringify({ boardLinks }));
+
+    expect(loadLocalConfig(file, {}).boardLinks).toEqual(boardLinks);
+  });
+
+  it('allows an empty link list', () => {
+    const file = join(dir, 'config.json');
+    writeFileSync(file, JSON.stringify({ boardLinks: [] }));
+    expect(loadLocalConfig(file, {}).boardLinks).toEqual([]);
+  });
+
+  it.each([
+    'javascript:void(0)', 'data:text/plain,test', '//evil', '/\\evil', '/with space',
+    './with\tcontrol', '../with\u007fcontrol', '/with\u0085control', 'https://', 'http://example.com', '',
+    `/${'x'.repeat(256)}`,
+  ])('rejects invalid navigation href %j', (href) => {
+    const file = join(dir, 'config.json');
+    writeFileSync(file, JSON.stringify({ boardLinks: [{ label: 'Link', href }] }));
+    expect(() => loadLocalConfig(file, {})).toThrow(/boardLinks/);
+  });
+
+  it.each([
+    [{ label: '', href: '/' }],
+    [{ label: 'x'.repeat(41), href: '/' }],
+    Array.from({ length: 7 }, () => ({ label: 'Link', href: '/' })),
+  ].map((links) => ({ links })))('rejects invalid link labels and list lengths %#', ({ links }) => {
+    const file = join(dir, 'config.json');
+    writeFileSync(file, JSON.stringify({ boardLinks: links }));
+    expect(() => loadLocalConfig(file, {})).toThrow(/boardLinks/);
   });
 });

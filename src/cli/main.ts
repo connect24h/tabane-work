@@ -396,6 +396,7 @@ function handleBoard(args: readonly string[], db: WorkDb, cfg: LocalConfig, rt: 
     tasks: db.listTasks(),
     generatedAt: now,
     timeZone: cfg.timeZone,
+    links: cfg.boardLinks,
   });
   mkdirSync(dirname(values.output), { recursive: true });
   writeFileSync(values.output, html, { mode: 0o644 });
