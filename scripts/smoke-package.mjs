@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -63,7 +63,8 @@ try {
   const launched = JSON.parse(run(['dispatch', '--max', '1', '--json'])).executed;
   assert.equal(launched[0]?.taskId, task.id);
   const { pardevRun, pardevTask, worktreePath } = launched[0];
-  assert.equal(worktreePath, join(env.PARDEV_HOME, pardevRun, pardevTask, 'worktree-checkout'));
+  // The worktree is recorded by its real path; on macOS the temp dir under /var is a link to /private/var.
+  assert.equal(worktreePath, realpathSync(join(env.PARDEV_HOME, pardevRun, pardevTask, 'worktree-checkout')));
   assert.notEqual(worktreePath, repo);
   for (let attempt = 0; attempt < 40; attempt++) {
     const statuses = JSON.parse(run(['sync', '--json']));
