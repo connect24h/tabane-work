@@ -93,12 +93,15 @@ type LauncherInput = Pick<PlannedAssignment, 'project' | 'task' | 'worker'>;
 type ImplementationInput = LauncherInput & { readonly prompt?: string };
 
 function tryLaunchImplementation(db: WorkDb, item: ImplementationInput, ctx: LaunchContext): ExecutedTask | null {
+  const claim = { worker: item.worker, orchestrator: ctx.orchestrator, pardevRun: ctx.runId, pardevTask: `t${item.task.id}` };
+  // Another dispatcher may have planned the same task. Only the one that claims it launches a worker.
+  if (!db.claimTask(item.task.id, claim, ctx.now)) return null;
   try {
     // A legacy runner has no read-only implementation contract.
     const runner = item.project.autonomy.edit_worktree === 'auto' ? ctx : { ...ctx, pardevBin: undefined };
     return launchImplementation(db, item, runner);
   } catch (error) {
-    db.markTaskLaunchFailed(item.task.id, ctx.now, error instanceof ExecutableNotFoundError ? error.message : undefined);
+    db.markTaskLaunchFailed(item.task.id, claim, ctx.now, error instanceof ExecutableNotFoundError ? error.message : undefined);
     return null;
   }
 }
@@ -152,7 +155,11 @@ function launchReview(db: WorkDb, item: PlannedAssignment, ctx: LaunchContext): 
   const { task, worker, project } = item;
   const slug = `r${task.id}-${task.reviewRounds}`;
   const run = { pardevRun: ctx.runId, pardevTask: slug };
-  db.markReviewRunning(task.id, { ...run, worker, expectedRound: task.reviewRounds }, ctx.now);
+  try {
+    db.markReviewRunning(task.id, { ...run, worker, expectedRound: task.reviewRounds }, ctx.now);
+  } catch {
+    return null; // Another dispatcher already started this review.
+  }
   try {
     if (!task.worktreePath) throw new Error(`Task #${task.id} has no implementation worktree`);
     const repo = db.validateRepoPath(project.repoPath);

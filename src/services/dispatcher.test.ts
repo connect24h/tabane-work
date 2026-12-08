@@ -822,3 +822,28 @@ describe('untrusted worktree git metadata', () => {
     expect(db.getTask(task.id)).toMatchObject({ status: 'failed', verificationSummary: expect.stringMatching(/worktree/) });
   });
 });
+
+it('launches a task once when two dispatchers planned it concurrently', () => {
+  prepareRepo();
+  const task = addTask('demo');
+  const other = new WorkDb(join(dir, 'work.db'));
+  const runner = vi.spyOn(localRunner, 'startLocalWorker').mockImplementation(() => {});
+  try {
+    vi.stubEnv('PARDEV_BIN', undefined);
+    const plans = [db, other].map((conn) => planDispatch(conn, roomyBudget(), { now: NOW }));
+    expect(plans.map((plan) => plan.assignments.map(({ task }) => task.id))).toEqual([[task.id], [task.id]]);
+    const options = { orchestrator: 'test', pardevHome: dir, stateDir: dir, now: NOW };
+
+    const first = executeDispatchPlan(db, plans[0]!, options);
+    const second = executeDispatchPlan(other, plans[1]!, options);
+
+    expect(runner).toHaveBeenCalledTimes(1);
+    expect(first).toMatchObject([{ taskId: task.id }]);
+    expect(second).toEqual([]);
+    expect(db.getTask(task.id)).toMatchObject({ status: 'running', pardevRun: first[0]!.pardevRun });
+  } finally {
+    runner.mockRestore();
+    vi.unstubAllEnvs();
+    other.close();
+  }
+});

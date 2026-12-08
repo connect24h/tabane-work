@@ -113,6 +113,8 @@ export interface RunningMeta {
   readonly worktreePath: string;
 }
 
+export type TaskClaim = Pick<RunningMeta, 'worker' | 'orchestrator' | 'pardevRun' | 'pardevTask'>;
+
 export interface FinishMeta {
   readonly status: 'review' | 'done' | 'failed';
   readonly resultSummary: string;
@@ -544,20 +546,29 @@ export class WorkDb {
     return this.getTask(id)!;
   }
 
+  /** Atomically takes a ready task for one launch, so concurrent dispatchers cannot start it twice. */
+  claimTask(id: number, claim: TaskClaim, now: Date = new Date()): boolean {
+    const ts = now.toISOString();
+    const result = this.db.prepare(`UPDATE tasks SET
+        status = 'running', assigned_worker = ?, orchestrator = ?, pardev_run = ?, pardev_task = ?,
+        started_at = ?, updated_at = ?
+      WHERE id = ? AND status = 'ready'`)
+      .run(claim.worker, claim.orchestrator, claim.pardevRun, claim.pardevTask, ts, ts, id);
+    return result.changes === 1;
+  }
+
   markTaskRunning(id: number, meta: RunningMeta, now: Date = new Date()): TaskRecord {
     const task = this.getTask(id);
     if (!task) throw new Error(`Task not found: ${id}`);
-    if (task.status !== 'ready') {
-      throw new Error(`Task #${id} must be "ready" before starting (got "${task.status}")`);
-    }
     const ts = now.toISOString();
-    this.db
+    // A task is either still ready, or was claimed for exactly this launch.
+    const result = this.db
       .prepare(
         `UPDATE tasks SET
           status = 'running', assigned_worker = ?, orchestrator = ?,
           pardev_run = ?, pardev_task = ?, branch = ?, worktree_path = ?,
           started_at = ?, updated_at = ?
-        WHERE id = ?`,
+        WHERE id = ? AND (status = 'ready' OR (status = 'running' AND pardev_run = ? AND pardev_task = ?))`,
       )
       .run(
         meta.worker,
@@ -569,7 +580,12 @@ export class WorkDb {
         ts,
         ts,
         id,
+        meta.pardevRun,
+        meta.pardevTask,
       );
+    if (result.changes !== 1) {
+      throw new Error(`Task #${id} must be "ready" before starting (got "${task.status}")`);
+    }
     this.db
       .prepare('INSERT INTO runs (task_id, worker, orchestrator, started_at) VALUES (?, ?, ?, ?)')
       .run(id, meta.worker, meta.orchestrator, ts);
@@ -597,10 +613,12 @@ export class WorkDb {
     return this.getTask(id)!;
   }
 
-  markTaskLaunchFailed(id: number, now: Date, summary = 'worker could not start'): void {
+  markTaskLaunchFailed(id: number, claim: ReviewRun, now: Date, summary = 'worker could not start'): void {
     const at = now.toISOString();
     this.db.prepare(`UPDATE tasks SET status = 'failed', verification_summary = ?,
-      finished_at = ?, updated_at = ? WHERE id = ? AND status = 'ready'`).run(summary, at, at, id);
+      finished_at = ?, updated_at = ?
+      WHERE id = ? AND status = 'running' AND pardev_run = ? AND pardev_task = ?`)
+      .run(summary, at, at, id, claim.pardevRun, claim.pardevTask);
   }
 
   markReviewRunning(
