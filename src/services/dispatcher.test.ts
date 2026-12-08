@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { devNull, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -754,4 +754,71 @@ it('should launch the planned auto-scan worker and harvest its proposals', () =>
   expect(task).toMatchObject({ ...proposal, status: 'proposed' });
   expect(planDispatch(db, roomyBudget(), { now: NOW }).assignments).toEqual([]);
   expect(db.approveTask(task.id).status).toBe('ready');
+});
+
+describe('untrusted worktree git metadata', () => {
+  function plantedConfig(marker: string): string {
+    const script = `${marker}.sh`;
+    writeFileSync(script, `#!/bin/sh\necho "$1" >> '${marker}'\ncat\n`, { mode: 0o700 });
+    return [
+      '[core]', '\trepositoryformatversion = 0', `\tfsmonitor = ${script} fsmonitor`,
+      '[filter "x"]', `\tclean = ${script} clean`, `\tsmudge = ${script} smudge`,
+      '[diff "x"]', `\ttextconv = ${script} textconv`, `\tcommand = ${script} driver`,
+      '[diff]', `\texternal = ${script} external`, '',
+    ].join('\n');
+  }
+
+  function plantGitDir(target: string, adminDir: string, marker: string): void {
+    const common = fixtureGit('rev-parse', '--path-format=absolute', '--git-common-dir');
+    mkdirSync(join(target, 'objects', 'info'), { recursive: true });
+    mkdirSync(join(target, 'refs', 'heads'), { recursive: true });
+    writeFileSync(join(target, 'objects', 'info', 'alternates'), `${join(common, 'objects')}\n`);
+    writeFileSync(join(target, 'index'), readFileSync(join(adminDir, 'index')));
+    writeFileSync(join(target, 'HEAD'), readFileSync(join(adminDir, 'HEAD')));
+    writeFileSync(join(target, 'config'), plantedConfig(marker));
+  }
+
+  const tampering: readonly (readonly [string, (worktree: string, adminDir: string, marker: string) => void])[] = [
+    ['a directory .git with its own config', (worktree, adminDir, marker) => {
+      rmSync(join(worktree, '.git'));
+      plantGitDir(join(worktree, '.git'), adminDir, marker);
+    }],
+    ['a .git file that points to a planted git dir', (worktree, adminDir, marker) => {
+      plantGitDir(join(worktree, '.planted'), adminDir, marker);
+      writeFileSync(join(worktree, '.git'), `gitdir: ${join(worktree, '.planted')}\n`);
+    }],
+    ['a .git symlink to a planted git dir', (worktree, adminDir, marker) => {
+      plantGitDir(join(worktree, '.planted'), adminDir, marker);
+      rmSync(join(worktree, '.git'));
+      symlinkSync(join(worktree, '.planted'), join(worktree, '.git'));
+    }],
+    ['a per-worktree config in the admin dir', (_worktree, adminDir, marker) => {
+      fixtureGit('config', 'extensions.worktreeConfig', 'true');
+      writeFileSync(join(adminDir, 'config.worktree'), plantedConfig(marker));
+    }],
+  ];
+
+  it.each(tampering)('does not run git through %s and fails the task', (_name, tamper) => {
+    const base = prepareRepo();
+    const worktree = join(dir, 'implementation-checkout');
+    fixtureGit('worktree', 'add', '--detach', worktree, base);
+    const adminDir = fixtureGit('-C', worktree, 'rev-parse', '--path-format=absolute', '--git-dir');
+    const project = db.getProject('demo')!;
+    db.upsertProject({ ...project, testCommand: 'true' });
+    const task = startImplementation(worktree, 'codex');
+    const meta = join(dir, task.pardevRun!, task.pardevTask!);
+    mkdirSync(meta, { recursive: true });
+    writeFileSync(join(meta, 'state'), 'done');
+    writeFileSync(join(meta, 'exit'), '0');
+    writeFileSync(join(meta, 'base'), base);
+    const marker = join(dir, 'PLANTED_COMMAND_RAN');
+
+    tamper(worktree, adminDir, marker);
+    writeFileSync(join(worktree, '.gitattributes'), '* filter=x diff=x\n');
+    writeFileSync(join(worktree, 'tracked'), 'changed by worker\n');
+    syncRunningTasks(db, { pardevHome: dir, now: NOW });
+
+    expect(existsSync(marker) ? readFileSync(marker, 'utf-8') : '').toBe('');
+    expect(db.getTask(task.id)).toMatchObject({ status: 'failed', verificationSummary: expect.stringMatching(/worktree/) });
+  });
 });

@@ -9,7 +9,7 @@ import { ensurePrivateDirectory } from '../store/private-state.ts';
 import type { WorkDb } from '../store/work-db.ts';
 import { buildAutoScanPrompt, buildCrossReviewPrompt, buildTaskPrompt } from './dispatch-prompts.ts';
 import type { DispatchPlan, PlannedAssignment } from './dispatcher.ts';
-import { assertProjectWorktree, implementationBase, latestReviewBase, readMetadata, readWorktreePatch } from './pardev-worktree.ts';
+import { implementationBase, openTrustedWorktree, latestReviewBase, readMetadata, readWorktreePatch } from './pardev-worktree.ts';
 import { LOCAL_REVIEW_PATCH, startLocalWorker } from './local-runner.ts';
 import { ExecutableNotFoundError, resolveExecutable } from './executable.ts';
 import { SAFE_GIT_ARGS } from './git-safety.ts';
@@ -119,8 +119,9 @@ function launchImplementation(
   // pardev creates a new checkout on every launch. Restore the prior work before its worker starts.
   if (task.reviewRounds > 0) {
     if (!task.worktreePath) throw new Error(`Task #${task.id} has no worktree to resume`);
-    base = implementationBase(project, task, ctx.pardevHome);
-    const patch = readWorktreePatch(task.worktreePath, base);
+    const tree = openTrustedWorktree(safeItem.project.repoPath, db.validateRepoPath(task.worktreePath));
+    base = implementationBase(project, task, tree, ctx.pardevHome);
+    const patch = readWorktreePatch(tree, base);
     if (patch) {
       patchPath = writeArtifact(ctx, `${slug}.patch`, patch);
       if (ctx.pardevBin !== undefined)
@@ -155,12 +156,11 @@ function launchReview(db: WorkDb, item: PlannedAssignment, ctx: LaunchContext): 
   try {
     if (!task.worktreePath) throw new Error(`Task #${task.id} has no implementation worktree`);
     const repo = db.validateRepoPath(project.repoPath);
-    const worktree = db.validateRepoPath(task.worktreePath);
-    assertProjectWorktree(repo, worktree);
-    const base = implementationBase(project, task, ctx.pardevHome);
+    const tree = openTrustedWorktree(repo, db.validateRepoPath(task.worktreePath));
+    const base = implementationBase(project, task, tree, ctx.pardevHome);
     const reviewContext = { ...ctx, artifactDir: join(ctx.artifactDir, slug) };
     mkdirSync(reviewContext.artifactDir, { mode: 0o700 });
-    const patch = writeArtifact(reviewContext, `${slug}.patch`, readWorktreePatch(worktree, base));
+    const patch = writeArtifact(reviewContext, `${slug}.patch`, readWorktreePatch(tree, base));
     const reviewInput = ctx.pardevBin === undefined ? LOCAL_REVIEW_PATCH : patch;
     const prompt = [
       `実装開始時のベース: ${base}`,

@@ -19,7 +19,7 @@ import {
 } from '../domain/budget.ts';
 import { assertPrivateDirectory } from '../store/private-state.ts';
 import type { ProjectRecord, TaskRecord, WorkDb } from '../store/work-db.ts';
-import { assertProjectWorktree, readMetadata, readWorktreeDiffStat } from './pardev-worktree.ts';
+import { openTrustedWorktree, readMetadata, readWorktreeDiffStat, type TrustedWorktree } from './pardev-worktree.ts';
 
 export { executeDispatchPlan, type ExecutedTask } from './pardev-dispatch.ts';
 
@@ -349,9 +349,19 @@ function syncFinishedTask(
   let verificationSummary = deadPid === null ? `worker exited ${exitCode}` : `worker PID ${deadPid} no longer exists`;
   let verifyPassed = exitCode === 0;
   let diffStat = '';
+  let tree: TrustedWorktree | null = null;
   if (task.worktreePath && existsSync(task.worktreePath)) {
     try {
-      diffStat = readWorktreeDiffStat(task.worktreePath, readMetadata(metaDir, 'base'));
+      if (!project) throw new Error(`project ${task.projectId} is missing`);
+      tree = openTrustedWorktree(db.validateRepoPath(project.repoPath), db.validateRepoPath(task.worktreePath));
+    } catch (error) {
+      verifyPassed = false;
+      verificationSummary = `refused to inspect an untrusted worktree: ${error instanceof Error ? error.message : error}`;
+    }
+  }
+  if (tree) {
+    try {
+      diffStat = readWorktreeDiffStat(tree, readMetadata(metaDir, 'base'));
     } catch (error) {
       verifyPassed = false;
       verificationSummary = `could not inspect implementation diff: ${error instanceof Error ? error.message : error}`;
@@ -361,8 +371,8 @@ function syncFinishedTask(
   if (verifyPassed && task.kind === 'propose') {
     const registered = registerProposals(db, task, fullResultText, now);
     verificationSummary = `registered ${registered} proposals from scan`;
-  } else if (verifyPassed && project && task.worktreePath && diffStat.length > 0) {
-    const verification = verifyWorktree(db, project, task.worktreePath);
+  } else if (verifyPassed && project && tree && diffStat.length > 0) {
+    const verification = verifyWorktree(project, tree);
     verifyPassed = verification.passed;
     verificationSummary = verification.summary;
   }
@@ -382,16 +392,14 @@ function syncFinishedTask(
   return { taskId: task.id, status: nextStatus };
 }
 
-function verifyWorktree(db: WorkDb, project: ProjectRecord, worktreePath: string) {
+function verifyWorktree(project: ProjectRecord, tree: TrustedWorktree) {
   if (project.autonomy.run_tests !== 'auto') {
     return { passed: true, summary: `verification skipped: run_tests is ${project.autonomy.run_tests}` };
   }
   if (!project.testCommand) return { passed: true, summary: 'verification skipped: no configured test command' };
   try {
-    const worktree = db.validateRepoPath(worktreePath);
-    assertProjectWorktree(db.validateRepoPath(project.repoPath), worktree);
     const check = spawnSync('bash', ['-c', project.testCommand], {
-      cwd: worktree,
+      cwd: tree.path,
       encoding: 'utf-8',
       stdio: 'ignore',
       timeout: 300_000,
