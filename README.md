@@ -1,57 +1,77 @@
 # tabane-work
 
-Quota-aware project, task, and multi-CLI orchestration companion for [tabane](https://github.com/connect24h/tabane).
+tabane-work tracks software projects, tasks and runs in a local SQLite database.
+Pair it with [tabane](https://github.com/connect24h/tabane) to schedule work around fresh Claude, Codex and Gemini CLI quotas.
+Project management, task management and the HTML board run with Node.js alone.
 
-- **Resource layer**: reads `tabane status --json` and computes a 95% target burn curve per CLI (`claude`, `codex`, `agy`), keeping a 5% hard-stop reserve for interactive work.
-- **Workspace layer**: stores tracked repositories, autonomy policies, backlog, auto-discovered proposals, and run history in a local-only SQLite WAL database (`~/.local/state/tabane/work.db`).
-- **Execution layer**: launches isolated git worktree workers via `pardev` (`codex`, `agy`, `claude`, or `auto`).
-- **Privacy by design**: zero machine-specific paths, project names, or secrets belong in this repository. All local exclusions live in `~/.config/tabane-work/config.json`.
+## Install
 
-## Requirements
+The project supports Linux and macOS with Node.js 22.5 or later.
+To build from Git, install pnpm 10 and npm, then run:
 
-- Node.js `>= 22.5` (uses built-in `node:sqlite`)
-- `pnpm` (or `npm`)
-- [`tabane`](https://github.com/connect24h/tabane) installed and reachable as `tabane` (or via `TABANE_CORE_SCRIPT` / `TABANE_CORE_BIN`)
-
-## Quick Install (Linux / macOS)
-
-```bash
+```sh
 git clone https://github.com/connect24h/tabane-work.git
 cd tabane-work
-./scripts/install.sh
+pnpm install --frozen-lockfile
+pnpm pack --out ./tabane-work.tgz
+npm install -g ./tabane-work.tgz
+tabane-work --version
 ```
 
-This builds `dist/tabane-work.mjs`, installs `~/.local/bin/tabane-work`, and creates `~/.config/tabane-work/config.json` (mode `0600`) from `examples/config.example.json`.
+You can also run `./scripts/install.sh` from the checkout to install under `~/.local`.
+Add the prefix's `bin` directory to `PATH`. The installed bundle works after the checkout is removed.
+Install [tabane from Git](https://github.com/connect24h/tabane#install) and confirm `tabane status --json` for quota-aware dispatch.
 
-## Configuration (`~/.config/tabane-work/config.json`)
+## Start with a local project
 
-```json
-{
-  "protectedPaths": ["/path/to/never-touch"],
-  "defaultDisabledProjects": [],
-  "manifestsDir": "/path/to/project-manifests",
-  "timeZone": "Asia/Tokyo"
-}
+```sh
+tabane-work project add --id demo --repo /path/to/demo
+tabane-work project list
+tabane-work task add --project demo --title "Add a small regression test"
+tabane-work task list
+tabane-work board
 ```
 
-Environment overrides: `TABANE_WORK_CONFIG`, `TABANE_WORK_DB`, `TABANE_WORK_STATE_DIR`, `TABANE_WORK_PROTECTED_PATHS`, `TABANE_CORE_SCRIPT`, `TABANE_CORE_BIN`.
+Open the HTML path printed by `board`. The board includes project paths and task contents, and is written privately.
 
-## Usage
+## Plan and dispatch
 
-```bash
-tabane-work budget [--kind implement|research|verify|audit|design|review|propose] [--json]
-tabane-work project list|add|import|enable|pause
-tabane-work task list|add|propose|approve|reject|done
-tabane-work dispatch [--dry-run] [--allow-auto-scan] [--max N] [--orchestrator <cli>] [--json]
-tabane-work sync [--json]
-tabane-work board [-o ~/.local/state/tabane/work.html]
+Install Git and at least one provider CLI (`claude`, `codex` or `agy`) on `PATH` and sign in before launching work.
+
+```sh
+tabane-work budget
+tabane-work dispatch --dry-run
+tabane-work dispatch --max 1
+tabane-work sync
+tabane-work board
 ```
 
-Generic systemd timer templates are provided in `examples/systemd/`.
+The built-in runner launches provider CLIs in separate git worktrees.
+Missing or invalid quota data puts dispatch on hold. If a provider has multiple accounts, set
+`"workerAccounts": { "codex": "work" }` in local config to match the account signed into the local worker.
+Use `tabane-work task approve <id>` to approve worker proposals before dispatch.
+During sync, verification requires an explicit `project add --test` or manifest `test_command` and `run_tests: auto`.
+It can execute code the worker modified, outside the worker sandbox and with your user's privileges. Enable it only for trusted repositories.
+On upgrade, previously imported standard test commands are cleared because they may have been inferred. Reimport a manifest with an explicit `test_command` to restore verification.
+Review the worktree and tests before integrating changes. Merge, push and deployment are maintainer actions.
+You can opt into a compatible external `pardev` executable with `PARDEV_BIN`.
+With `edit_worktree: deny` or `edit_worktree: approval`, implementation and scan tasks use the built-in runner's read-only mode.
+The autonomy fields `local_commit`, `push_branch`, `open_pr`, `merge_pr`, `deploy`, `run_migration`, `delete_external_resource` and `send_external_message` are reserved. The orchestrator itself never performs those actions. Provider permissions govern what workers can do.
 
-## Development & Verification
+## Configuration and state
 
-```bash
-pnpm check   # tsc + eslint + privacy/secret audit + vitest
-pnpm build   # bundle dist/tabane-work.mjs
-```
+Use the [example config](examples/config.example.json) in `~/.config/tabane-work/config.json`.
+`TABANE_WORK_CONFIG` and `TABANE_WORK_STATE_DIR` override the default paths.
+Set `TABANE_CORE_BIN` or `TABANE_CORE_SCRIPT` if `tabane` is installed outside `PATH`.
+The default state directory is `~/.local/state/tabane`. An external legacy runner can use `PARDEV_HOME`.
+Keep the state, project manifests and HTML board private.
+
+The [systemd examples](examples/systemd/) are optional.
+Run the commands manually first and use a dedicated unprivileged account for background workers.
+
+## Contributing
+
+Run `pnpm check` and `pnpm build` before sending changes.
+Read [CONTRIBUTING.md](CONTRIBUTING.md), [AGENTS.md](AGENTS.md) and the [security policy](SECURITY.md).
+
+[日本語](README.ja.md) · [MIT license](LICENSE)

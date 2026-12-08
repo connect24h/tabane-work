@@ -1,7 +1,8 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TabaneStatusOutput } from '../domain/budget.ts';
 import { WorkDb } from '../store/work-db.ts';
@@ -108,6 +109,28 @@ describe('tabane-work CLI', () => {
     expect(html).not.toContain('使用量ダッシュボード');
   });
 
+  it('runs project import with explicit verification only, including after an upgrade', () => {
+    const repo = join(dir, 'repo');
+    const manifests = join(dir, 'manifests');
+    mkdirSync(repo);
+    mkdirSync(manifests);
+    writeFileSync(join(repo, 'package.json'), JSON.stringify({ scripts: { check: 'true', test: 'true' } }));
+    const manifest = join(manifests, 'demo.yml');
+    const yaml = `id: demo\nrepo_path: ${repo}\n`;
+    writeFileSync(manifest, yaml);
+    const imported = () => JSON.parse(exec(['project', 'import', '--dir', manifests, '--json']).out);
+    expect(imported()).toMatchObject([{ testCommand: null }]);
+
+    const legacy = new DatabaseSync(dbPath);
+    legacy.exec('PRAGMA user_version = 1');
+    legacy.prepare('UPDATE projects SET test_command = ? WHERE id = ?').run('pnpm check', 'demo');
+    legacy.close();
+    expect(JSON.parse(exec(['project', 'list', '--json']).out)).toMatchObject([{ testCommand: null }]);
+
+    writeFileSync(manifest, yaml + 'test_command: pnpm check\n');
+    expect(imported()).toMatchObject([{ testCommand: 'pnpm check' }]);
+  });
+
   it('should focus by default for one hour, update the board, and clear focus', () => {
     exec(['project', 'add', '--id', 'demo', '--repo', join(dir, 'repo')]);
     expect(exec(['project', 'focus', 'demo']).out).toContain('2026-12-05T03:36:00.000Z');
@@ -163,14 +186,45 @@ describe('tabane-work CLI', () => {
     expect(html).toContain('Check &lt;tag&gt; &amp; whitespace');
   });
 
+  it.each([false, true])('prints only sync statuses (json=%s)', (json) => {
+    const reviewDir = join(dir, 'run', 'review');
+    mkdirSync(reviewDir, { recursive: true });
+    vi.stubEnv('PARDEV_HOME', dir);
+    exec(['project', 'add', '--id', 'demo', '--repo', dir]);
+    exec(['task', 'add', '--project', 'demo', '--title', 'Review fixture']);
+    const db = new WorkDb(dbPath);
+    try {
+      const { id } = db.listTasks()[0]!;
+      db.markTaskRunning(id, {
+        worker: 'codex', orchestrator: 'test', pardevRun: 'run', pardevTask: 'task', branch: 'main', worktreePath: dir,
+      });
+      db.markTaskFinished(id, {
+        status: 'review', resultSummary: 'Done', verificationSummary: 'Verified', exitCode: 0, diffStat: '1 file changed',
+      });
+      db.markReviewRunning(id, { worker: 'agy', pardevRun: 'run', pardevTask: 'review' });
+      writeFileSync(join(reviewDir, 'state'), 'done');
+      writeFileSync(join(reviewDir, 'exit'), '0');
+      writeFileSync(join(reviewDir, 'result.md'), JSON.stringify({ verdict: 'PASS', summary: 'Private fixture text', issues: [] }));
+      const { out } = exec(json ? ['sync', '--json'] : ['sync']);
+      if (json) expect(JSON.parse(out)).toEqual([{ taskId: id, status: 'review', reviewStatus: 'passed' }]);
+      else expect(out).toBe(`#${id} -> review passed\n`);
+      expect(db.getTask(id)?.reviewNotes).toBe('Private fixture text');
+    } finally {
+      db.close();
+    }
+  });
+
   it('should support full project, task, dry-run dispatch, and HTML board workflow', () => {
     expect(exec(['project', 'add', '--id', 'demo', '--repo', join(dir, 'repo')]).code).toBe(0);
     const low = exec([
       'task', 'propose', '--project', 'demo', '--title', 'Add tests',
-      '--category', 'test', '--risk', 'low', '--json',
+      '--category', 'test', '--risk', 'low', '--by', 'user', '--json',
     ]);
     expect(low.code).toBe(0);
-    expect((JSON.parse(low.out) as { status: string }).status).toBe('ready');
+    const proposed = JSON.parse(low.out) as { id: number; status: string };
+    expect(proposed.status).toBe('proposed');
+    expect(JSON.parse(exec(['dispatch', '--dry-run', '--json']).out).plan.assignments).toEqual([]);
+    expect(exec(['task', 'approve', String(proposed.id)]).code).toBe(0);
 
     const dry = exec(['dispatch', '--dry-run', '--json']);
     expect(dry.code).toBe(0);

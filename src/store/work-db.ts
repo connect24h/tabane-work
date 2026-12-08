@@ -1,18 +1,16 @@
-import { mkdirSync } from 'node:fs';
-import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
 import {
   assertSafeRepoPath,
   autonomySchema,
   quietHoursSchema,
-  shouldAutoPromote,
   type ProjectAutonomy,
   type QuietHours,
   type TaskCategory,
   type TaskRisk,
 } from '../domain/autonomy.ts';
 import type { TaskKind, WorkerName } from '../domain/budget.ts';
+import { ensurePrivateDatabase } from './private-state.ts';
 
 export const TASK_STATUSES = [
   'proposed',
@@ -224,10 +222,31 @@ function migrateColumns(db: DatabaseSync): void {
         if (!columns.has(name)) db.exec(sql);
       }
     }
+    migrateData(db);
     db.exec('COMMIT');
   } catch (error) {
     db.exec('ROLLBACK');
     throw error;
+  }
+}
+
+function migrateData(db: DatabaseSync): void {
+  const version = Number(db.prepare('PRAGMA user_version').get()?.user_version);
+  if (version === 0) {
+    db.prepare(`UPDATE tasks SET status = 'proposed'
+      WHERE status = 'ready' AND (created_by LIKE ? OR created_by IN (?, ?, ?, ?))
+      AND NOT EXISTS (SELECT 1 FROM runs WHERE task_id = tasks.id)`)
+      .run('auto-scan:%', 'agent', 'agy', 'claude', 'codex');
+  }
+  if (version < 2) {
+    // Older imports stored no distinction between inferred and explicitly configured commands.
+    db.prepare('UPDATE projects SET test_command = NULL WHERE source_manifest IS NOT NULL AND test_command IN (?, ?, ?)')
+      .run('pnpm check', 'pnpm test', 'npm test');
+  }
+  if (version < 3) {
+    db.prepare('UPDATE tasks SET status = ?, review_status = ? WHERE status = ? AND review_rounds > ?')
+      .run('proposed', 'needs_fix', 'ready', 0);
+    db.exec('PRAGMA user_version = 3');
   }
 }
 
@@ -304,7 +323,7 @@ export class WorkDb {
   private readonly protectedPaths: readonly string[];
 
   constructor(dbPath: string, protectedPaths: readonly string[] = []) {
-    mkdirSync(dirname(dbPath), { recursive: true, mode: 0o700 });
+    ensurePrivateDatabase(dbPath);
     this.protectedPaths = protectedPaths;
     this.db = new DatabaseSync(dbPath);
     try {
@@ -319,6 +338,10 @@ export class WorkDb {
 
   close(): void {
     this.db.close();
+  }
+
+  validateRepoPath(repoPath: string): string {
+    return assertSafeRepoPath(repoPath, this.protectedPaths);
   }
 
   upsertProject(input: UpsertProjectInput, now: Date = new Date()): ProjectRecord {
@@ -405,14 +428,8 @@ export class WorkDb {
   }
 
   createTask(input: CreateTaskInput, now: Date = new Date()): TaskRecord {
-    const project = this.getProject(input.projectId);
-    if (!project) throw new Error(`Unknown project: ${input.projectId}`);
-
-    const initialStatus: TaskStatus = !input.proposed
-      ? 'ready'
-      : shouldAutoPromote({ risk: input.risk, category: input.category }, project.autonomy)
-        ? 'ready'
-        : 'proposed';
+    if (!this.getProject(input.projectId)) throw new Error(`Unknown project: ${input.projectId}`);
+    const initialStatus: TaskStatus = input.proposed ? 'proposed' : 'ready';
 
     const ts = now.toISOString();
     const res = this.db
@@ -494,10 +511,15 @@ export class WorkDb {
     if (task.status !== 'proposed' && task.status !== 'failed') {
       throw new Error(`Task #${id} cannot be approved from status "${task.status}"`);
     }
-    this.db
-      .prepare("UPDATE tasks SET status = 'ready', updated_at = ? WHERE id = ?")
-      .run(now.toISOString(), id);
-    return this.getTask(id)!;
+    const updated = this.db.prepare(`
+      UPDATE tasks SET status = 'ready', updated_at = ?,
+        review_status = CASE WHEN status = 'proposed' AND review_status = 'needs_fix'
+          THEN 'pending' ELSE review_status END
+      WHERE id = ? AND status = ?
+      RETURNING *
+    `).get(now.toISOString(), id, task.status);
+    if (!updated) throw new Error(`Task #${id} is no longer awaiting approval`);
+    return mapTask(updated);
   }
 
   rejectTask(id: number, reason: string, now: Date = new Date()): TaskRecord {
@@ -574,6 +596,12 @@ export class WorkDb {
     return this.getTask(id)!;
   }
 
+  markTaskLaunchFailed(id: number, now: Date, summary = 'worker could not start'): void {
+    const at = now.toISOString();
+    this.db.prepare(`UPDATE tasks SET status = 'failed', verification_summary = ?,
+      finished_at = ?, updated_at = ? WHERE id = ? AND status = 'ready'`).run(summary, at, at, id);
+  }
+
   markReviewRunning(
     id: number,
     meta: ReviewRun & { readonly worker: WorkerName; readonly expectedRound?: number },
@@ -607,35 +635,19 @@ export class WorkDb {
     return mapTask(updated);
   }
 
-  requeueTaskForRework(id: number, meta: ReviewFeedback, now: Date = new Date()): TaskRecord {
+  proposeTaskRework(id: number, meta: ReviewFeedback, now: Date = new Date()): TaskRecord {
     const updated = this.db.prepare(`
-      UPDATE tasks SET status = 'ready', review_status = 'pending', preferred_worker = 'codex',
-        description = description || ?, review_notes = ?, review_rounds = review_rounds + 1,
+      UPDATE tasks SET status = 'proposed', review_status = 'needs_fix', preferred_worker = 'codex',
+        review_notes = ?, review_rounds = review_rounds + 1,
         review_pardev_run = NULL, review_pardev_task = NULL,
         started_at = NULL, finished_at = NULL, updated_at = ?
       WHERE id = ? AND status = 'review' AND review_status = 'running' AND review_rounds < 2
         AND review_pardev_run = COALESCE(?, review_pardev_run)
         AND review_pardev_task = COALESCE(?, review_pardev_task)
       RETURNING *
-    `).get(`
-
-## クロスレビューの指摘
-${meta.reviewNotes}`, meta.reviewNotes, now.toISOString(), id,
+    `).get(meta.reviewNotes, now.toISOString(), id,
       meta.expectedRun?.pardevRun ?? null, meta.expectedRun?.pardevTask ?? null);
     if (!updated) throw new Error(`Task #${id} does not have a matching review eligible for rework`);
     return mapTask(updated);
-  }
-
-  autoPromotePending(now: Date = new Date()): readonly TaskRecord[] {
-    const proposed = this.listTasks({ status: 'proposed' });
-    const promoted: TaskRecord[] = [];
-    for (const task of proposed) {
-      const project = this.getProject(task.projectId);
-      if (!project) continue;
-      if (shouldAutoPromote({ risk: task.risk, category: task.category }, project.autonomy)) {
-        promoted.push(this.approveTask(task.id, now));
-      }
-    }
-    return promoted;
   }
 }

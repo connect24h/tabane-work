@@ -1,5 +1,4 @@
-import { mkdirSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { z } from 'zod';
 import { defaultStateDir, loadLocalConfig, type LocalConfig } from '../config/local-config.ts';
@@ -13,6 +12,7 @@ import {
 import {
   TASK_KINDS,
   WORKER_NAMES,
+  bindWorkerAccounts,
   evaluateBudget,
   selectWorker,
   type BudgetSummary,
@@ -29,6 +29,9 @@ import { importPlatformManifests } from '../services/importer.ts';
 import { detectInteractiveWorkers, isRepoRecentlyActive } from '../services/interactive.ts';
 import { readTabaneStatus } from '../services/tabane-status.ts';
 import { TASK_STATUSES, WorkDb, type TaskStatus } from '../store/work-db.ts';
+import { writePrivateState } from '../store/private-state.ts';
+
+declare const __TABANE_WORK_VERSION__: string;
 
 export interface CliRuntime {
   readonly stdout: { write(chunk: string): void };
@@ -38,7 +41,7 @@ export interface CliRuntime {
   readonly now?: () => Date;
 }
 
-const HELP = `Usage: tabane <command> [options]
+const HELP = `Usage: tabane-work <command> [options]
 
 Workspace commands (tabane-work):
   budget [--kind <kind>] [--json]       Show 95% pacing budget and recommended worker
@@ -71,7 +74,7 @@ function writeOut(rt: CliRuntime, data: unknown, json: boolean, text: string): v
   rt.stdout.write(json ? `${JSON.stringify(data, null, 2)}\n` : `${text}\n`);
 }
 
-function handleBudget(args: readonly string[], rt: CliRuntime): number {
+function handleBudget(args: readonly string[], { cfg, rt }: ProjectCliContext): number {
   const { values } = parseArgs({
     args: [...args],
     options: {
@@ -81,12 +84,12 @@ function handleBudget(args: readonly string[], rt: CliRuntime): number {
     },
     allowPositionals: true,
   });
+  const status = bindWorkerAccounts((rt.readStatus ?? readTabaneStatus)(), cfg.workerAccounts);
   const now = (rt.now ?? (() => new Date()))();
-  const status = (rt.readStatus ?? readTabaneStatus)();
   const budget = evaluateBudget(status, now);
   const kind = asEnum(values.kind, TASK_KINDS, 'implement');
   const recommended = selectWorker(budget, kind, asOptWorker(values.preferred));
-  const payload = { ...budget, taskKind: kind, recommended };
+  const payload = { ...budget, taskKind: kind, recommended, failures: status.failures };
 
   const lines = [
     `mode: ${budget.mode} | totalSlack: ${budget.totalSlack}% | totalConcurrency: ${budget.totalConcurrency}`,
@@ -97,6 +100,7 @@ function handleBudget(args: readonly string[], rt: CliRuntime): number {
       return `  ${name.padEnd(7)} used:${used.padEnd(6)} target:${w.targetPercent}% slack:${w.slack}% conc:${w.recommendedConcurrency}${fiveH} (${w.reason})`;
     }),
     `recommended(${kind}): ${recommended ? `${recommended.worker} [${recommended.reason}]` : 'none (all blocked)'}`,
+    ...status.failures,
   ];
   writeOut(rt, payload, Boolean(values.json), lines.join('\n'));
   return budget.mode === 'stop' ? 2 : 0;
@@ -323,7 +327,7 @@ function handleTask(args: readonly string[], db: WorkDb, rt: CliRuntime): number
   throw new Error(`Unknown task subcommand: ${sub}`);
 }
 
-function handleDispatch(args: readonly string[], db: WorkDb, rt: CliRuntime): number {
+function handleDispatch(args: readonly string[], db: WorkDb, { cfg, rt }: ProjectCliContext): number {
   const { values } = parseArgs({
     args: [...args],
     options: {
@@ -334,11 +338,12 @@ function handleDispatch(args: readonly string[], db: WorkDb, rt: CliRuntime): nu
       json: { type: 'boolean', default: false },
     },
   });
+  const status = bindWorkerAccounts((rt.readStatus ?? readTabaneStatus)(), cfg.workerAccounts);
   const now = (rt.now ?? (() => new Date()))();
-  const budget: BudgetSummary = evaluateBudget((rt.readStatus ?? readTabaneStatus)(), now);
+  const budget: BudgetSummary = evaluateBudget(status, now);
   const plan = planDispatch(db, budget, {
     now,
-    ...(values.max ? { maxDispatch: Number(values.max) } : {}),
+    ...(values.max === undefined ? {} : { maxDispatch: z.coerce.number().int().min(1).max(100).parse(values.max) }),
     allowAutoScan: Boolean(values['allow-auto-scan']),
     interactiveWorkers: detectInteractiveWorkers(),
     activeRepoIds: new Set(db.listProjects()
@@ -349,11 +354,11 @@ function handleDispatch(args: readonly string[], db: WorkDb, rt: CliRuntime): nu
   if (values['dry-run']) {
     const text = [
       `mode: ${budget.mode} (dry-run)`,
-      `promoted: ${plan.promotedTaskIds.length}`,
       `assignments: ${plan.assignments.map((a) => `#${a.task.id}->${a.worker}`).join(', ') || 'none'}`,
       `reviews: ${plan.reviewAssignments.map((a) => `#${a.task.id}->${a.worker}`).join(', ') || 'none'}`,
       `autoScan: ${plan.autoScanProjects.join(', ') || 'none'}`,
       ...plan.skippedReasons,
+      ...status.failures,
     ].join('\n');
     writeOut(rt, { budget, plan, executed: [] }, Boolean(values.json), text);
     return 0;
@@ -376,7 +381,7 @@ function handleSync(args: readonly string[], db: WorkDb, rt: CliRuntime): number
   const text =
     results.length === 0
       ? 'No running tasks.'
-      : results.map((r) => `#${r.taskId} -> ${r.status} (${r.verificationSummary})`).join('\n');
+      : results.map((r) => `#${r.taskId} -> ${r.status}${r.reviewStatus ? ` ${r.reviewStatus}` : ''}`).join('\n');
   writeOut(rt, results, Boolean(values.json), text);
   return 0;
 }
@@ -398,19 +403,22 @@ function handleBoard(args: readonly string[], db: WorkDb, cfg: LocalConfig, rt: 
     timeZone: cfg.timeZone,
     links: cfg.boardLinks,
   });
-  mkdirSync(dirname(values.output), { recursive: true });
-  writeFileSync(values.output, html, { mode: 0o644 });
+  writePrivateState(values.output, html);
   rt.stdout.write(`Board: ${values.output}\n`);
   return 0;
 }
 
 export function runCli(argv: readonly string[], rt: CliRuntime): number {
   const cmd = argv[0];
+  if (cmd === '--version') {
+    rt.stdout.write(`${typeof __TABANE_WORK_VERSION__ === 'undefined' ? 'dev' : __TABANE_WORK_VERSION__}\n`);
+    return 0;
+  }
   if (!cmd || cmd === '-h' || cmd === '--help') {
     rt.stdout.write(HELP);
     return 0;
   }
-  if (cmd === 'budget') return handleBudget(argv.slice(1), rt);
+  if (cmd === 'budget') return handleBudget(argv.slice(1), { cfg: loadLocalConfig(), rt });
 
   const cfg = loadLocalConfig();
   const db = new WorkDb(rt.dbPath ?? defaultDbPath(), cfg.protectedPaths);
@@ -421,7 +429,7 @@ export function runCli(argv: readonly string[], rt: CliRuntime): number {
       case 'task':
         return handleTask(argv.slice(1), db, rt);
       case 'dispatch':
-        return handleDispatch(argv.slice(1), db, rt);
+        return handleDispatch(argv.slice(1), db, { cfg, rt });
       case 'sync':
         return handleSync(argv.slice(1), db, rt);
       case 'board':

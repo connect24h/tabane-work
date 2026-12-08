@@ -17,8 +17,9 @@ import {
   type BudgetSummary,
   type WorkerName,
 } from '../domain/budget.ts';
+import { assertPrivateDirectory } from '../store/private-state.ts';
 import type { ProjectRecord, TaskRecord, WorkDb } from '../store/work-db.ts';
-import { readMetadata, readWorktreeDiffStat } from './pardev-worktree.ts';
+import { assertProjectWorktree, readMetadata, readWorktreeDiffStat } from './pardev-worktree.ts';
 
 export { executeDispatchPlan, type ExecutedTask } from './pardev-dispatch.ts';
 
@@ -30,7 +31,6 @@ export interface PlannedAssignment {
 }
 
 export interface DispatchPlan {
-  readonly promotedTaskIds: readonly number[];
   readonly assignments: readonly PlannedAssignment[];
   readonly reviewAssignments: readonly PlannedAssignment[];
   readonly autoScanProjects: readonly string[];
@@ -69,7 +69,6 @@ interface PlanningState {
 export function planDispatch(db: WorkDb, budget: BudgetSummary, options: PlanDispatchOptions = {}): DispatchPlan {
   const now = options.now ?? new Date();
   const maxDispatch = options.maxDispatch ?? Math.max(1, budget.totalConcurrency);
-  const promotedTaskIds = db.autoPromotePending(now).map((task) => task.id);
   const projects = db.listProjects();
   const state: PlanningState = {
     now, options, budget,
@@ -80,7 +79,7 @@ export function planDispatch(db: WorkDb, budget: BudgetSummary, options: PlanDis
   };
   if (budget.mode === 'stop') {
     return {
-      promotedTaskIds, assignments: [], reviewAssignments: [], autoScanProjects: [], autoScanWorkers: {},
+      assignments: [], reviewAssignments: [], autoScanProjects: [], autoScanWorkers: {},
       skippedReasons: ['all CLI workers reached hard stop threshold'],
     };
   }
@@ -96,7 +95,7 @@ export function planDispatch(db: WorkDb, budget: BudgetSummary, options: PlanDis
   const assignments = assignTasks(ready, state, remaining);
   const autoScans = assignments.length === 0 ? planAutoScans(state, remaining) : [];
   return {
-    promotedTaskIds, assignments, reviewAssignments,
+    assignments, reviewAssignments,
     autoScanProjects: autoScans.map(([id]) => id),
     autoScanWorkers: Object.fromEntries(autoScans),
     skippedReasons: state.skippedReasons,
@@ -246,8 +245,8 @@ export function parseProposalsFromOutput(text: string): readonly ParsedProposal[
 
 export interface SyncedTaskResult {
   readonly taskId: number;
-  readonly status: 'running' | 'review' | 'ready' | 'done' | 'failed';
-  readonly verificationSummary: string;
+  readonly status: 'running' | 'review' | 'proposed' | 'done' | 'failed';
+  readonly reviewStatus?: 'running' | 'passed' | 'needs_fix';
 }
 
 export function syncRunningTasks(
@@ -256,12 +255,13 @@ export function syncRunningTasks(
 ): readonly SyncedTaskResult[] {
   const now = options.now ?? new Date();
   const home = options.pardevHome ?? process.env.PARDEV_HOME ?? join(homedir(), '.local/state/pardev');
+  if (existsSync(home)) assertPrivateDirectory(home);
   const results: SyncedTaskResult[] = [];
   for (const task of db.listTasks({ status: 'running' })) {
     if (!task.pardevRun || !task.pardevTask) continue;
     const meta = inspectRun(join(home, task.pardevRun, task.pardevTask));
     results.push(meta.running
-      ? { taskId: task.id, status: 'running', verificationSummary: 'still running' }
+      ? { taskId: task.id, status: 'running' }
       : syncFinishedTask(db, task, { ...meta, now }));
   }
 
@@ -294,7 +294,7 @@ function syncReviewTask(db: WorkDb, task: TaskRecord, run: RunState & { readonly
   const starting = state === '' || (state === 'running' && !workerPidSchema.safeParse(readMetadata(metaDir, 'pid')).success);
   const missingMetadata = starting && now.getTime() - Date.parse(task.updatedAt) >= 60_000;
   if (run.running && !missingMetadata) {
-    return { taskId: task.id, status: 'review', verificationSummary: 'cross-review still running' };
+    return { taskId: task.id, status: 'review', reviewStatus: 'running' };
   }
 
   const expectedRun = { pardevRun: task.reviewPardevRun!, pardevTask: task.reviewPardevTask! };
@@ -306,12 +306,12 @@ function syncReviewTask(db: WorkDb, task: TaskRecord, run: RunState & { readonly
     ? [verdict.summary, ...verdict.issues.map((issue) => `- ${issue}`)].join('\n')
     : reviewFailure(deadPid, missingMetadata, exit);
   if (verdict?.verdict === 'NEEDS_FIX' && task.reviewRounds < 2) {
-    db.requeueTaskForRework(task.id, { reviewNotes, expectedRun }, now);
-    return { taskId: task.id, status: 'ready', verificationSummary: reviewNotes };
+    db.proposeTaskRework(task.id, { reviewNotes, expectedRun }, now);
+    return { taskId: task.id, status: 'proposed', reviewStatus: 'needs_fix' };
   }
   const reviewStatus = verdict?.verdict === 'PASS' ? 'passed' : 'needs_fix';
   db.markReviewFinished(task.id, { reviewStatus, reviewNotes, expectedRun }, now);
-  return { taskId: task.id, status: 'review', verificationSummary: reviewNotes };
+  return { taskId: task.id, status: 'review', reviewStatus };
 }
 
 function reviewFailure(deadPid: number | null, missingMetadata: boolean, exit: string): string {
@@ -361,16 +361,10 @@ function syncFinishedTask(
   if (verifyPassed && task.kind === 'propose') {
     const registered = registerProposals(db, task, fullResultText, now);
     verificationSummary = `registered ${registered} proposals from scan`;
-  } else if (verifyPassed && project?.testCommand && task.worktreePath && diffStat.length > 0) {
-    const check = spawnSync('bash', ['-lc', project.testCommand], {
-      cwd: task.worktreePath,
-      encoding: 'utf-8',
-      timeout: 300_000,
-    });
-    verifyPassed = check.status === 0;
-    verificationSummary = verifyPassed
-      ? `verified: ${project.testCommand}`
-      : `verify failed (${check.status ?? 'timeout'}): ${project.testCommand}`;
+  } else if (verifyPassed && project && task.worktreePath && diffStat.length > 0) {
+    const verification = verifyWorktree(db, project, task.worktreePath);
+    verifyPassed = verification.passed;
+    verificationSummary = verification.summary;
   }
 
   const nextStatus = !verifyPassed
@@ -385,7 +379,28 @@ function syncFinishedTask(
     exitCode,
     diffStat,
   }, now);
-  return { taskId: task.id, status: nextStatus, verificationSummary };
+  return { taskId: task.id, status: nextStatus };
+}
+
+function verifyWorktree(db: WorkDb, project: ProjectRecord, worktreePath: string) {
+  if (project.autonomy.run_tests !== 'auto') {
+    return { passed: true, summary: `verification skipped: run_tests is ${project.autonomy.run_tests}` };
+  }
+  if (!project.testCommand) return { passed: true, summary: 'verification skipped: no configured test command' };
+  try {
+    const worktree = db.validateRepoPath(worktreePath);
+    assertProjectWorktree(db.validateRepoPath(project.repoPath), worktree);
+    const check = spawnSync('bash', ['-c', project.testCommand], {
+      cwd: worktree,
+      encoding: 'utf-8',
+      stdio: 'ignore',
+      timeout: 300_000,
+    });
+    return { passed: check.status === 0, summary: check.status === 0
+      ? 'configured verification passed' : 'configured verification failed' };
+  } catch {
+    return { passed: false, summary: 'could not verify an approved worktree' };
+  }
 }
 
 function registerProposals(db: WorkDb, sourceTask: TaskRecord, output: string, now: Date): number {

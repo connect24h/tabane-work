@@ -1,8 +1,8 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_AUTONOMY } from '../domain/autonomy.ts';
 import { WorkDb } from './work-db.ts';
 
@@ -18,6 +18,33 @@ describe('WorkDb', () => {
   afterEach(() => {
     db.close();
     rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('should keep SQLite state private and refuse a symlink at the database path', () => {
+    const path = join(dir, 'work.db');
+    expect(statSync(path).mode & 0o777).toBe(0o600);
+    const link = join(dir, 'linked.db');
+    symlinkSync(path, link);
+    expect(() => new WorkDb(link)).toThrow();
+  });
+
+  it.skipIf(process.getuid === undefined)('requires an owned database parent with safe permissions', () => {
+    const parent = join(dir, 'database');
+    mkdirSync(parent);
+    const path = join(parent, 'work.db');
+    for (const mode of [0o770, 0o707]) {
+      chmodSync(parent, mode);
+      expect(() => new WorkDb(path)).toThrow(/sticky bit/);
+    }
+    chmodSync(parent, 0o1777);
+    const uid = process.getuid!();
+    const owner = vi.spyOn(process, 'getuid').mockReturnValue(uid + 1);
+    try {
+      expect(() => new WorkDb(path)).toThrow(/owned by the current user/);
+    } finally {
+      owner.mockRestore();
+    }
+    new WorkDb(path).close();
   });
 
   it('should upsert and list projects while rejecting protected paths', () => {
@@ -92,7 +119,7 @@ describe('WorkDb', () => {
     expect(db.getProject(project.id)?.focusedUntil).toBe(date);
   });
 
-  it('should auto-promote low-risk maintenance proposals and keep medium-risk proposals pending', () => {
+  it('should keep low- and medium-risk proposals pending until approved', () => {
     db.upsertProject({
       id: 'demo',
       repoPath: '/tmp/demo',
@@ -103,7 +130,7 @@ describe('WorkDb', () => {
       lintCommand: null,
       slackChannel: null,
       quietHours: null,
-      autonomy: { ...DEFAULT_AUTONOMY, auto_promote_low_risk: 'auto' },
+      autonomy: DEFAULT_AUTONOMY,
       enabled: true,
       sourceManifest: null,
     });
@@ -131,11 +158,24 @@ describe('WorkDb', () => {
       createdBy: 'claude',
     });
 
-    expect(low.status).toBe('ready');
+    expect(low.status).toBe('proposed');
     expect(med.status).toBe('proposed');
 
-    const approved = db.approveTask(med.id);
-    expect(approved.status).toBe('ready');
+    const path = join(dir, 'work.db');
+    const legacy = new DatabaseSync(path);
+    legacy.exec('PRAGMA user_version = 0');
+    legacy.prepare('UPDATE tasks SET status = ?, created_by = ? WHERE id = ?')
+      .run('ready', 'auto-scan:agy', low.id);
+    legacy.close();
+
+    const reopened = new WorkDb(path);
+    try {
+      expect(reopened.getTask(low.id)?.status).toBe('proposed');
+      expect(reopened.approveTask(low.id).status).toBe('ready');
+    } finally {
+      reopened.close();
+    }
+    expect(db.approveTask(med.id).status).toBe('ready');
   });
 
   it('should transition task through claim, review, and done cleanly', () => {

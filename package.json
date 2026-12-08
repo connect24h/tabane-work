@@ -15,6 +15,8 @@
     "examples/",
     "scripts/install.sh",
     "README.md",
+    "README.ja.md",
+    "CONTRIBUTING.md",
     "LICENSE",
     "SECURITY.md"
   ],
@@ -28,10 +30,6 @@
     "check": "pnpm typecheck && pnpm lint && pnpm audit:privacy && pnpm test",
     "prepack": "pnpm build"
   },
-  "dependencies": {
-    "yaml": "^2.7.0",
-    "zod": "4.6.7"
-  },
   "devDependencies": {
     "@eslint/js": "10.0.1",
     "@types/node": "22.20.7",
@@ -41,7 +39,9 @@
     "globals": "17.15.0",
     "typescript": "6.0.3",
     "typescript-eslint": "8.74.0",
-    "vitest": "5.1.2"
+    "vitest": "5.1.2",
+    "yaml": "2.9.1",
+    "zod": "4.6.7"
   },
   "packageManager": "pnpm@10.34.5",
   "repository": {

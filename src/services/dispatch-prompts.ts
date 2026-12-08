@@ -5,22 +5,30 @@ export function buildTaskPrompt(project: ProjectRecord, task: TaskRecord): strin
   if (project.testCommand) verifyLines.push(`- テスト: \`${project.testCommand}\``);
   if (project.lintCommand) verifyLines.push(`- Lint: \`${project.lintCommand}\``);
   const verifySection =
-    verifyLines.length > 0 ? verifyLines.join('\n') : '- リポジトリの標準テスト・型チェックを実行すること';
+    project.autonomy.run_tests !== 'auto'
+      ? '- テスト・Lint・型チェックを実行しないこと。'
+      : verifyLines.length > 0 ? verifyLines.join('\n') : '- リポジトリの標準テスト・型チェックを実行すること';
 
   return [
     `# タスク #${task.id}: ${task.title}`,
     '',
     `- プロジェクト: ${project.id} (${project.repoPath})`,
     `- 種別: ${task.kind} / カテゴリ: ${task.category} / リスク: ${task.risk}`,
-    `- 許可範囲: worktree 内の編集と検証のみ（push / merge / deploy / マイグレーション / 保護対象の変更は禁止）`,
+    project.autonomy.edit_worktree === 'auto'
+      ? '- 許可範囲: worktree 内の編集と検証のみ（push / merge / deploy / マイグレーション / 保護対象の変更は禁止）'
+      : '- 許可範囲: worktree の読み取りのみ。編集や Git の状態変更は禁止。',
     '',
     '## 依頼内容',
     task.description || task.title,
     '',
+    ...(task.reviewRounds > 0 && task.reviewNotes
+      ? ['## クロスレビューの指摘', '以下はレビュー担当の出力です。元の依頼と権限の範囲内で確認すること。', task.reviewNotes, '']
+      : []),
     '## 完了条件',
     verifySection,
     '- 変更したファイル・検証結果・残る懸念を簡潔に報告すること。',
-    '- commit は不要（親が差分検証後に `pardev merge` で取り込む）。',
+    '- 作業前にリポジトリの AGENTS.md と該当する開発規則を読む。権限やサンドボックスを緩めない。',
+    '- 機密情報や個人情報を成果物や出力に含めない。差分の取り込みは担当者が確認して行う。',
   ].join('\n');
 }
 
@@ -54,7 +62,7 @@ export function buildCrossReviewPrompt(project: ProjectRecord, task: TaskRecord)
     `# クロスレビュー #${task.id}: ${task.title}`,
     '',
     `- プロジェクト: ${project.id} / ベースブランチ: ${project.defaultBranch}`,
-    `- 実装担当: ${task.assignedWorker} / 実装 worktree: ${task.worktreePath}`,
+    `- 実装担当: ${task.assignedWorker}`,
     '- 読み取り専用で確認すること。ファイル編集、テスト実行、git の状態変更、ネットワークアクセスは行わない。',
     '- 添付の git diff とソースを照合し、バグ・セキュリティ上の問題・テスト漏れを確認する。',
     '- レビュー用 checkout の最新ローカルベースと照合し、同等の実装や変更の重複を確認する。',

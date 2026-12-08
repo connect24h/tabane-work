@@ -86,14 +86,13 @@ function renderProjectRow(project: ProjectRecord, input: BoardInput): string {
     <td class="nowrap">${count('ready')}</td>
     <td class="nowrap">${count('review')}</td>
     <td class="nowrap">${count('proposed')}</td>
-    <td>${escapeHtml(project.autonomy.auto_promote_low_risk)}</td>
   </tr>`;
 }
 
 function renderTaskRow(task: TaskRecord): string {
   const cmd =
     task.status === 'proposed'
-      ? `tabane task approve ${task.id}`
+      ? `tabane-work task approve ${task.id}`
       : task.status === 'review' && task.pardevRun && task.pardevTask
         ? `pardev diff ${task.pardevRun} ${task.pardevTask}`
         : '';
@@ -208,7 +207,7 @@ ${BOARD_STYLE}
     <h2 id="projects-heading">プロジェクト一覧 (${input.projects.length})</h2>
     <div class="scroll-x" role="region" aria-labelledby="projects-heading" tabindex="0">
       <table>
-      <thead><tr><th>プロジェクト</th><th>状態</th><th>優先度</th><th>並列</th><th>実行中</th><th>待機</th><th>レビュー</th><th>提案</th><th>低リスク自動昇格</th></tr></thead>
+      <thead><tr><th>プロジェクト</th><th>状態</th><th>優先度</th><th>並列</th><th>実行中</th><th>待機</th><th>レビュー</th><th>提案</th></tr></thead>
       <tbody>${input.projects.length > 0 ? input.projects.map((p) => renderProjectRow(p, input)).join('') : '<tr><td colspan="9" class="meta">プロジェクト未登録</td></tr>'}</tbody>
       </table>
     </div>

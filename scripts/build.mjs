@@ -19,7 +19,7 @@ await build({
   target: 'node22',
   banner: {
     js: [
-      '#!/usr/bin/env -S node --no-warnings=ExperimentalWarning',
+      '#!/usr/bin/env node',
       "import { createRequire as __twCreateRequire } from 'node:module';",
       'const require = __twCreateRequire(import.meta.url);',
     ].join('\n'),

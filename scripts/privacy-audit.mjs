@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { lstatSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -12,6 +12,7 @@ const FORBIDDEN_PATTERNS = [
   { label: 'Slack token', regex: /\bxox[baprs]-[A-Za-z0-9-]{10,}\b/ },
   { label: 'AWS access key', regex: /\bAKIA[0-9A-Z]{16}\b/ },
   { label: 'hardcoded /root/ path', regex: /\/root\// },
+  { label: 'hardcoded home directory path', regex: /\/(?:home|Users)\/[^\s/]+\// },
   { label: 'personal gmail address', regex: /[a-zA-Z0-9._%+-]+@gmail\.com/i },
 ];
 
@@ -20,23 +21,22 @@ const IGNORE_FILES = new Set(['pnpm-lock.yaml', 'scripts/privacy-audit.mjs']);
 function listCandidateFiles() {
   const out = execFileSync(
     'git',
-    ['ls-files', '--cached', '--others', '--exclude-standard'],
+    ['ls-files', '-z', '--cached', '--others', '--exclude-standard'],
     { cwd: root, encoding: 'utf-8' },
   );
   return out
-    .split('\n')
-    .map((line) => line.trim())
+    .split('\0')
     .filter((line) => line.length > 0 && !IGNORE_FILES.has(line));
 }
 
 const violations = [];
 for (const rel of listCandidateFiles()) {
-  if (/^\.env(\.|$)/i.test(rel) || /\.(?:key|pem|age|db|sqlite)$/i.test(rel)) {
+  if (/(?:^|\/)\.env(\.|$)/i.test(rel) || /\.(?:key|pem|age|db|sqlite)$/i.test(rel)) {
     violations.push(`${rel}: forbidden sensitive file extension`);
     continue;
   }
   const fullPath = resolve(root, rel);
-  if (!existsSync(fullPath)) continue;
+  if (!lstatSync(fullPath, { throwIfNoEntry: false })?.isFile()) continue;
   const content = readFileSync(fullPath, 'utf-8');
   const lines = content.split('\n');
   lines.forEach((line, idx) => {

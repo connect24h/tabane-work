@@ -54,6 +54,13 @@ describe('readTabaneStatus', () => {
     return readTabaneStatus({ tabaneBin: 'tabane-fixture' });
   }
 
+  it('provides no scheduling capacity when the CLI result is missing or invalid', () => {
+    read([windowFor('claude')]);
+    spawnStatus.mockReturnValueOnce({ stdout: '', stderr: 'unavailable', status: null });
+    expect(readTabaneStatus({ tabaneBin: 'tabane-fixture' }).windows).toEqual([]);
+    expect(read([windowFor('claude', { usedPercent: -1 })]).windows).toEqual([]);
+  });
+
   it('fills only missing sources and replaces their snapshots when they return', () => {
     const claude = windowFor('claude');
     const codex = windowFor('codex');
@@ -153,6 +160,30 @@ describe('readTabaneStatus', () => {
     expect(read([]).windows).toEqual([codex]);
   });
 
+  it('rejects live observations outside the six-hour window', () => {
+    vi.setSystemTime(new Date('2026-12-05T06:00:00.000Z'));
+    const valid = windowFor('claude');
+    const status = read([
+      valid,
+      windowFor('codex', { observedAt: '2026-12-04T23:59:59.999Z' }),
+      windowFor('agy', { observedAt: '2026-12-05T06:00:00.001Z' }),
+    ]);
+    expect(status.windows).toEqual([valid]);
+    const { workers } = evaluateBudget(status, new Date());
+    expect(workers.claude.blocked).toBe(false);
+    expect(workers.codex.blocked).toBe(true);
+    expect(workers.agy.blocked).toBe(true);
+  });
+
+  it('holds a source when its live snapshot has a bad timestamp', () => {
+    const claude = windowFor('claude');
+    read([claude]);
+    const codex = windowFor('codex');
+    const status = read([claude, codex, windowFor('claude', { window: '5h', observedAt: 'invalid' })]);
+    expect(status.windows).toEqual([codex]);
+    expect(evaluateBudget(status, new Date()).workers.claude.blocked).toBe(true);
+  });
+
   it('caches only valid observations from a successful response', () => {
     const windows = [
       windowFor('claude', { usedPercent: null }),
@@ -162,7 +193,7 @@ describe('readTabaneStatus', () => {
       windowFor('example', { resetsAt: 'invalid' }),
     ];
 
-    expect(read(windows).windows).toEqual(windows);
+    expect(read(windows).windows).toEqual([windows[0], windows[2], windows[3]]);
     expect(read([]).windows).toEqual([]);
   });
 

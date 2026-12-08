@@ -1,10 +1,11 @@
 import { runCli } from './main.ts';
+import { handleLocalWorker } from '../services/local-runner.ts';
 
 try {
-  process.exitCode = runCli(process.argv.slice(2), {
-    stdout: process.stdout,
-    stderr: process.stderr,
-  });
+  const args = process.argv.slice(2);
+  if (!handleLocalWorker(args)) {
+    process.exitCode = runCli(args, { stdout: process.stdout, stderr: process.stderr });
+  }
 } catch (error) {
   const message = error instanceof Error ? error.message : String(error);
   process.stderr.write(`tabane-work: ${message}\n`);

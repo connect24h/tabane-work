@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { z } from 'zod';
+import { WORKER_NAMES, type WorkerName } from '../domain/budget.ts';
 
 function isBoardHref(href: string): boolean {
   // Browsers interpret backslashes as slashes in HTTP(S) URLs.
@@ -24,6 +25,7 @@ const localConfigSchema = z.object({
   timeZone: z.string().min(1).optional(),
   boardOutputPath: z.string().min(1).optional(),
   boardLinks: z.array(boardLinkSchema).max(6).default(() => [{ label: '← 使用量ダッシュボード (tabane)', href: './' }]),
+  workerAccounts: z.partialRecord(z.enum(WORKER_NAMES), z.string().regex(/^[a-z0-9][a-z0-9-]{0,31}$/)).optional(),
 });
 
 export interface LocalConfig {
@@ -33,6 +35,7 @@ export interface LocalConfig {
   readonly timeZone: string;
   readonly boardOutputPath: string;
   readonly boardLinks: readonly BoardLink[];
+  readonly workerAccounts?: Readonly<Partial<Record<WorkerName, string>>>;
 }
 
 export function defaultConfigPath(env: NodeJS.ProcessEnv = process.env): string {
@@ -72,5 +75,6 @@ export function loadLocalConfig(
     timeZone: parsed.timeZone ?? fallbackTz,
     boardOutputPath: parsed.boardOutputPath ?? fallbackBoard,
     boardLinks: parsed.boardLinks,
+    ...(parsed.workerAccounts === undefined ? {} : { workerAccounts: parsed.workerAccounts }),
   };
 }

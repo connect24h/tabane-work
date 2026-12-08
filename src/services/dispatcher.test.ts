@@ -1,12 +1,14 @@
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { devNull, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_AUTONOMY } from '../domain/autonomy.ts';
 import { evaluateBudget, WORKER_NAMES, type TabaneStatusOutput, type WorkerName } from '../domain/budget.ts';
 import { WorkDb } from '../store/work-db.ts';
 import { executeDispatchPlan, planDispatch, parseProposalsFromOutput, parseReviewVerdict, syncRunningTasks } from './dispatcher.ts';
+
+import * as localRunner from './local-runner.ts';
 
 const NOW = new Date('2026-12-05T02:36:00.000Z'); // 11:36 JST
 
@@ -294,7 +296,8 @@ describe('syncRunningTasks', () => {
 
     const results = syncRunningTasks(db, { pardevHome: dir, now: NOW });
 
-    expect(results).toEqual([{ taskId, status: 'failed', verificationSummary: `worker PID ${pid} no longer exists` }]);
+    expect(results).toEqual([{ taskId, status: 'failed' }]);
+    expect(db.getTask(taskId)?.verificationSummary).toBe(`worker PID ${pid} no longer exists`);
     expect(kill).toHaveBeenCalledWith(pid, 0);
     expect(db.getTask(taskId)?.status).toBe('failed');
     expect(db.countRunningTasksByProject('proj-a')).toBe(0);
@@ -481,18 +484,21 @@ describe('cross-review collection', () => {
     expect(db.countRunningTasksByWorker('agy')).toBe(0);
   });
 
-  it('should append feedback and requeue twice before escalating the third NEEDS_FIX', () => {
+  it('should require approval for rework and escalate the third NEEDS_FIX', () => {
     const task = taskInReview();
     for (const round of [0, 1, 2]) {
-      complete(review(task.id, round), verdict('NEEDS_FIX'));
+      const results = complete(review(task.id, round), verdict('NEEDS_FIX'));
       if (round === 2) break;
+      expect(results).toEqual([{ taskId: task.id, status: 'proposed', reviewStatus: 'needs_fix' }]);
       const updated = db.getTask(task.id);
       expect(updated).toMatchObject({
-        status: 'ready', reviewStatus: 'pending', reviewRounds: round + 1, preferredWorker: 'codex',
+        status: 'proposed', reviewStatus: 'needs_fix', reviewRounds: round + 1, preferredWorker: 'codex',
         worktreePath: dir,
       });
-      expect(updated?.description).toContain('Original request');
-      expect(updated?.description).toContain('Add boundary test');
+      expect(updated?.description).toBe('Original request');
+      expect(updated?.reviewNotes).toContain('Add boundary test');
+      expect(planDispatch(db, roomyBudget(), { now: NOW }).assignments).toEqual([]);
+      expect(db.approveTask(task.id)).toMatchObject({ status: 'ready', reviewStatus: 'pending' });
       finishImplementation(task.id);
     }
     expect(db.getTask(task.id)).toMatchObject({ status: 'review', reviewStatus: 'needs_fix', reviewRounds: 2 });
@@ -538,6 +544,31 @@ function prepareRepo() {
   addProject('demo', dir);
   return base;
 }
+
+it.each([
+  ['auto', 'configured verification passed', true],
+  ['deny', 'verification skipped: run_tests is deny', false],
+  ['approval', 'verification skipped: run_tests is approval', false],
+] as const)('applies run_tests=%s to configured verification', (runTests, summary, ran) => {
+  const base = prepareRepo();
+  const worktree = join(dir, 'implementation-checkout');
+  fixtureGit('worktree', 'add', '--detach', worktree, base);
+  writeFileSync(join(worktree, 'tracked'), 'changed\n');
+  const project = db.getProject('demo')!;
+  db.upsertProject({
+    ...project, testCommand: 'printf verified > marker', autonomy: { ...project.autonomy, run_tests: runTests },
+  });
+  const task = startImplementation(worktree, 'codex');
+  const meta = join(dir, task.pardevRun!, task.pardevTask!);
+  mkdirSync(meta, { recursive: true });
+  writeFileSync(join(meta, 'state'), 'done');
+  writeFileSync(join(meta, 'exit'), '0');
+  writeFileSync(join(meta, 'base'), base);
+
+  syncRunningTasks(db, { pardevHome: dir, now: NOW });
+  expect(db.getTask(task.id)).toMatchObject({ status: 'review', verificationSummary: summary });
+  expect(existsSync(join(worktree, 'marker'))).toBe(ran);
+});
 
 function prepareReviewFixture(author: WorkerName) {
   const base = prepareRepo();
@@ -593,6 +624,9 @@ it.each([
   ['codex', 'agy', ['--mode', 'plan', '--sandbox']],
 ] as const)('should enforce read-only review of %s by %s and preserve the diff for rework', (author, worker, flags) => {
   const { task, worktree } = prepareReviewFixture(author);
+  fixtureGit('config', 'core.excludesFile', devNull);
+  const excluded = ['.env.fixture', 'sample.pem', 'sample.key', 'id_fixture', 'credentials.fixture'];
+  for (const name of excluded) writeFileSync(join(worktree, name), 'excluded fixture contents');
   const { cli, fake } = fakePardev();
   const stateDir = join(dir, "state with ' quote");
   try {
@@ -617,21 +651,84 @@ it.each([
     const args = readFileSync(join(meta, 'args'), 'utf-8').split('\n');
     expect(args).toEqual(expect.arrayContaining([...flags]));
     expect(args).not.toContain('workspace-write');
-    const artifact = join(stateDir, 'prompts', recorded.reviewPardevRun!, `${recorded.reviewPardevTask}.patch`);
-    expect(readFileSync(artifact, 'utf-8')).toContain('+changed');
-    expect(fixtureGit('-C', worktree, 'status', '--porcelain')).toBe('?? "new file"');
+    const reviewDir = join(stateDir, 'prompts', recorded.reviewPardevRun!, recorded.reviewPardevTask!);
+    const artifact = join(reviewDir, `${recorded.reviewPardevTask}.patch`);
+    const patch = readFileSync(artifact, 'utf-8');
+    expect(patch).toContain('+changed');
+    expect(patch).toContain('new file');
+    expect(patch).not.toContain('excluded fixture contents');
+    expect(args).not.toContain(worktree);
+    for (const name of excluded) expect(patch).not.toContain(name);
+    expect(fixtureGit('-C', worktree, 'status', '--porcelain')).toContain('?? "new file"');
     writeFileSync(join(meta, 'exit'), '0');
     writeFileSync(join(meta, 'state'), 'done');
     writeFileSync(join(meta, 'result.md'), verdict('NEEDS_FIX'));
     syncRunningTasks(db, { pardevHome: dir, now: NOW });
+    db.approveTask(task.id);
 
     const [rework] = executeDispatchPlan(db, planDispatch(db, roomyBudget(), { now: NOW }), options);
     expect(rework?.worker).toBe('codex');
+    const reworkPrompt = readFileSync(join(stateDir, 'prompts', rework!.pardevRun, `${rework!.pardevTask}.md`), 'utf-8');
+    expect(reworkPrompt).toMatch(/## 依頼内容\nOriginal request\n\n## クロスレビューの指摘/);
+    expect(reworkPrompt).toContain('Add boundary test');
     expect(readFileSync(join(rework!.worktreePath, 'tracked'), 'utf-8')).toBe('changed\n');
     expect(readFileSync(join(rework!.worktreePath, 'new file'), 'utf-8')).toBe('new\n');
+    for (const name of excluded) {
+      expect(existsSync(join(rework!.worktreePath, name))).toBe(false);
+      expect(existsSync(join(worktree, name))).toBe(true);
+    }
   } finally {
     vi.unstubAllEnvs();
   }
+});
+
+it.each(['deny', 'approval'] as const)('uses a read-only built-in worker for edit_worktree=%s', (editWorktree) => {
+  prepareRepo();
+  const project = db.getProject('demo')!;
+  db.upsertProject({ ...project, autonomy: { ...project.autonomy, edit_worktree: editWorktree } });
+  const task = addTask('demo');
+  const runner = vi.spyOn(localRunner, 'startLocalWorker').mockImplementation(() => {});
+  try {
+    const plan = planDispatch(db, roomyBudget(), { now: NOW });
+    expect(executeDispatchPlan(db, plan, {
+      orchestrator: 'test', pardevBin: 'unused-fixture-runner', pardevHome: dir, stateDir: dir, now: NOW,
+    })).toMatchObject([{ taskId: task.id }]);
+    expect(runner).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ readOnly: true }));
+  } finally {
+    runner.mockRestore();
+  }
+});
+
+it.skipIf(process.getuid === undefined)('rejects writable state roots before launching or syncing', () => {
+  prepareRepo();
+  const runRoot = join(dir, 'runs');
+  const stateDir = join(dir, 'state');
+  mkdirSync(runRoot);
+  chmodSync(runRoot, 0o777);
+  addTask('demo');
+  const plan = planDispatch(db, roomyBudget(), { now: NOW });
+  const options = { orchestrator: 'test', pardevHome: runRoot, stateDir, now: NOW };
+
+  expect(() => executeDispatchPlan(db, plan, options)).toThrow(/sticky bit/);
+  expect(() => syncRunningTasks(db, { pardevHome: runRoot, now: NOW })).toThrow(/sticky bit/);
+  expect(existsSync(join(stateDir, 'prompts'))).toBe(false);
+
+  chmodSync(runRoot, 0o700);
+  mkdirSync(stateDir, { recursive: true });
+  chmodSync(stateDir, 0o770);
+  expect(() => executeDispatchPlan(db, plan, options)).toThrow(/sticky bit/);
+});
+
+it('records a clear launch failure when the external runner cannot be resolved', () => {
+  prepareRepo();
+  const task = addTask('demo');
+  const plan = planDispatch(db, roomyBudget(), { now: NOW });
+  expect(executeDispatchPlan(db, plan, {
+    orchestrator: 'test', pardevBin: 'missing-fixture-runner', pardevHome: dir, stateDir: dir, now: NOW,
+  })).toEqual([]);
+  expect(db.getTask(task.id)).toMatchObject({
+    status: 'failed', verificationSummary: 'Executable not found: missing-fixture-runner',
+  });
 });
 
 it('should launch the planned auto-scan worker and harvest its proposals', () => {
@@ -649,10 +746,12 @@ it('should launch the planned auto-scan worker and harvest its proposals', () =>
   const meta = join(dir, scan!.pardevRun, scan!.pardevTask);
   writeFileSync(join(meta, 'exit'), '0');
   writeFileSync(join(meta, 'state'), 'done');
-  const proposal = { title: 'Add boundary test', description: 'Cover the empty case' };
+  const proposal = { title: 'Add boundary test', description: 'Cover the empty case', category: 'test', risk: 'low' };
   writeFileSync(join(meta, 'result.md'), JSON.stringify([proposal, proposal]));
-  expect(syncRunningTasks(db, { pardevHome: dir, now: NOW })).toMatchObject([
-    { status: 'done', verificationSummary: 'registered 1 proposals from scan' },
-  ]);
-  expect(db.listTasks()).toContainEqual(expect.objectContaining(proposal));
+  expect(syncRunningTasks(db, { pardevHome: dir, now: NOW })).toEqual([{ taskId: scan!.taskId, status: 'done' }]);
+  expect(db.getTask(scan!.taskId)?.verificationSummary).toBe('registered 1 proposals from scan');
+  const task = db.listTasks().find(({ title }) => title === proposal.title)!;
+  expect(task).toMatchObject({ ...proposal, status: 'proposed' });
+  expect(planDispatch(db, roomyBudget(), { now: NOW }).assignments).toEqual([]);
+  expect(db.approveTask(task.id).status).toBe('ready');
 });

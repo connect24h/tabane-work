@@ -1,9 +1,10 @@
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { debuglog } from 'node:util';
 import { defaultStateDir } from '../config/local-config.ts';
-import { isActiveQuotaWindow, tabaneStatusSchema, type TabaneStatusOutput, type TabaneWindow } from '../domain/budget.ts';
+import { hasFreshQuotaTimestamps, isActiveQuotaWindow, tabaneStatusSchema, type TabaneStatusOutput, type TabaneWindow } from '../domain/budget.ts';
+import { assertPrivateDirectory, writePrivateState } from '../store/private-state.ts';
 
 export interface StatusReaderOptions {
   readonly nodeBin?: string;
@@ -11,11 +12,6 @@ export interface StatusReaderOptions {
   readonly tabaneBin?: string;
 }
 
-const DEFAULT_SCRIPT_CANDIDATES: readonly string[] = [
-  '/usr/local/lib/tabane/tabane.mjs',
-  '/usr/local/lib/node_modules/tabane/dist/tabane.mjs',
-];
-const CACHE_TTL_MS = 6 * 60 * 60 * 1000;
 const debug = debuglog('tabane-work');
 
 function resolveInvocation(options: StatusReaderOptions): { readonly cmd: string; readonly args: readonly string[] } {
@@ -27,21 +23,12 @@ function resolveInvocation(options: StatusReaderOptions): { readonly cmd: string
   if (explicitBin) {
     return { cmd: explicitBin, args: ['status', '--json'] };
   }
-  for (const candidate of DEFAULT_SCRIPT_CANDIDATES) {
-    if (existsSync(candidate)) {
-      return { cmd: options.nodeBin ?? process.execPath, args: [candidate, 'status', '--json'] };
-    }
-  }
   return { cmd: 'tabane', args: ['status', '--json'] };
-}
-
-function isCacheable(window: TabaneWindow, now: number): boolean {
-  const age = now - Date.parse(window.observedAt);
-  return age >= 0 && age <= CACHE_TTL_MS && isActiveQuotaWindow(window, now);
 }
 
 function readCache(cachePath: string): TabaneWindow[] {
   try {
+    assertPrivateDirectory(dirname(cachePath));
     return tabaneStatusSchema.shape.windows.parse(JSON.parse(readFileSync(cachePath, 'utf-8')));
   } catch {
     debug('Status cache is unavailable or invalid');
@@ -50,18 +37,8 @@ function readCache(cachePath: string): TabaneWindow[] {
 }
 
 function writeCache(cachePath: string, windows: readonly TabaneWindow[]): void {
-  const dir = dirname(cachePath);
   try {
-    mkdirSync(dir, { recursive: true, mode: 0o700 });
-    const tempDir = mkdtempSync(join(dir, '.status-cache-'));
-    try {
-      const tempPath = join(tempDir, 'status-cache.json');
-      writeFileSync(tempPath, JSON.stringify(windows), { mode: 0o600 });
-      // Readers see a complete snapshot even if another process is updating the cache.
-      renameSync(tempPath, cachePath);
-    } finally {
-      rmSync(tempDir, { recursive: true, force: true });
-    }
+    writePrivateState(cachePath, JSON.stringify(windows));
   } catch {
     debug('Could not write status cache');
   }
@@ -70,10 +47,14 @@ function writeCache(cachePath: string, windows: readonly TabaneWindow[]): void {
 function fillMissingSources(status: TabaneStatusOutput): TabaneStatusOutput {
   const cachePath = join(defaultStateDir(), 'status-cache.json');
   const now = Date.now();
-  const cached = readCache(cachePath).filter((window) => isCacheable(window, now));
-  const fresh = status.windows.filter((window) => isCacheable(window, now));
+  const cached = readCache(cachePath).filter((window) => isActiveQuotaWindow(window, now));
+  // A partial snapshot could hide an account or the short window's hard stop.
+  const rejectedSources = new Set(status.windows
+    .filter((window) => !hasFreshQuotaTimestamps(window, now)).map((window) => window.source));
+  const live = status.windows.filter((window) => !rejectedSources.has(window.source));
+  const fresh = live.filter((window) => isActiveQuotaWindow(window, now));
   const presentSources = new Set(fresh.map((window) => window.source));
-  const fallback = cached.filter((window) => !presentSources.has(window.source));
+  const fallback = cached.filter((window) => !presentSources.has(window.source) && !rejectedSources.has(window.source));
 
   if (fresh.length > 0) {
     writeCache(cachePath, [...fresh, ...fallback]);
@@ -81,7 +62,7 @@ function fillMissingSources(status: TabaneStatusOutput): TabaneStatusOutput {
 
   // Account numbers are local to a snapshot. Replace or restore each source's windows together.
   const restoredSources = new Set(fallback.map((window) => window.source));
-  return { ...status, windows: [...status.windows.filter((window) => !restoredSources.has(window.source)), ...fallback] };
+  return { ...status, windows: [...live.filter((window) => !restoredSources.has(window.source)), ...fallback] };
 }
 
 export function readTabaneStatus(options: StatusReaderOptions = {}): TabaneStatusOutput {
@@ -91,9 +72,13 @@ export function readTabaneStatus(options: StatusReaderOptions = {}): TabaneStatu
     timeout: 30_000,
   });
   // tabane status exits 2 when a window hits warning threshold, yet still emits valid JSON on stdout.
-  const raw = res.stdout.trim();
-  if (!raw) {
-    throw new Error(`tabane status failed (exit ${res.status}): ${res.stderr.trim()}`);
+  const raw = res.stdout?.trim();
+  if (!raw || res.error) {
+    return { windows: [], failures: ['Tabane quota data is unavailable. Check tabane status and PATH.'], warning: false };
   }
-  return fillMissingSources(tabaneStatusSchema.parse(JSON.parse(raw)));
+  try {
+    return fillMissingSources(tabaneStatusSchema.parse(JSON.parse(raw)));
+  } catch {
+    return { windows: [], failures: ['Tabane returned invalid quota data.'], warning: false };
+  }
 }

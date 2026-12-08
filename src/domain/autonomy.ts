@@ -1,4 +1,5 @@
-import { resolve } from 'node:path';
+import { existsSync, realpathSync } from 'node:fs';
+import { resolve, sep } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { z } from 'zod';
 
@@ -24,14 +25,6 @@ export const TASK_CATEGORIES = [
 ] as const;
 export type TaskCategory = (typeof TASK_CATEGORIES)[number];
 
-const LOW_RISK_AUTO_CATEGORIES: ReadonlySet<TaskCategory> = new Set([
-  'test',
-  'lint',
-  'typecheck',
-  'docs',
-  'refactor-safe',
-]);
-
 // Generic OS system paths are always refused; machine-specific exclusions live in local config.
 export const SYSTEM_PROTECTED_PREFIXES: readonly string[] = [
   '/etc',
@@ -54,7 +47,6 @@ export const autonomySchema = z.object({
   run_migration: levelSchema.default('deny'),
   delete_external_resource: levelSchema.default('deny'),
   send_external_message: levelSchema.default('deny'),
-  auto_promote_low_risk: levelSchema.default('auto'),
 });
 
 export type ProjectAutonomy = z.infer<typeof autonomySchema>;
@@ -98,17 +90,21 @@ export function assertSafeRepoPath(
   repoPath: string,
   extraProtected: readonly string[] = [],
 ): string {
-  const normalized = resolve(repoPath);
+  const normalized = canonicalPath(repoPath);
   if (normalized === '/') {
     throw new Error('Refusing protected path: /');
   }
-  const prefixes = [...SYSTEM_PROTECTED_PREFIXES, ...extraProtected].map((p) => resolve(p));
+  const prefixes = [...SYSTEM_PROTECTED_PREFIXES, ...extraProtected].map(canonicalPath);
   for (const prefix of prefixes) {
-    if (normalized === prefix || normalized.startsWith(`${prefix}/`)) {
+    if (normalized === prefix || normalized.startsWith(prefix.endsWith(sep) ? prefix : prefix + sep)) {
       throw new Error(`Refusing protected path: ${normalized}`);
     }
   }
   return normalized;
+}
+
+function canonicalPath(path: string): string {
+  return existsSync(path) ? realpathSync(path) : resolve(path);
 }
 
 export function parseProjectManifestYaml(
@@ -130,15 +126,6 @@ export function parseProjectManifestYaml(
     quietHours: parsed.quiet_hours ?? null,
     autonomy: autonomySchema.parse(parsed.autonomy ?? {}),
   };
-}
-
-export function shouldAutoPromote(
-  task: { readonly risk: TaskRisk; readonly category: TaskCategory },
-  autonomy: ProjectAutonomy,
-): boolean {
-  if (autonomy.auto_promote_low_risk !== 'auto') return false;
-  if (task.risk !== 'low') return false;
-  return LOW_RISK_AUTO_CATEGORIES.has(task.category);
 }
 
 function toMinutes(hhmm: string): number {
