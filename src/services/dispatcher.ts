@@ -350,7 +350,11 @@ function syncFinishedTask(
   let verifyPassed = exitCode === 0;
   let diffStat = '';
   let tree: TrustedWorktree | null = null;
-  if (task.worktreePath && existsSync(task.worktreePath)) {
+  if (!task.worktreePath || !existsSync(task.worktreePath)) {
+    // Without the checkout, a successful exit cannot be inspected or verified.
+    verifyPassed = false;
+    if (deadPid === null && exitCode === 0) verificationSummary = 'implementation worktree is missing';
+  } else {
     try {
       if (!project) throw new Error(`project ${task.projectId} is missing`);
       tree = openTrustedWorktree(db.validateRepoPath(project.repoPath), db.validateRepoPath(task.worktreePath));

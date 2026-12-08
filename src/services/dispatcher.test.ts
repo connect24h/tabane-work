@@ -342,8 +342,9 @@ describe('syncRunningTasks', () => {
       throw Object.assign(new Error('kill ESRCH'), { code: 'ESRCH' });
     });
 
-    expect(syncRunningTasks(db, { pardevHome: dir, now: NOW })[0]?.status).toBe('done');
-    expect(db.getTask(taskId)?.status).toBe('done');
+    // The exit code 0 is used instead of the dead PID; the task has no worktree to verify.
+    expect(syncRunningTasks(db, { pardevHome: dir, now: NOW })[0]?.status).toBe('failed');
+    expect(db.getTask(taskId)?.verificationSummary).toBe('implementation worktree is missing');
   });
 });
 
@@ -846,4 +847,22 @@ it('launches a task once when two dispatchers planned it concurrently', () => {
     vi.unstubAllEnvs();
     other.close();
   }
+});
+
+it.each([
+  ['a deleted worktree', (path: string) => path],
+  ['no recorded worktree', () => ''],
+])('fails a successful worker run with %s instead of skipping verification', (_name, recorded) => {
+  const base = prepareRepo();
+  const project = db.getProject('demo')!;
+  db.upsertProject({ ...project, testCommand: 'true' });
+  const task = startImplementation(recorded(join(dir, 'deleted-checkout')), 'codex');
+  const meta = join(dir, task.pardevRun!, task.pardevTask!);
+  mkdirSync(meta, { recursive: true });
+  writeFileSync(join(meta, 'state'), 'done');
+  writeFileSync(join(meta, 'exit'), '0');
+  writeFileSync(join(meta, 'base'), base);
+
+  expect(syncRunningTasks(db, { pardevHome: dir, now: NOW })).toEqual([{ taskId: task.id, status: 'failed' }]);
+  expect(db.getTask(task.id)?.verificationSummary).toMatch(/worktree/);
 });
