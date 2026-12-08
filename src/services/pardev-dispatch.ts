@@ -4,10 +4,12 @@ import { mkdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve, sep } from 'node:path';
 import { selectWorker, type BudgetSummary, type WorkerName } from '../domain/budget.ts';
-import { defaultStateDir } from '../config/local-config.ts';
+import { defaultStateDir, type Lang } from '../config/local-config.ts';
 import { ensurePrivateDirectory } from '../store/private-state.ts';
 import type { WorkDb } from '../store/work-db.ts';
-import { buildAutoScanPrompt, buildCrossReviewPrompt, buildTaskPrompt } from './dispatch-prompts.ts';
+import {
+  autoScanTask, buildAutoScanPrompt, buildCrossReviewPrompt, buildTaskPrompt, crossReviewPreface,
+} from './dispatch-prompts.ts';
 import type { DispatchPlan, PlannedAssignment } from './dispatcher.ts';
 import {
   implementationBase, latestReviewBase, openTrustedWorktree, readMetadata, readWorktreePatch, resolveBaseCommit,
@@ -27,6 +29,10 @@ export interface ExecutedTask {
 
 interface DispatchOptions {
   readonly orchestrator: string;
+  /** Language of the instructions sent to workers, `en` by default. */
+  readonly lang?: Lang;
+  /** Model passed to agy; agy's own default applies when unset. */
+  readonly agyModel?: string;
   readonly budget?: BudgetSummary;
   readonly pardevBin?: string;
   readonly pardevHome?: string;
@@ -36,6 +42,8 @@ interface DispatchOptions {
 
 interface LaunchContext {
   readonly orchestrator: string;
+  readonly lang: Lang;
+  readonly agyModel: string | undefined;
   readonly pardevBin: string | undefined;
   readonly pardevHome: string;
   readonly artifactDir: string;
@@ -49,6 +57,8 @@ export function executeDispatchPlan(db: WorkDb, plan: DispatchPlan, options: Dis
   const stateDir = resolve(options.stateDir ?? defaultStateDir());
   const ctx: LaunchContext = {
     orchestrator: options.orchestrator,
+    lang: options.lang ?? 'en',
+    agyModel: options.agyModel,
     pardevBin: options.pardevBin ?? process.env.PARDEV_BIN,
     pardevHome: resolve(options.pardevHome ?? process.env.PARDEV_HOME ?? join(homedir(), '.local/state/pardev')),
     artifactDir: join(stateDir, 'prompts', runId),
@@ -77,12 +87,11 @@ export function executeDispatchPlan(db: WorkDb, plan: DispatchPlan, options: Dis
     const worker = plan.autoScanWorkers?.[projectId]
       ?? (options.budget && selectWorker(options.budget, 'propose')?.worker) ?? 'agy';
     const task = db.createTask({
-      projectId, title: `改善スキャンと新規タスク提案 (${project.id})`,
-      description: '余剰枠による自動監査と改善提案の抽出',
+      projectId, ...autoScanTask(project, ctx.lang),
       kind: 'propose', category: 'docs', risk: 'low', priority: 40, proposed: false,
       preferredWorker: worker, createdBy: options.orchestrator,
     }, now);
-    const launched = tryLaunchImplementation(db, { task, project, worker, prompt: buildAutoScanPrompt(project) }, ctx, () => {
+    const launched = tryLaunchImplementation(db, { task, project, worker, prompt: buildAutoScanPrompt(project, ctx.lang) }, ctx, () => {
       // Another dispatcher filled the project's slots first; drop this scan instead of queueing it.
       db.rejectTask(task.id, 'auto-scan skipped: project concurrency is full', now);
     });
@@ -149,7 +158,7 @@ function launchImplementation(
     base = resolveBaseCommit(safeItem.project.repoPath, project.defaultBranch);
   }
 
-  const prompt = item.prompt ?? buildTaskPrompt(project, task);
+  const prompt = item.prompt ?? buildTaskPrompt(project, task, ctx.lang);
   const result = startPardev(safeItem, ctx, {
     slug, base, prompt, env,
     readOnly: project.autonomy.edit_worktree !== 'auto' || ['propose', 'research', 'review', 'audit'].includes(task.kind),
@@ -205,11 +214,9 @@ function launchReview(db: WorkDb, item: PlannedAssignment, ctx: LaunchContext): 
     const patch = writeArtifact(reviewContext, `${slug}.patch`, readWorktreePatch(tree, base));
     const reviewInput = ctx.pardevBin === undefined ? LOCAL_REVIEW_PATCH : patch;
     const prompt = [
-      `実装開始時のベース: ${base}`,
-      `レビュー対象の git diff: ${reviewInput}`,
-      '差分を開けない場合は PASS にせず、NEEDS_FIX として理由を報告する。',
+      ...crossReviewPreface(base, reviewInput, ctx.lang),
       '',
-      buildCrossReviewPrompt(project, task),
+      buildCrossReviewPrompt(project, task, ctx.lang),
     ].join('\n');
     const safeItem = { ...item, project: { ...project, repoPath: repo } };
     return startPardev(safeItem, reviewContext, {
@@ -248,6 +255,7 @@ function startPardev(item: LauncherInput, ctx: LaunchContext, start: PardevStart
       repo: project.repoPath, base, branch: `pardev/${ctx.runId}/${slug}`, worker, promptPath, metadata,
       worktree: join(metadata, 'worktree-checkout'),
       readOnly: start.readOnly,
+      ...(ctx.agyModel === undefined ? {} : { agyModel: ctx.agyModel }),
       ...(start.patchPath === undefined ? {} : { patchPath: start.patchPath }),
       ...(start.reviewPatch === undefined ? {} : { reviewPatch: start.reviewPatch }),
     });
@@ -286,6 +294,7 @@ function reviewEnvironment(worker: WorkerName, ctx: LaunchContext, slug: string)
     env.PARDEV_CLAUDE = writeArtifact(ctx, `${slug}-claude`, CLAUDE_REVIEW, 0o700);
   } else {
     env.TABANE_REVIEW_BIN = resolveExecutable(env.PARDEV_AGY ?? 'agy');
+    if (ctx.agyModel !== undefined) env.AGY_DELEGATE_MODEL = ctx.agyModel;
     env.PARDEV_AGY = writeArtifact(ctx, `${slug}-agy`, AGY_REVIEW, 0o700);
   }
   return env;
@@ -315,6 +324,6 @@ const AGY_REVIEW = [
   '#!/usr/bin/env bash',
   'set -eu',
   'exec "$TABANE_REVIEW_BIN" --mode plan --sandbox --disable-slash-commands' +
-    ' --add-dir "$TABANE_REVIEW_ARTIFACTS" --model "${AGY_DELEGATE_MODEL:-Gemini 4 Neon (High)}"' +
+    ' --add-dir "$TABANE_REVIEW_ARTIFACTS" ${AGY_DELEGATE_MODEL:+--model "$AGY_DELEGATE_MODEL"}' +
     ' --print-timeout "${AGY_PRINT_TIMEOUT:-60m}" --print "$1"',
 ].join('\n');

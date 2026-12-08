@@ -15,6 +15,7 @@ const workerJobSchema = z.strictObject({
   worktree: z.string(),
   promptPath: z.string(),
   readOnly: z.boolean(),
+  agyModel: z.string().min(1).optional(),
 });
 
 interface LocalLaunch extends z.infer<typeof workerJobSchema> {
@@ -51,7 +52,7 @@ function finish(metadata: string, status: number, output = ''): void {
 export function startLocalWorker(script: string, launch: LocalLaunch): void {
   const entry = realpathSync(script);
   if (!entry.endsWith('.mjs')) throw new Error('Build or install tabane-work before starting local workers.');
-  const { branch, metadata, patchPath, repo, worktree, worker, promptPath, readOnly, reviewPatch } = launch;
+  const { agyModel, branch, metadata, patchPath, repo, worktree, worker, promptPath, readOnly, reviewPatch } = launch;
   const base = git(repo, ['rev-parse', '--verify', '--end-of-options', `${launch.base}^{commit}`]);
   ensurePrivateDirectory(dirname(metadata));
   mkdirSync(metadata, { mode: 0o700 });
@@ -62,7 +63,7 @@ export function startLocalWorker(script: string, launch: LocalLaunch): void {
     record(metadata, 'worktree', worktree);
     record(metadata, 'branch', branch);
     record(metadata, 'base', base);
-    record(metadata, 'job.json', JSON.stringify({ worker, worktree, promptPath, readOnly }));
+    record(metadata, 'job.json', JSON.stringify({ worker, worktree, promptPath, readOnly, agyModel }));
     record(metadata, 'state', 'running');
     launchChild(entry, metadata);
   } catch (error) {
@@ -94,7 +95,7 @@ function launchChild(script: string, metadata: string): void {
 }
 
 /** Selects provider-specific permission flags, independently of local legacy runner settings. */
-export function localWorkerArgs(worker: WorkerName, readOnly: boolean): readonly string[] {
+export function localWorkerArgs(worker: WorkerName, readOnly: boolean, agyModel?: string): readonly string[] {
   switch (worker) {
     case 'codex':
       return ['--ask-for-approval', 'never', 'exec', '--sandbox', readOnly ? 'read-only' : 'workspace-write', '-'];
@@ -106,6 +107,7 @@ export function localWorkerArgs(worker: WorkerName, readOnly: boolean): readonly
     case 'agy':
       return [
         '--sandbox', '--mode', readOnly ? 'plan' : 'accept-edits', '--disable-slash-commands',
+        ...(agyModel === undefined ? [] : ['--model', agyModel]),
         '--print', 'Follow the task provided on standard input.',
       ];
   }
@@ -122,7 +124,7 @@ export function handleLocalWorker(argv: readonly string[]): boolean {
     if (job.worktree !== resolve(metadata, 'worktree-checkout') || !isAbsolute(job.promptPath)) {
       throw new Error('Invalid worker job paths.');
     }
-    const result = spawnSync(resolveExecutable(job.worker), [...localWorkerArgs(job.worker, job.readOnly)], {
+    const result = spawnSync(resolveExecutable(job.worker), [...localWorkerArgs(job.worker, job.readOnly, job.agyModel)], {
       cwd: job.worktree,
       input: readFileSync(job.promptPath),
       encoding: 'utf-8',

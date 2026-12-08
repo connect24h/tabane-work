@@ -71,3 +71,10 @@ it('looks up provider CLIs only in absolute PATH directories', () => {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+it('passes a configured agy model and otherwise leaves the model to agy', () => {
+  expect(localWorkerArgs('agy', true)).not.toContain('--model');
+  const args = localWorkerArgs('agy', false, 'Fixture Model');
+  expect(args.slice(args.indexOf('--model'), args.indexOf('--model') + 2)).toEqual(['--model', 'Fixture Model']);
+  expect(localWorkerArgs('codex', false, 'Fixture Model')).not.toContain('--model');
+});

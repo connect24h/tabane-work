@@ -420,7 +420,10 @@ function handleDispatch(args: readonly string[], db: WorkDb, { cfg, rt }: Projec
     return 0;
   }
 
-  const executed = executeDispatchPlan(db, plan, { orchestrator: values.orchestrator, stateDir: defaultStateDir(), now });
+  const executed = executeDispatchPlan(db, plan, {
+    orchestrator: values.orchestrator, stateDir: defaultStateDir(), now, lang: cfg.lang,
+    ...(cfg.agyModel === undefined ? {} : { agyModel: cfg.agyModel }),
+  });
   const text =
     executed.length === 0
       ? `No tasks dispatched (mode: ${budget.mode}).`
