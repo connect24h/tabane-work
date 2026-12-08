@@ -797,6 +797,20 @@ describe('untrusted worktree git metadata', () => {
       fixtureGit('config', 'extensions.worktreeConfig', 'true');
       writeFileSync(join(adminDir, 'config.worktree'), plantedConfig(marker));
     }],
+    ['a commondir that points to a planted common dir', (_worktree, adminDir, marker) => {
+      const planted = join(dir, 'planted-common');
+      const common = fixtureGit('rev-parse', '--path-format=absolute', '--git-common-dir');
+      mkdirSync(join(planted, 'objects', 'info'), { recursive: true });
+      mkdirSync(join(planted, 'refs', 'heads'), { recursive: true });
+      writeFileSync(join(planted, 'objects', 'info', 'alternates'), `${join(common, 'objects')}\n`);
+      writeFileSync(join(planted, 'HEAD'), 'ref: refs/heads/main\n');
+      writeFileSync(join(planted, 'config'), plantedConfig(marker));
+      writeFileSync(join(adminDir, 'commondir'), `${planted}\n`);
+    }],
+    ['an admin gitdir that points to another checkout', (worktree, adminDir, marker) => {
+      plantGitDir(join(worktree, '.planted'), adminDir, marker);
+      writeFileSync(join(adminDir, 'gitdir'), `${join(worktree, '.planted', '.git')}\n`);
+    }],
   ];
 
   it.each(tampering)('does not run git through %s and fails the task', (_name, tamper) => {

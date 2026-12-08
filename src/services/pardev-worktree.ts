@@ -13,6 +13,9 @@ const diffFlags = ['--binary', '--no-ext-diff', '--no-textconv', '--src-prefix=a
 export interface TrustedWorktree {
   readonly path: string;
   readonly gitDir: string;
+  readonly commonDir: string;
+  /** Empty tree for `--attr-source`, so checkout `.gitattributes` cannot assign filters. Null on Git before 2.40. */
+  readonly attrSource?: string | null;
 }
 
 /**
@@ -24,22 +27,41 @@ export function openTrustedWorktree(repo: string, worktree: string): TrustedWork
   const path = realpathSync(worktree);
   if (path === repoPath) throw new Error('Expected a separate worktree belonging to the registered project.');
   const commonDir = realpathSync(git(repoPath, ['rev-parse', '--path-format=absolute', '--git-common-dir']).trim());
-  const gitDir = registeredGitDir(commonDir, path);
+  const attrSource = supportsAttrSource()
+    ? gitObjectId.parse(git(repoPath, ['hash-object', '-t', 'tree', devNull]).trim())
+    : null;
+  const tree = { path, gitDir: registeredGitDir(commonDir, path), commonDir, attrSource };
+  assertTrustedWorktree(tree);
+  return tree;
+}
 
-  const marker = join(path, '.git');
-  if (!lstatSync(marker, { throwIfNoEntry: false })?.isFile()) {
-    throw new Error('Worktree .git must be a regular file.');
-  }
-  const target = /^gitdir: (.+?)\r?\n?$/.exec(readFileSync(marker, 'utf-8'))?.[1];
+/** Repeated before every git call to narrow the window for swapping the files after the check. */
+function assertTrustedWorktree({ path, gitDir, commonDir }: TrustedWorktree): void {
+  const target = /^gitdir: (.+?)\r?\n?$/.exec(readRegularFile(join(path, '.git'), 'Worktree .git'))?.[1];
   if (target === undefined || realpathOrNull(resolve(path, target)) !== gitDir) {
     throw new Error('Worktree .git does not point to its registered git directory.');
+  }
+  if (!pointsToCheckout(gitDir, readRegularFile(join(gitDir, 'gitdir'), 'Worktree gitdir').trim(), path)) {
+    throw new Error('Worktree git directory does not point back to the checkout.');
+  }
+  const common = readRegularFile(join(gitDir, 'commondir'), 'Worktree commondir').trim();
+  if (realpathOrNull(resolve(gitDir, common)) !== commonDir) {
+    throw new Error('Worktree commondir does not point to the project repository.');
   }
   for (const name of ['config', 'config.worktree']) {
     if (lstatSync(join(gitDir, name), { throwIfNoEntry: false })) {
       throw new Error(`Worktree git directory must not contain ${name}.`);
     }
   }
-  return { path, gitDir };
+}
+
+function readRegularFile(path: string, label: string): string {
+  if (!lstatSync(path, { throwIfNoEntry: false })?.isFile()) throw new Error(`${label} must be a regular file.`);
+  return readFileSync(path, 'utf-8');
+}
+
+function pointsToCheckout(adminDir: string, recorded: string, worktree: string): boolean {
+  return basename(recorded) === '.git' && realpathOrNull(dirname(resolve(adminDir, recorded))) === worktree;
 }
 
 function registeredGitDir(commonDir: string, worktree: string): string {
@@ -47,11 +69,19 @@ function registeredGitDir(commonDir: string, worktree: string): string {
   for (const entry of readdirSync(root, { withFileTypes: true })) {
     if (!entry.isDirectory()) continue;
     const adminDir = join(root, entry.name);
-    const recorded = readMetadata(adminDir, 'gitdir');
-    if (basename(recorded) !== '.git') continue;
-    if (realpathOrNull(dirname(resolve(adminDir, recorded))) === worktree) return realpathSync(adminDir);
+    if (pointsToCheckout(adminDir, readMetadata(adminDir, 'gitdir'), worktree)) return realpathSync(adminDir);
   }
   throw new Error('Worktree is not registered with the project repository.');
+}
+
+let attrSourceSupport: boolean | undefined;
+
+function supportsAttrSource(): boolean {
+  if (attrSourceSupport === undefined) {
+    const [major = 0, minor = 0] = (/(\d+)\.(\d+)/.exec(git('.', ['version']))?.slice(1) ?? []).map(Number);
+    attrSourceSupport = major > 2 || (major === 2 && minor >= 40);
+  }
+  return attrSourceSupport;
 }
 
 function realpathOrNull(path: string): string | null {
@@ -76,12 +106,18 @@ function git(cwd: string, args: readonly string[], expectedStatus = 0): string {
 }
 
 function worktreeGit(tree: TrustedWorktree, args: readonly string[], expectedStatus = 0): string {
-  return runGit(['-C', tree.path, `--git-dir=${tree.gitDir}`, `--work-tree=${tree.path}`], args, expectedStatus);
+  assertTrustedWorktree(tree);
+  const location = ['-C', tree.path, `--git-dir=${tree.gitDir}`, `--work-tree=${tree.path}`];
+  if (tree.attrSource) location.push(`--attr-source=${tree.attrSource}`);
+  const env = { ...process.env, GIT_COMMON_DIR: tree.commonDir, GIT_CONFIG_NOSYSTEM: '1' };
+  return runGit(location, args, expectedStatus, env);
 }
 
-function runGit(location: readonly string[], args: readonly string[], expectedStatus: number): string {
+function runGit(
+  location: readonly string[], args: readonly string[], expectedStatus: number, env: NodeJS.ProcessEnv = process.env,
+): string {
   const result = spawnSync('git', [...SAFE_GIT_ARGS, '--no-optional-locks', '-c', 'core.quotePath=true', ...location, ...args], {
-    encoding: 'utf-8', maxBuffer: 32 * 1024 * 1024, timeout: 30_000,
+    encoding: 'utf-8', maxBuffer: 32 * 1024 * 1024, timeout: 30_000, env,
   });
   if (result.error) throw result.error;
   if (result.status !== expectedStatus) throw new Error(`git ${args[0]} failed (${result.status}): ${result.stderr.trim()}`);
