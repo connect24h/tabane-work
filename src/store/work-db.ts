@@ -1,4 +1,4 @@
-import { DatabaseSync } from 'node:sqlite';
+import type { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
 import {
   assertSafeRepoPath,
@@ -325,7 +325,8 @@ export class WorkDb {
   constructor(dbPath: string, protectedPaths: readonly string[] = []) {
     ensurePrivateDatabase(dbPath);
     this.protectedPaths = protectedPaths;
-    this.db = new DatabaseSync(dbPath);
+    // Loaded at run time so the CLI can report an unsupported Node.js release instead of a link error.
+    this.db = new (process.getBuiltinModule('node:sqlite').DatabaseSync)(dbPath);
     try {
       this.db.exec('PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
       this.db.exec(SCHEMA_SQL);

@@ -6,7 +6,7 @@ Project management, task management and the HTML board run with Node.js alone.
 
 ## Install
 
-The project supports Linux and macOS with Node.js 22.5 or later.
+The project supports Linux and macOS with Node.js 22.13 or later.
 To build from Git, install pnpm 10 and npm, then run:
 
 ```sh

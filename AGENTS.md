@@ -10,7 +10,7 @@
 
 ## Coding Standards
 
-- TypeScript strict mode (`no any`, `no console.log`), ESM, Node >= 22.5 (`node:sqlite`).
+- TypeScript strict mode (`no any`, `no console.log`), ESM, Node >= 22.13 (`node:sqlite`).
 - Keep functions focused (< 50 lines, < 4 args) and use parameterized SQLite queries only.
 - Validate external inputs with `zod` at system boundaries.
 - Write deterministic TDD tests with generic `/tmp/...` fixtures only.
