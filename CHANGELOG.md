@@ -1,0 +1,46 @@
+# Changelog
+
+All notable changes to this project are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
+adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+First public release (0.1.0). tabane-work reads tabane's quota data, keeps a project and task queue, and
+dispatches coding CLIs (Codex, Claude Code, agy) to separate git worktrees within a pacing budget.
+
+### Added
+
+- Standalone package: one bundled executable, `tabane-work`, with no runtime dependencies beyond Node.js.
+- Board: a static HTML page with one lane per task status, light and dark themes, and the colour tokens of
+  tabane's dashboard. The page runs no script.
+- `lang` setting (`en` by default, or `ja`) for the board, task names and the instructions sent to workers.
+- `agyModel` setting: the model is passed to agy only when it is set.
+- `task diff` shows a finished task's changes without following its worktree's `.git` file.
+- `cleanup` removes the checkouts of finished tasks and their merged runner branches. It asks before
+  deleting, or needs `--yes` when not run in a terminal. It keeps checkouts with changes and unmerged branches.
+- `THIRD_PARTY_NOTICES.md` lists the licences of the bundled packages (zod and yaml) and is included in the
+  npm package.
+
+### Security
+
+- Proposals from workers, and rework requests, need human approval. `task approve` shows the full request
+  and the review findings, with terminal control characters escaped, and asks for confirmation.
+- Git runs on worktrees only through the registered admin directory. `commondir` and `gitdir` are checked
+  before every call, and git runs on a private copy of `HEAD` and the index. Hooks, filesystem monitors,
+  external diff drivers and inherited `GIT_*` variables are disabled.
+- Worker executables are resolved to absolute paths. Read-only autonomy and test autonomy are enforced, and
+  verification commands must be configured explicitly.
+- State directories that the current user does not own, or that others can write without the sticky bit,
+  are refused. Exported patches omit sensitive untracked files.
+
+### Fixed
+
+- Requires Node.js 22.13 or later in 22.x, or 23.4 or later, and says so when started on an older release.
+- A task is claimed atomically, together with the project concurrency check, before its worker starts.
+  Unstarted claims are requeued and abandoned running tasks expire.
+- Finished tasks whose worktree is missing fail instead of being reported as done. Sync uses the base
+  commit recorded at dispatch.
+- Quiet hours use the configured time zone. Unknown time zones are rejected with a readable error.
+- Invalid or expired quota timestamps are rejected.
