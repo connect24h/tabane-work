@@ -12,7 +12,7 @@ export const tabaneWindowSchema = z.object({
   resetsAt: z.string().nullable(),
   observedAt: z.string(),
   level: z.enum(['ok', 'warning', 'reset', 'stale']),
-  usedPercent: z.number().nullable(),
+  usedPercent: z.number().min(0).max(100).nullable(),
   elapsed: z.number().nullable(),
   projectedPercent: z.number().nullable(),
   unusedPercent: z.number().nullable(),
@@ -136,6 +136,37 @@ export function isActiveQuotaWindow(window: TabaneWindow, now: number): window i
     (window.resetsAt === null || Date.parse(window.resetsAt) > now);
 }
 
+/** Restricts scheduling to an account the locally signed-in worker is known to use. */
+export function bindWorkerAccounts(
+  status: TabaneStatusOutput,
+  accounts: Readonly<Partial<Record<WorkerName, string>>> = {},
+): TabaneStatusOutput {
+  const failures = [...status.failures];
+  const windows = WORKER_NAMES.flatMap((worker) => {
+    const readings = status.windows.filter((window) => window.source === worker);
+    const name = accounts[worker];
+    if (name !== undefined) {
+      const matching = readings.filter(({ accountLabel }) => accountLabel === name);
+      if (matching.length === 0) failures.push(`${worker}: no observations for the configured worker account`);
+      return matching;
+    }
+    if (countAccounts(readings) > 1 || readings.some(({ accounts }) => (accounts ?? 1) > 1)) {
+      failures.push(`${worker}: set workerAccounts before dispatching with multiple accounts`);
+      return [];
+    }
+    return readings;
+  });
+  return { ...status, windows, failures };
+}
+
+function countAccounts(windows: readonly TabaneWindow[]): number {
+  const labels = new Set(windows.flatMap((window) => window.accountLabel ?? []));
+  const count = (name: string) => new Set(
+    windows.filter((window) => window.window === name).map((window) => window.accountLabel ?? window.account ?? window),
+  ).size;
+  return Math.max(labels.size, count('7d'), count('5h'));
+}
+
 function bestWindow(windows: readonly TabaneWindow[], now: Date): TabaneWindow | undefined {
   return windows.filter((w) => isActiveQuotaWindow(w, now.getTime()))
     .toSorted((a, b) => a.usedPercent - b.usedPercent)[0];
@@ -148,9 +179,7 @@ function selectAccountWindows(windows: readonly TabaneWindow[], now: Date) {
   // tabane numbers accounts independently in each window. Labels can identify the same account across windows.
   const matchingShort = shortWindows.filter((w) => w.accountLabel !== undefined && w.accountLabel === weekly?.accountLabel);
   const fiveHour = bestWindow(matchingShort.length > 0 ? matchingShort : shortWindows, now);
-  const labels = new Set([...weeklyWindows, ...shortWindows].flatMap((w) => w.accountLabel ?? []));
-  const distinct = (group: readonly TabaneWindow[]) => new Set(group.map((w) => w.accountLabel ?? w.account ?? w)).size;
-  const accountCount = Math.max(labels.size, distinct(weeklyWindows), distinct(shortWindows));
+  const accountCount = countAccounts(windows);
   const selected = weekly ?? fiveHour;
   const selectedGroup = weekly ? weeklyWindows : shortWindows;
   const ordinal = selected?.account ?? (selected ? selectedGroup.indexOf(selected) + 1 : 0);

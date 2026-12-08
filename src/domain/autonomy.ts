@@ -1,4 +1,5 @@
-import { resolve } from 'node:path';
+import { existsSync, realpathSync } from 'node:fs';
+import { resolve, sep } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { z } from 'zod';
 
@@ -98,17 +99,21 @@ export function assertSafeRepoPath(
   repoPath: string,
   extraProtected: readonly string[] = [],
 ): string {
-  const normalized = resolve(repoPath);
+  const normalized = canonicalPath(repoPath);
   if (normalized === '/') {
     throw new Error('Refusing protected path: /');
   }
-  const prefixes = [...SYSTEM_PROTECTED_PREFIXES, ...extraProtected].map((p) => resolve(p));
+  const prefixes = [...SYSTEM_PROTECTED_PREFIXES, ...extraProtected].map(canonicalPath);
   for (const prefix of prefixes) {
-    if (normalized === prefix || normalized.startsWith(`${prefix}/`)) {
+    if (normalized === prefix || normalized.startsWith(prefix.endsWith(sep) ? prefix : prefix + sep)) {
       throw new Error(`Refusing protected path: ${normalized}`);
     }
   }
   return normalized;
+}
+
+function canonicalPath(path: string): string {
+  return existsSync(path) ? realpathSync(path) : resolve(path);
 }
 
 export function parseProjectManifestYaml(

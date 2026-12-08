@@ -8,6 +8,7 @@ import type { WorkDb } from '../store/work-db.ts';
 import { buildAutoScanPrompt, buildCrossReviewPrompt, buildTaskPrompt } from './dispatch-prompts.ts';
 import type { DispatchPlan, PlannedAssignment } from './dispatcher.ts';
 import { implementationBase, latestReviewBase, readMetadata, readWorktreePatch } from './pardev-worktree.ts';
+import { LOCAL_REVIEW_PATCH, startLocalWorker } from './local-runner.ts';
 
 export interface ExecutedTask {
   readonly taskId: number;
@@ -29,7 +30,7 @@ interface DispatchOptions {
 
 interface LaunchContext {
   readonly orchestrator: string;
-  readonly pardevBin: string;
+  readonly pardevBin: string | undefined;
   readonly pardevHome: string;
   readonly artifactDir: string;
   readonly runId: string;
@@ -41,7 +42,7 @@ export function executeDispatchPlan(db: WorkDb, plan: DispatchPlan, options: Dis
   const runId = `tw-${now.toISOString().replace(/[-:]/g, '').slice(0, 15)}-${randomUUID().slice(0, 8)}`;
   const ctx: LaunchContext = {
     orchestrator: options.orchestrator,
-    pardevBin: options.pardevBin ?? join(homedir(), '.local/bin/pardev'),
+    pardevBin: options.pardevBin ?? process.env.PARDEV_BIN,
     pardevHome: options.pardevHome ?? process.env.PARDEV_HOME ?? join(homedir(), '.local/state/pardev'),
     artifactDir: join(options.stateDir ?? join(homedir(), '.local/state/tabane'), 'prompts', runId),
     runId, now,
@@ -55,7 +56,10 @@ export function executeDispatchPlan(db: WorkDb, plan: DispatchPlan, options: Dis
     if (review) started.push(review);
   }
 
-  for (const item of plan.assignments) started.push(launchImplementation(db, item, ctx));
+  for (const item of plan.assignments) {
+    const launched = tryLaunchImplementation(db, item, ctx);
+    if (launched) started.push(launched);
+  }
 
   for (const projectId of plan.autoScanProjects) {
     const project = db.getProject(projectId);
@@ -68,42 +72,57 @@ export function executeDispatchPlan(db: WorkDb, plan: DispatchPlan, options: Dis
       kind: 'propose', category: 'docs', risk: 'low', priority: 40, proposed: false,
       preferredWorker: worker, createdBy: options.orchestrator,
     }, now);
-    started.push(launchImplementation(db, { task, project, worker, prompt: buildAutoScanPrompt(project) }, ctx));
-    db.touchProjectScanned(projectId, now);
+    const launched = tryLaunchImplementation(db, { task, project, worker, prompt: buildAutoScanPrompt(project) }, ctx);
+    if (launched) {
+      started.push(launched);
+      db.touchProjectScanned(projectId, now);
+    }
   }
   return started;
 }
 
 type LauncherInput = Pick<PlannedAssignment, 'project' | 'task' | 'worker'>;
+type ImplementationInput = LauncherInput & { readonly prompt?: string };
+
+function tryLaunchImplementation(db: WorkDb, item: ImplementationInput, ctx: LaunchContext): ExecutedTask | null {
+  try {
+    return launchImplementation(db, item, ctx);
+  } catch {
+    db.markTaskLaunchFailed(item.task.id, ctx.now);
+    return null;
+  }
+}
 
 function launchImplementation(
   db: WorkDb,
-  item: LauncherInput & { readonly prompt?: string },
+  item: ImplementationInput,
   ctx: LaunchContext,
 ): ExecutedTask {
   const { project, task, worker } = item;
+  const safeItem = { ...item, project: { ...project, repoPath: db.validateRepoPath(project.repoPath) } };
   const slug = `t${task.id}`;
   const env: NodeJS.ProcessEnv = { ...process.env, PARDEV_HOME: ctx.pardevHome };
-  if (worker === 'agy' && task.kind !== 'propose' && task.kind !== 'research') {
-    env.PARDEV_AGY_YOLO = '1';
-  } else {
-    delete env.PARDEV_AGY_YOLO;
-  }
+  delete env.PARDEV_AGY_YOLO;
 
   let base = project.defaultBranch;
+  let patchPath: string | undefined;
   // pardev creates a new checkout on every launch. Restore the prior work before its worker starts.
   if (task.reviewRounds > 0) {
     if (!task.worktreePath) throw new Error(`Task #${task.id} has no worktree to resume`);
     base = implementationBase(project, task, ctx.pardevHome);
     const patch = readWorktreePatch(task.worktreePath, base);
     if (patch) {
-      const path = writeArtifact(ctx, `${slug}.patch`, patch);
-      env.PARDEV_SETUP = `git apply --whitespace=nowarn -- ${shellQuote(path)} || exit $?\n${env.PARDEV_SETUP ?? DEFAULT_SETUP}`;
+      patchPath = writeArtifact(ctx, `${slug}.patch`, patch);
+      if (ctx.pardevBin !== undefined)
+        env.PARDEV_SETUP = `git apply --whitespace=nowarn -- ${shellQuote(patchPath)} || exit $?\n${env.PARDEV_SETUP ?? ''}`;
     }
   }
 
   const prompt = item.prompt ?? buildTaskPrompt(project, task);
-  const result = startPardev(item, ctx, { slug, base, prompt, env });
+  const result = startPardev(safeItem, ctx, {
+    slug, base, prompt, env, readOnly: ['propose', 'research', 'review', 'audit'].includes(task.kind),
+    ...(patchPath === undefined ? {} : { patchPath }),
+  });
   const meta = join(ctx.pardevHome, ctx.runId, slug);
   db.markTaskRunning(task.id, {
     worker, orchestrator: ctx.orchestrator, pardevRun: ctx.runId, pardevTask: slug,
@@ -112,11 +131,6 @@ function launchImplementation(
   }, ctx.now);
   return result;
 }
-
-const DEFAULT_SETUP = [
-  'if [ -f pnpm-lock.yaml ]; then pnpm install --frozen-lockfile --prefer-offline;',
-  'elif [ -f package-lock.json ]; then npm ci --prefer-offline --no-audit --no-fund; fi',
-].join(' ');
 
 function shellQuote(value: string): string {
   return "'" + value.replaceAll("'", "'\"'\"'") + "'";
@@ -131,14 +145,19 @@ function launchReview(db: WorkDb, item: PlannedAssignment, ctx: LaunchContext): 
     if (!task.worktreePath) throw new Error(`Task #${task.id} has no implementation worktree`);
     const base = implementationBase(project, task, ctx.pardevHome);
     const patch = writeArtifact(ctx, `${slug}.patch`, readWorktreePatch(task.worktreePath, base));
+    const reviewInput = ctx.pardevBin === undefined ? LOCAL_REVIEW_PATCH : patch;
     const prompt = [
       `実装開始時のベース: ${base}`,
-      `レビュー対象の git diff（追跡済み・未追跡ファイルを含む）: ${patch}`,
+      `レビュー対象の git diff（追跡済み・未追跡ファイルを含む）: ${reviewInput}`,
+      '差分を開けない場合は PASS にせず、NEEDS_FIX として理由を報告する。',
       '',
       buildCrossReviewPrompt(project, task),
     ].join('\n');
-    return startPardev(item, ctx, {
-      slug, base: latestReviewBase(project), prompt, env: reviewEnvironment(item, ctx, slug),
+    const safeItem = { ...item, project: { ...project, repoPath: db.validateRepoPath(project.repoPath) } };
+    return startPardev(safeItem, ctx, {
+      slug, base: latestReviewBase(project), prompt, readOnly: true,
+      env: ctx.pardevBin === undefined ? {} : reviewEnvironment(item, ctx, slug),
+      ...(ctx.pardevBin === undefined ? { reviewPatch: patch } : {}),
     });
   } catch (error) {
     const detail = error instanceof Error ? error.message.split('\n')[0] : String(error);
@@ -154,18 +173,35 @@ interface PardevStart {
   readonly base: string;
   readonly prompt: string;
   readonly env: NodeJS.ProcessEnv;
+  readonly readOnly: boolean;
+  readonly patchPath?: string;
+  readonly reviewPatch?: string;
 }
 
 function startPardev(item: LauncherInput, ctx: LaunchContext, start: PardevStart): ExecutedTask {
   const { project, task, worker } = item;
   const { slug, base, prompt, env } = start;
   const promptPath = writeArtifact(ctx, `${slug}.md`, prompt);
-  execFileSync(ctx.pardevBin, ['add', project.repoPath, ctx.runId, slug, worker, promptPath, base], {
-    env, encoding: 'utf-8', stdio: ['ignore', 'pipe', 'pipe'],
-  });
+  const metadata = join(ctx.pardevHome, ctx.runId, slug);
+  if (ctx.pardevBin === undefined) {
+    const script = process.argv[1];
+    if (script === undefined) throw new Error('Run tabane-work from its installed CLI to launch local workers.');
+    mkdirSync(join(ctx.pardevHome, ctx.runId), { recursive: true, mode: 0o700 });
+    startLocalWorker(script, {
+      repo: project.repoPath, base, branch: `pardev/${ctx.runId}/${slug}`, worker, promptPath, metadata,
+      worktree: join(metadata, 'worktree-checkout'),
+      readOnly: start.readOnly,
+      ...(start.patchPath === undefined ? {} : { patchPath: start.patchPath }),
+      ...(start.reviewPatch === undefined ? {} : { reviewPatch: start.reviewPatch }),
+    });
+  } else {
+    execFileSync(ctx.pardevBin, ['add', project.repoPath, ctx.runId, slug, worker, promptPath, base], {
+      env, encoding: 'utf-8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 30_000,
+    });
+  }
   return {
     taskId: task.id, projectId: project.id, worker, pardevRun: ctx.runId, pardevTask: slug,
-    worktreePath: readMetadata(join(ctx.pardevHome, ctx.runId, slug), 'worktree'),
+    worktreePath: readMetadata(metadata, 'worktree'),
   };
 }
 

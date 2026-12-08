@@ -18,7 +18,7 @@ import {
   type WorkerName,
 } from '../domain/budget.ts';
 import type { ProjectRecord, TaskRecord, WorkDb } from '../store/work-db.ts';
-import { readMetadata, readWorktreeDiffStat } from './pardev-worktree.ts';
+import { assertProjectWorktree, readMetadata, readWorktreeDiffStat } from './pardev-worktree.ts';
 
 export { executeDispatchPlan, type ExecutedTask } from './pardev-dispatch.ts';
 
@@ -39,6 +39,7 @@ export interface DispatchPlan {
 }
 
 export interface PlanDispatchOptions {
+  readonly dryRun?: boolean;
   readonly now?: Date;
   readonly maxDispatch?: number;
   readonly timeZone?: string;
@@ -69,7 +70,8 @@ interface PlanningState {
 export function planDispatch(db: WorkDb, budget: BudgetSummary, options: PlanDispatchOptions = {}): DispatchPlan {
   const now = options.now ?? new Date();
   const maxDispatch = options.maxDispatch ?? Math.max(1, budget.totalConcurrency);
-  const promotedTaskIds = db.autoPromotePending(now).map((task) => task.id);
+  const promoted = options.dryRun ? db.promotableTasks() : db.autoPromotePending(now);
+  const promotedTaskIds = promoted.map((task) => task.id);
   const projects = db.listProjects();
   const state: PlanningState = {
     now, options, budget,
@@ -88,7 +90,8 @@ export function planDispatch(db: WorkDb, budget: BudgetSummary, options: PlanDis
   const reviewAssignments = assignTasks(db.listTasks({ status: 'review' })
     .filter((task) => task.reviewStatus === 'pending'), state, maxDispatch);
   const remaining = maxDispatch - reviewAssignments.length;
-  const ready = db.listTasks({ status: 'ready' }).toSorted((a, b) => {
+  const previewPromotions = options.dryRun ? promoted.map((task) => ({ ...task, status: 'ready' as const })) : [];
+  const ready = [...db.listTasks({ status: 'ready' }), ...previewPromotions].toSorted((a, b) => {
     const pa = state.projects.get(a.projectId)?.priority ?? 0;
     const pb = state.projects.get(b.projectId)?.priority ?? 0;
     return pb + b.priority - (pa + a.priority) || a.id - b.id;
@@ -362,15 +365,21 @@ function syncFinishedTask(
     const registered = registerProposals(db, task, fullResultText, now);
     verificationSummary = `registered ${registered} proposals from scan`;
   } else if (verifyPassed && project?.testCommand && task.worktreePath && diffStat.length > 0) {
-    const check = spawnSync('bash', ['-lc', project.testCommand], {
-      cwd: task.worktreePath,
-      encoding: 'utf-8',
-      timeout: 300_000,
-    });
-    verifyPassed = check.status === 0;
-    verificationSummary = verifyPassed
-      ? `verified: ${project.testCommand}`
-      : `verify failed (${check.status ?? 'timeout'}): ${project.testCommand}`;
+    try {
+      const worktree = db.validateRepoPath(task.worktreePath);
+      assertProjectWorktree(db.validateRepoPath(project.repoPath), worktree);
+      const check = spawnSync('bash', ['-c', project.testCommand], {
+        cwd: worktree,
+        encoding: 'utf-8',
+        stdio: 'ignore',
+        timeout: 300_000,
+      });
+      verifyPassed = check.status === 0;
+      verificationSummary = verifyPassed ? 'configured verification passed' : 'configured verification failed';
+    } catch {
+      verifyPassed = false;
+      verificationSummary = 'could not verify an approved worktree';
+    }
   }
 
   const nextStatus = !verifyPassed

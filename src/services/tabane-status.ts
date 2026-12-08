@@ -1,9 +1,10 @@
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { debuglog } from 'node:util';
 import { defaultStateDir } from '../config/local-config.ts';
 import { isActiveQuotaWindow, tabaneStatusSchema, type TabaneStatusOutput, type TabaneWindow } from '../domain/budget.ts';
+import { writePrivateState } from '../store/private-state.ts';
 
 export interface StatusReaderOptions {
   readonly nodeBin?: string;
@@ -11,10 +12,6 @@ export interface StatusReaderOptions {
   readonly tabaneBin?: string;
 }
 
-const DEFAULT_SCRIPT_CANDIDATES: readonly string[] = [
-  '/usr/local/lib/tabane/tabane.mjs',
-  '/usr/local/lib/node_modules/tabane/dist/tabane.mjs',
-];
 const CACHE_TTL_MS = 6 * 60 * 60 * 1000;
 const debug = debuglog('tabane-work');
 
@@ -26,11 +23,6 @@ function resolveInvocation(options: StatusReaderOptions): { readonly cmd: string
   const explicitBin = options.tabaneBin ?? process.env.TABANE_CORE_BIN;
   if (explicitBin) {
     return { cmd: explicitBin, args: ['status', '--json'] };
-  }
-  for (const candidate of DEFAULT_SCRIPT_CANDIDATES) {
-    if (existsSync(candidate)) {
-      return { cmd: options.nodeBin ?? process.execPath, args: [candidate, 'status', '--json'] };
-    }
   }
   return { cmd: 'tabane', args: ['status', '--json'] };
 }
@@ -50,18 +42,8 @@ function readCache(cachePath: string): TabaneWindow[] {
 }
 
 function writeCache(cachePath: string, windows: readonly TabaneWindow[]): void {
-  const dir = dirname(cachePath);
   try {
-    mkdirSync(dir, { recursive: true, mode: 0o700 });
-    const tempDir = mkdtempSync(join(dir, '.status-cache-'));
-    try {
-      const tempPath = join(tempDir, 'status-cache.json');
-      writeFileSync(tempPath, JSON.stringify(windows), { mode: 0o600 });
-      // Readers see a complete snapshot even if another process is updating the cache.
-      renameSync(tempPath, cachePath);
-    } finally {
-      rmSync(tempDir, { recursive: true, force: true });
-    }
+    writePrivateState(cachePath, JSON.stringify(windows));
   } catch {
     debug('Could not write status cache');
   }
@@ -91,9 +73,13 @@ export function readTabaneStatus(options: StatusReaderOptions = {}): TabaneStatu
     timeout: 30_000,
   });
   // tabane status exits 2 when a window hits warning threshold, yet still emits valid JSON on stdout.
-  const raw = res.stdout.trim();
-  if (!raw) {
-    throw new Error(`tabane status failed (exit ${res.status}): ${res.stderr.trim()}`);
+  const raw = res.stdout?.trim();
+  if (!raw || res.error) {
+    return { windows: [], failures: ['Tabane quota data is unavailable. Check tabane status and PATH.'], warning: false };
   }
-  return fillMissingSources(tabaneStatusSchema.parse(JSON.parse(raw)));
+  try {
+    return fillMissingSources(tabaneStatusSchema.parse(JSON.parse(raw)));
+  } catch {
+    return { windows: [], failures: ['Tabane returned invalid quota data.'], warning: false };
+  }
 }

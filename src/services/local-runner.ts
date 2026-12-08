@@ -1,0 +1,134 @@
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { constants, copyFileSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { isAbsolute, join, resolve } from 'node:path';
+import { z } from 'zod';
+import { WORKER_NAMES, type WorkerName } from '../domain/budget.ts';
+
+const START_TIMEOUT_MS = 30_000;
+const WORKER_TIMEOUT_MS = 60 * 60 * 1_000;
+const MAX_OUTPUT_BYTES = 1024 * 1024;
+const workerJobSchema = z.strictObject({
+  worker: z.enum(WORKER_NAMES),
+  worktree: z.string(),
+  promptPath: z.string(),
+  readOnly: z.boolean(),
+});
+
+interface LocalLaunch extends z.infer<typeof workerJobSchema> {
+  readonly repo: string;
+  readonly base: string;
+  readonly branch: string;
+  readonly metadata: string;
+  readonly patchPath?: string;
+  readonly reviewPatch?: string;
+}
+
+const PRIVATE_WORKER_COMMAND = '__tabane-work-run';
+export const LOCAL_REVIEW_PATCH = '.tabane-review.patch';
+
+function git(repo: string, args: readonly string[]): string {
+  return execFileSync('git', ['-c', 'core.hooksPath=/dev/null', '-C', repo, ...args], {
+    encoding: 'utf-8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+    timeout: START_TIMEOUT_MS,
+  }).trim();
+}
+
+function record(metadata: string, name: string, value: string): void {
+  writeFileSync(join(metadata, name), value, { mode: 0o600 });
+}
+
+function finish(metadata: string, status: number, output = ''): void {
+  record(metadata, 'result.md', output);
+  record(metadata, 'exit', String(status));
+  record(metadata, 'state', 'done');
+}
+
+/** Creates an isolated git checkout and launches a bounded background worker. */
+export function startLocalWorker(script: string, launch: LocalLaunch): void {
+  const entry = realpathSync(script);
+  if (!entry.endsWith('.mjs')) throw new Error('Build or install tabane-work before starting local workers.');
+  const { branch, metadata, patchPath, repo, worktree, worker, promptPath, readOnly, reviewPatch } = launch;
+  const base = git(repo, ['rev-parse', '--verify', '--end-of-options', `${launch.base}^{commit}`]);
+  mkdirSync(metadata, { mode: 0o700 });
+  git(repo, ['worktree', 'add', '-b', branch, '--', worktree, base]);
+  try {
+    if (patchPath !== undefined) git(worktree, ['apply', '--whitespace=nowarn', '--', patchPath]);
+    if (reviewPatch !== undefined) copyFileSync(reviewPatch, join(worktree, LOCAL_REVIEW_PATCH), constants.COPYFILE_EXCL);
+    record(metadata, 'worktree', worktree);
+    record(metadata, 'branch', branch);
+    record(metadata, 'base', base);
+    record(metadata, 'job.json', JSON.stringify({ worker, worktree, promptPath, readOnly }));
+    record(metadata, 'state', 'running');
+    launchChild(entry, metadata);
+  } catch (error) {
+    try {
+      git(repo, ['worktree', 'remove', '--force', '--', worktree]);
+      git(repo, ['branch', '-D', '--', branch]);
+    } catch {
+      finish(metadata, 1, 'Could not start local worker or remove its new checkout.');
+      throw error;
+    }
+    finish(metadata, 1, 'Could not start local worker.');
+    throw error;
+  }
+}
+
+function launchChild(script: string, metadata: string): void {
+  const child = spawn(process.execPath, [script, PRIVATE_WORKER_COMMAND, metadata], { detached: true, stdio: 'ignore' });
+  child.on('error', () => {
+    if (child.pid !== undefined) finish(metadata, 1, 'Could not start local worker.');
+  });
+  if (child.pid === undefined) throw new Error('Could not start local worker.');
+  try {
+    record(metadata, 'pid', String(child.pid));
+    child.unref();
+  } catch (error) {
+    child.kill();
+    throw error;
+  }
+}
+
+/** Selects provider-specific permission flags, independently of local legacy runner settings. */
+export function localWorkerArgs(worker: WorkerName, readOnly: boolean): readonly string[] {
+  switch (worker) {
+    case 'codex':
+      return ['--ask-for-approval', 'never', 'exec', '--sandbox', readOnly ? 'read-only' : 'workspace-write', '-'];
+    case 'claude':
+      return [
+        '--print', '--restricted', '--strict-mcp-config', '--permission-mode', readOnly ? 'dontAsk' : 'acceptEdits',
+        '--tools', readOnly ? 'Read,Grep,Glob' : 'Read,Grep,Glob,Edit,Write',
+      ];
+    case 'agy':
+      return [
+        '--sandbox', '--mode', readOnly ? 'plan' : 'accept-edits', '--disable-slash-commands',
+        '--print', 'Follow the task provided on standard input.',
+      ];
+  }
+}
+
+/** Runs the private child entry point. Its status files are read by the existing sync command. */
+export function handleLocalWorker(argv: readonly string[]): boolean {
+  if (argv[0] !== PRIVATE_WORKER_COMMAND) return false;
+  const metadata = argv[1];
+  if (argv.length !== 2 || metadata === undefined || !isAbsolute(metadata)) throw new Error('Invalid worker job.');
+  try {
+    const job = workerJobSchema.parse(JSON.parse(readFileSync(join(metadata, 'job.json'), 'utf-8')));
+    if (job.worktree !== resolve(metadata, 'worktree-checkout') || !isAbsolute(job.promptPath)) {
+      throw new Error('Invalid worker job paths.');
+    }
+    const result = spawnSync(job.worker, [...localWorkerArgs(job.worker, job.readOnly)], {
+      cwd: job.worktree,
+      input: readFileSync(job.promptPath),
+      encoding: 'utf-8',
+      stdio: ['pipe', 'pipe', 'ignore'],
+      timeout: WORKER_TIMEOUT_MS,
+      maxBuffer: MAX_OUTPUT_BYTES,
+    });
+    const output = result.error ? 'Worker unavailable, timed out or exceeded the output limit.' : result.stdout;
+    finish(metadata, result.status ?? 1, output);
+  } catch {
+    finish(metadata, 1, 'Could not run local worker.');
+  }
+  return true;
+}

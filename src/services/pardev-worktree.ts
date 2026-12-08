@@ -1,11 +1,19 @@
 import { spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { readFileSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';
 import type { ProjectRecord, TaskRecord } from '../store/work-db.ts';
 
 const gitObjectId = z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/);
 const diffFlags = ['--binary', '--no-ext-diff', '--no-textconv', '--src-prefix=a/', '--dst-prefix=b/'] as const;
+
+/** Ensures verification uses a separate checkout of the project's git repository. */
+export function assertProjectWorktree(repo: string, worktree: string): void {
+  const commonDir = (path: string) => realpathSync(git(path, ['rev-parse', '--path-format=absolute', '--git-common-dir']));
+  if (realpathSync(repo) === realpathSync(worktree) || commonDir(repo) !== commonDir(worktree)) {
+    throw new Error('Expected a separate worktree belonging to the registered project.');
+  }
+}
 
 export function readMetadata(dir: string, name: string): string {
   try {

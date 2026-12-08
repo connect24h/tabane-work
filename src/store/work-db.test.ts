@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, statSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
@@ -18,6 +18,14 @@ describe('WorkDb', () => {
   afterEach(() => {
     db.close();
     rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('should keep SQLite state private and refuse a symlink at the database path', () => {
+    const path = join(dir, 'work.db');
+    expect(statSync(path).mode & 0o777).toBe(0o600);
+    const link = join(dir, 'linked.db');
+    symlinkSync(path, link);
+    expect(() => new WorkDb(link)).toThrow();
   });
 
   it('should upsert and list projects while rejecting protected paths', () => {

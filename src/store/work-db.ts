@@ -1,5 +1,3 @@
-import { mkdirSync } from 'node:fs';
-import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
 import {
@@ -13,6 +11,7 @@ import {
   type TaskRisk,
 } from '../domain/autonomy.ts';
 import type { TaskKind, WorkerName } from '../domain/budget.ts';
+import { ensurePrivateDatabase } from './private-state.ts';
 
 export const TASK_STATUSES = [
   'proposed',
@@ -304,7 +303,7 @@ export class WorkDb {
   private readonly protectedPaths: readonly string[];
 
   constructor(dbPath: string, protectedPaths: readonly string[] = []) {
-    mkdirSync(dirname(dbPath), { recursive: true, mode: 0o700 });
+    ensurePrivateDatabase(dbPath);
     this.protectedPaths = protectedPaths;
     this.db = new DatabaseSync(dbPath);
     try {
@@ -319,6 +318,10 @@ export class WorkDb {
 
   close(): void {
     this.db.close();
+  }
+
+  validateRepoPath(repoPath: string): string {
+    return assertSafeRepoPath(repoPath, this.protectedPaths);
   }
 
   upsertProject(input: UpsertProjectInput, now: Date = new Date()): ProjectRecord {
@@ -574,6 +577,12 @@ export class WorkDb {
     return this.getTask(id)!;
   }
 
+  markTaskLaunchFailed(id: number, now: Date): void {
+    const at = now.toISOString();
+    this.db.prepare(`UPDATE tasks SET status = 'failed', verification_summary = 'worker could not start',
+      finished_at = ?, updated_at = ? WHERE id = ? AND status = 'ready'`).run(at, at, id);
+  }
+
   markReviewRunning(
     id: number,
     meta: ReviewRun & { readonly worker: WorkerName; readonly expectedRound?: number },
@@ -626,16 +635,14 @@ ${meta.reviewNotes}`, meta.reviewNotes, now.toISOString(), id,
     return mapTask(updated);
   }
 
-  autoPromotePending(now: Date = new Date()): readonly TaskRecord[] {
-    const proposed = this.listTasks({ status: 'proposed' });
-    const promoted: TaskRecord[] = [];
-    for (const task of proposed) {
+  promotableTasks(): readonly TaskRecord[] {
+    return this.listTasks({ status: 'proposed' }).filter((task) => {
       const project = this.getProject(task.projectId);
-      if (!project) continue;
-      if (shouldAutoPromote({ risk: task.risk, category: task.category }, project.autonomy)) {
-        promoted.push(this.approveTask(task.id, now));
-      }
-    }
-    return promoted;
+      return project !== null && shouldAutoPromote({ risk: task.risk, category: task.category }, project.autonomy);
+    });
+  }
+
+  autoPromotePending(now: Date = new Date()): readonly TaskRecord[] {
+    return this.promotableTasks().map((task) => this.approveTask(task.id, now));
   }
 }

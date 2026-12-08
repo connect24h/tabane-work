@@ -20,7 +20,8 @@ export function buildTaskPrompt(project: ProjectRecord, task: TaskRecord): strin
     '## 完了条件',
     verifySection,
     '- 変更したファイル・検証結果・残る懸念を簡潔に報告すること。',
-    '- commit は不要（親が差分検証後に `pardev merge` で取り込む）。',
+    '- 作業前にリポジトリの AGENTS.md と該当する開発規則を読む。権限やサンドボックスを緩めない。',
+    '- 機密情報や個人情報を成果物や出力に含めない。差分の取り込みは担当者が確認して行う。',
   ].join('\n');
 }
 

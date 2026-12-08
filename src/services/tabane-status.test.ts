@@ -54,6 +54,13 @@ describe('readTabaneStatus', () => {
     return readTabaneStatus({ tabaneBin: 'tabane-fixture' });
   }
 
+  it('provides no scheduling capacity when the CLI result is missing or invalid', () => {
+    read([windowFor('claude')]);
+    spawnStatus.mockReturnValueOnce({ stdout: '', stderr: 'unavailable', status: null });
+    expect(readTabaneStatus({ tabaneBin: 'tabane-fixture' }).windows).toEqual([]);
+    expect(read([windowFor('claude', { usedPercent: -1 })]).windows).toEqual([]);
+  });
+
   it('fills only missing sources and replaces their snapshots when they return', () => {
     const claude = windowFor('claude');
     const codex = windowFor('codex');

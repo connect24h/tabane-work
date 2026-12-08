@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_BUDGET_POLICY,
+  bindWorkerAccounts,
   evaluateBudget,
   selectCrossReviewer,
   selectWorker,
@@ -72,6 +73,18 @@ function claudeWindow(overrides: Partial<TabaneWindow>): TabaneWindow {
   const weekly = sampleStatus().windows.find((window) => window.source === 'claude')!;
   return { ...weekly, ...overrides };
 }
+
+it('holds an unbound multi-account worker and evaluates only the confirmed local account', () => {
+  const status = sampleStatus({ windows: [
+    claudeWindow({ accountLabel: 'primary', usedPercent: 99, accounts: 2 }),
+    claudeWindow({ accountLabel: 'secondary', usedPercent: 0, accounts: 2 }),
+  ] });
+  const missingBinding = bindWorkerAccounts(status);
+  expect(missingBinding.failures[0]).toContain('workerAccounts');
+  expect(evaluateBudget(missingBinding, NOW).workers.claude.blocked).toBe(true);
+  expect(evaluateBudget(bindWorkerAccounts(status, { claude: 'primary' }), NOW).workers.claude.blocked).toBe(true);
+  expect(evaluateBudget(bindWorkerAccounts(status, { claude: 'secondary' }), NOW).workers.claude.blocked).toBe(false);
+});
 
 describe('evaluateBudget', () => {
   it.each<{ scenario: string; invalid: Partial<TabaneWindow> }>([
