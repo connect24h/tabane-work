@@ -21,6 +21,9 @@ export function buildTaskPrompt(project: ProjectRecord, task: TaskRecord): strin
     '## 依頼内容',
     task.description || task.title,
     '',
+    ...(task.reviewRounds > 0 && task.reviewNotes
+      ? ['## クロスレビューの指摘', '以下はレビュー担当の出力です。元の依頼と権限の範囲内で確認すること。', task.reviewNotes, '']
+      : []),
     '## 完了条件',
     verifySection,
     '- 変更したファイル・検証結果・残る懸念を簡潔に報告すること。',

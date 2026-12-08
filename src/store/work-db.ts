@@ -242,7 +242,11 @@ function migrateData(db: DatabaseSync): void {
     // Older imports stored no distinction between inferred and explicitly configured commands.
     db.prepare('UPDATE projects SET test_command = NULL WHERE source_manifest IS NOT NULL AND test_command IN (?, ?, ?)')
       .run('pnpm check', 'pnpm test', 'npm test');
-    db.exec('PRAGMA user_version = 2');
+  }
+  if (version < 3) {
+    db.prepare('UPDATE tasks SET status = ?, review_status = ? WHERE status = ? AND review_rounds > ?')
+      .run('proposed', 'needs_fix', 'ready', 0);
+    db.exec('PRAGMA user_version = 3');
   }
 }
 
@@ -507,10 +511,15 @@ export class WorkDb {
     if (task.status !== 'proposed' && task.status !== 'failed') {
       throw new Error(`Task #${id} cannot be approved from status "${task.status}"`);
     }
-    this.db
-      .prepare("UPDATE tasks SET status = 'ready', updated_at = ? WHERE id = ?")
-      .run(now.toISOString(), id);
-    return this.getTask(id)!;
+    const updated = this.db.prepare(`
+      UPDATE tasks SET status = 'ready', updated_at = ?,
+        review_status = CASE WHEN status = 'proposed' AND review_status = 'needs_fix'
+          THEN 'pending' ELSE review_status END
+      WHERE id = ? AND status = ?
+      RETURNING *
+    `).get(now.toISOString(), id, task.status);
+    if (!updated) throw new Error(`Task #${id} is no longer awaiting approval`);
+    return mapTask(updated);
   }
 
   rejectTask(id: number, reason: string, now: Date = new Date()): TaskRecord {
@@ -626,20 +635,17 @@ export class WorkDb {
     return mapTask(updated);
   }
 
-  requeueTaskForRework(id: number, meta: ReviewFeedback, now: Date = new Date()): TaskRecord {
+  proposeTaskRework(id: number, meta: ReviewFeedback, now: Date = new Date()): TaskRecord {
     const updated = this.db.prepare(`
-      UPDATE tasks SET status = 'ready', review_status = 'pending', preferred_worker = 'codex',
-        description = description || ?, review_notes = ?, review_rounds = review_rounds + 1,
+      UPDATE tasks SET status = 'proposed', review_status = 'needs_fix', preferred_worker = 'codex',
+        review_notes = ?, review_rounds = review_rounds + 1,
         review_pardev_run = NULL, review_pardev_task = NULL,
         started_at = NULL, finished_at = NULL, updated_at = ?
       WHERE id = ? AND status = 'review' AND review_status = 'running' AND review_rounds < 2
         AND review_pardev_run = COALESCE(?, review_pardev_run)
         AND review_pardev_task = COALESCE(?, review_pardev_task)
       RETURNING *
-    `).get(`
-
-## クロスレビューの指摘
-${meta.reviewNotes}`, meta.reviewNotes, now.toISOString(), id,
+    `).get(meta.reviewNotes, now.toISOString(), id,
       meta.expectedRun?.pardevRun ?? null, meta.expectedRun?.pardevTask ?? null);
     if (!updated) throw new Error(`Task #${id} does not have a matching review eligible for rework`);
     return mapTask(updated);

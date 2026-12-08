@@ -245,7 +245,7 @@ export function parseProposalsFromOutput(text: string): readonly ParsedProposal[
 
 export interface SyncedTaskResult {
   readonly taskId: number;
-  readonly status: 'running' | 'review' | 'ready' | 'done' | 'failed';
+  readonly status: 'running' | 'review' | 'proposed' | 'done' | 'failed';
   readonly reviewStatus?: 'running' | 'passed' | 'needs_fix';
 }
 
@@ -306,8 +306,8 @@ function syncReviewTask(db: WorkDb, task: TaskRecord, run: RunState & { readonly
     ? [verdict.summary, ...verdict.issues.map((issue) => `- ${issue}`)].join('\n')
     : reviewFailure(deadPid, missingMetadata, exit);
   if (verdict?.verdict === 'NEEDS_FIX' && task.reviewRounds < 2) {
-    db.requeueTaskForRework(task.id, { reviewNotes, expectedRun }, now);
-    return { taskId: task.id, status: 'ready', reviewStatus: 'needs_fix' };
+    db.proposeTaskRework(task.id, { reviewNotes, expectedRun }, now);
+    return { taskId: task.id, status: 'proposed', reviewStatus: 'needs_fix' };
   }
   const reviewStatus = verdict?.verdict === 'PASS' ? 'passed' : 'needs_fix';
   db.markReviewFinished(task.id, { reviewStatus, reviewNotes, expectedRun }, now);

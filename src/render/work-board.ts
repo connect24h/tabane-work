@@ -92,7 +92,7 @@ function renderProjectRow(project: ProjectRecord, input: BoardInput): string {
 function renderTaskRow(task: TaskRecord): string {
   const cmd =
     task.status === 'proposed'
-      ? `tabane task approve ${task.id}`
+      ? `tabane-work task approve ${task.id}`
       : task.status === 'review' && task.pardevRun && task.pardevTask
         ? `pardev diff ${task.pardevRun} ${task.pardevTask}`
         : '';

@@ -484,18 +484,21 @@ describe('cross-review collection', () => {
     expect(db.countRunningTasksByWorker('agy')).toBe(0);
   });
 
-  it('should append feedback and requeue twice before escalating the third NEEDS_FIX', () => {
+  it('should require approval for rework and escalate the third NEEDS_FIX', () => {
     const task = taskInReview();
     for (const round of [0, 1, 2]) {
-      complete(review(task.id, round), verdict('NEEDS_FIX'));
+      const results = complete(review(task.id, round), verdict('NEEDS_FIX'));
       if (round === 2) break;
+      expect(results).toEqual([{ taskId: task.id, status: 'proposed', reviewStatus: 'needs_fix' }]);
       const updated = db.getTask(task.id);
       expect(updated).toMatchObject({
-        status: 'ready', reviewStatus: 'pending', reviewRounds: round + 1, preferredWorker: 'codex',
+        status: 'proposed', reviewStatus: 'needs_fix', reviewRounds: round + 1, preferredWorker: 'codex',
         worktreePath: dir,
       });
-      expect(updated?.description).toContain('Original request');
-      expect(updated?.description).toContain('Add boundary test');
+      expect(updated?.description).toBe('Original request');
+      expect(updated?.reviewNotes).toContain('Add boundary test');
+      expect(planDispatch(db, roomyBudget(), { now: NOW }).assignments).toEqual([]);
+      expect(db.approveTask(task.id)).toMatchObject({ status: 'ready', reviewStatus: 'pending' });
       finishImplementation(task.id);
     }
     expect(db.getTask(task.id)).toMatchObject({ status: 'review', reviewStatus: 'needs_fix', reviewRounds: 2 });
@@ -652,9 +655,13 @@ it.each([
     writeFileSync(join(meta, 'state'), 'done');
     writeFileSync(join(meta, 'result.md'), verdict('NEEDS_FIX'));
     syncRunningTasks(db, { pardevHome: dir, now: NOW });
+    db.approveTask(task.id);
 
     const [rework] = executeDispatchPlan(db, planDispatch(db, roomyBudget(), { now: NOW }), options);
     expect(rework?.worker).toBe('codex');
+    const reworkPrompt = readFileSync(join(stateDir, 'prompts', rework!.pardevRun, `${rework!.pardevTask}.md`), 'utf-8');
+    expect(reworkPrompt).toMatch(/## 依頼内容\nOriginal request\n\n## クロスレビューの指摘/);
+    expect(reworkPrompt).toContain('Add boundary test');
     expect(readFileSync(join(rework!.worktreePath, 'tracked'), 'utf-8')).toBe('changed\n');
     expect(readFileSync(join(rework!.worktreePath, 'new file'), 'utf-8')).toBe('new\n');
   } finally {
