@@ -343,6 +343,7 @@ function handleDispatch(args: readonly string[], db: WorkDb, { cfg, rt }: Projec
   const budget: BudgetSummary = evaluateBudget(status, now);
   const plan = planDispatch(db, budget, {
     now,
+    timeZone: cfg.timeZone,
     ...(values.max === undefined ? {} : { maxDispatch: z.coerce.number().int().min(1).max(100).parse(values.max) }),
     allowAutoScan: Boolean(values['allow-auto-scan']),
     interactiveWorkers: detectInteractiveWorkers(),

@@ -143,7 +143,8 @@ function projectSkipReason(project: ProjectRecord, state: PlanningState, review 
     }
     if (options.activeRepoIds?.has(project.id)) return `project ${project.id} has recent repo activity (active)`;
   }
-  if (isInQuietHours(now, project.quietHours, options.timeZone ?? 'Asia/Tokyo')) {
+  const timeZone = options.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
+  if (isInQuietHours(now, project.quietHours, timeZone)) {
     return `project ${project.id} is in quiet hours`;
   }
   if ((runningPerProject.get(project.id) ?? 0) >= project.concurrency) {

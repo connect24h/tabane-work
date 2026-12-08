@@ -161,6 +161,29 @@ describe('tabane-work CLI', () => {
     expect(plan.skippedReasons).toContainEqual(expect.stringMatching(/demo.*recent repo activity/));
   });
 
+  it.each([
+    ['UTC', '02:00', true],
+    ['UTC', '11:00', false],
+    ['America/New_York', '21:00', true],
+    ['Asia/Tokyo', '11:00', true],
+  ])('applies quiet hours in the configured time zone %s from %s', (timeZone, start, quiet) => {
+    writeFileSync(join(dir, 'config.json'), JSON.stringify({ timeZone }));
+    exec(['project', 'add', '--id', 'demo', '--repo', join(dir, 'repo')]);
+    const db = new WorkDb(dbPath);
+    try {
+      const project = db.getProject('demo')!;
+      const end = `${String(Number(start.slice(0, 2)) + 1).padStart(2, '0')}:00`;
+      db.upsertProject({ ...project, quietHours: { start, end } });
+    } finally {
+      db.close();
+    }
+    exec(['task', 'add', '--project', 'demo', '--title', 'Quiet hours fixture']);
+
+    const plan = JSON.parse(exec(['dispatch', '--dry-run', '--json']).out).plan;
+    expect(plan.assignments).toHaveLength(quiet ? 0 : 1);
+    if (quiet) expect(plan.skippedReasons).toContainEqual(expect.stringMatching(/demo is in quiet hours/));
+  });
+
   it('should show the reviewer and escaped review notes on the board', () => {
     exec(['project', 'add', '--id', 'demo', '--repo', join(dir, 'repo')]);
     exec(['task', 'add', '--project', 'demo', '--title', 'Review my diff']);
