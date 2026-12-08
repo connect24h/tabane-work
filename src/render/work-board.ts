@@ -148,7 +148,8 @@ const MESSAGES: Readonly<Record<Lang, BoardMessages>> = {
   },
 };
 
-const BOARD_TOKENS = {
+/** Copied from tabane; docs/design-tokens.md is the in-repo canonical copy. */
+export const BOARD_TOKENS = {
   light: {
     '--bg': '#f3f4f6',
     '--surface': '#ffffff',
@@ -258,7 +259,7 @@ const declarations = (tokens: Readonly<Record<string, string>>): string =>
     .map(([name, value]) => `${name}:${value};`)
     .join(' ');
 
-const CLI_COLORS: Readonly<Record<string, string>> = { claude: '#d97757', codex: '#10a37f', agy: '#3b82f6' };
+export const CLI_COLORS: Readonly<Record<string, string>> = { claude: '#d97757', codex: '#10a37f', agy: '#3b82f6' };
 
 function escapeHtml(text: string): string {
   return text
