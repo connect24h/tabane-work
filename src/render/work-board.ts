@@ -89,6 +89,12 @@ function renderProjectRow(project: ProjectRecord, input: BoardInput): string {
   </tr>`;
 }
 
+/** Approval sends the full request to a worker, so show all of it next to the approve command. */
+function approvalRequest(task: TaskRecord): string {
+  if ((task.status !== 'proposed' && task.status !== 'failed') || !task.description) return '';
+  return `<div class="task-request sub">${escapeHtml(task.description)}</div>`;
+}
+
 function renderTaskRow(task: TaskRecord): string {
   const cmd =
     task.status === 'proposed'
@@ -100,7 +106,7 @@ function renderTaskRow(task: TaskRecord): string {
     <td class="nowrap">#${task.id}</td>
     <td class="nowrap">${escapeHtml(task.projectId)}</td>
     <td class="nowrap"><span class="pill">${escapeHtml(task.status)}</span></td>
-    <td><strong>${escapeHtml(task.title)}</strong>${task.verificationSummary ? `<div class="sub">${escapeHtml(task.verificationSummary)}</div>` : ''}</td>
+    <td><strong>${escapeHtml(task.title)}</strong>${approvalRequest(task)}${task.verificationSummary ? `<div class="sub">${escapeHtml(task.verificationSummary)}</div>` : ''}</td>
     <td class="nowrap">${escapeHtml(task.category)} / ${escapeHtml(task.risk)}</td>
     <td class="nowrap">${escapeHtml(task.assignedWorker ?? task.preferredWorker ?? 'auto')}</td>
     <td><span class="pill">${escapeHtml(task.reviewStatus)}</span>
@@ -152,7 +158,7 @@ const BOARD_STYLE = `<style>
   .fill { height:100%; background:var(--accent); border-radius:inherit; }
   .mark { position:absolute; top:0; bottom:0; width:1px; background:var(--faint); transform:translateX(-1px); }
   .meta,.sub { color:var(--muted); font-size:12px; }
-  .review-notes { white-space:pre-wrap; }
+  .review-notes,.task-request { white-space:pre-wrap; }
   .pill { display:inline-block; max-width:100%; white-space:nowrap; font-size:12px; padding:2px 8px; border:1px solid var(--border); border-radius:999px; background:var(--surface-2); }
   nav .pill { padding:6px 11px; }
   .pill.on,.pill.good { color:var(--good); }

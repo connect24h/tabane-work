@@ -20,6 +20,7 @@ import {
   type WorkerName,
 } from '../domain/budget.ts';
 import { renderWorkBoard } from '../render/work-board.ts';
+import { terminalSafe } from '../render/terminal-text.ts';
 import {
   executeDispatchPlan,
   planDispatch,
@@ -28,7 +29,7 @@ import {
 import { importPlatformManifests } from '../services/importer.ts';
 import { detectInteractiveWorkers, isRepoRecentlyActive } from '../services/interactive.ts';
 import { readTabaneStatus } from '../services/tabane-status.ts';
-import { TASK_STATUSES, WorkDb, type TaskStatus } from '../store/work-db.ts';
+import { TASK_STATUSES, WorkDb, type TaskRecord, type TaskStatus } from '../store/work-db.ts';
 import { writePrivateState } from '../store/private-state.ts';
 
 declare const __TABANE_WORK_VERSION__: string;
@@ -233,6 +234,10 @@ function handleProjectFocus(args: readonly string[], db: WorkDb, rt: CliRuntime)
   return 0;
 }
 
+function awaitsApproval(task: TaskRecord): boolean {
+  return (task.status === 'proposed' || task.status === 'failed') && task.description.length > 0;
+}
+
 function handleTask(args: readonly string[], db: WorkDb, rt: CliRuntime): number {
   const sub = args[0] ?? 'list';
   const rest = args.slice(1);
@@ -254,10 +259,11 @@ function handleTask(args: readonly string[], db: WorkDb, rt: CliRuntime): number
       tasks.length === 0
         ? 'No matching tasks.'
         : tasks
-            .map(
-              (t) =>
-                `#${String(t.id).padEnd(4)} ${t.projectId.padEnd(14)} ${t.status.padEnd(9)} ${t.category}/${t.risk} prio:${t.priority} ${t.title}`,
-            )
+            .map((t) => [
+              `#${String(t.id).padEnd(4)} ${terminalSafe(t.projectId).padEnd(14)} ${t.status.padEnd(9)} ${t.category}/${t.risk} prio:${t.priority} ${terminalSafe(t.title)}`,
+              // Approval sends this request to a worker, so show all of it before `task approve`.
+              ...(awaitsApproval(t) ? t.description.split('\n').map((line) => `      | ${terminalSafe(line)}`) : []),
+            ].join('\n'))
             .join('\n');
     writeOut(rt, tasks, Boolean(values.json), text);
     return 0;
@@ -297,7 +303,7 @@ function handleTask(args: readonly string[], db: WorkDb, rt: CliRuntime): number
       rt,
       created,
       Boolean(values.json),
-      `Task #${created.id} [${created.status}] (${created.projectId}): ${created.title}`,
+      `Task #${created.id} [${created.status}] (${terminalSafe(created.projectId)}): ${terminalSafe(created.title)}`,
     );
     return 0;
   }
