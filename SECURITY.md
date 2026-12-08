@@ -9,15 +9,20 @@ Use tabane-work with repositories, project manifests and local configuration tha
 Configure verification only for trusted repositories. During sync, an explicit test command with `run_tests: auto` runs outside the worker sandbox with your user's privileges and can execute code the worker modified.
 Run the tool as an unprivileged user and keep its SQLite database, prompts and rendered HTML in an owner-controlled directory.
 On POSIX, the state roots and database parent must be owned by the current user and require the sticky bit if group- or world-writable.
+Private state files such as the SQLite database, prompts, worker results and board are stored with mode `0600` and retained until you remove them.
 The board contains paths and task data. Serve it only behind access control.
 
 ## Worker permissions
 
 The built-in runner uses isolated git worktrees and enables supported provider sandbox or restricted modes.
+Worker CLIs inherit environment variables for authentication. Launch tabane-work with an environment appropriate for the selected provider.
 Read-only roles use read-only tool modes. Worktrees isolate Git changes. OS and provider permissions determine access outside the worktree.
+Built-in Git calls disable hooks and filesystem monitors. Use trusted Git configuration, including any configured content filters.
 Dispatch requires a valid quota observation. Live and cached observations cannot be in the future or more than six hours old. Invalid timestamps and windows at or past their reset time provide no budget.
+An invalid live timestamp pauses scheduling for that provider. A valid cached observation can fill in for an absent provider.
 Review changes locally before merging or pushing.
 Cross-review findings are stored separately from the task description. Inspect them locally and approve the task before dispatching rework. Upgrades return queued review rework to the approval queue. Older descriptions may still contain previously appended findings.
+Cross-review can send a patch to another provider. Exported patches omit untracked files with names matching `.env*`, `*.pem`, `*.key`, `id_*` or `credentials*`. Tracked files and untracked files with other names can still expose secrets, so keep sensitive data out of review inputs.
 An external runner selected with `PARDEV_BIN` is trusted local code and needs its own security review.
 
 ## Development

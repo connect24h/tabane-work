@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { selectWorker, type BudgetSummary, type WorkerName } from '../domain/budget.ts';
@@ -9,7 +9,7 @@ import { ensurePrivateDirectory } from '../store/private-state.ts';
 import type { WorkDb } from '../store/work-db.ts';
 import { buildAutoScanPrompt, buildCrossReviewPrompt, buildTaskPrompt } from './dispatch-prompts.ts';
 import type { DispatchPlan, PlannedAssignment } from './dispatcher.ts';
-import { implementationBase, latestReviewBase, readMetadata, readWorktreePatch } from './pardev-worktree.ts';
+import { assertProjectWorktree, implementationBase, latestReviewBase, readMetadata, readWorktreePatch } from './pardev-worktree.ts';
 import { LOCAL_REVIEW_PATCH, startLocalWorker } from './local-runner.ts';
 import { ExecutableNotFoundError, resolveExecutable } from './executable.ts';
 import { SAFE_GIT_ARGS } from './git-safety.ts';
@@ -154,20 +154,25 @@ function launchReview(db: WorkDb, item: PlannedAssignment, ctx: LaunchContext): 
   db.markReviewRunning(task.id, { ...run, worker, expectedRound: task.reviewRounds }, ctx.now);
   try {
     if (!task.worktreePath) throw new Error(`Task #${task.id} has no implementation worktree`);
+    const repo = db.validateRepoPath(project.repoPath);
+    const worktree = db.validateRepoPath(task.worktreePath);
+    assertProjectWorktree(repo, worktree);
     const base = implementationBase(project, task, ctx.pardevHome);
-    const patch = writeArtifact(ctx, `${slug}.patch`, readWorktreePatch(task.worktreePath, base));
+    const reviewContext = { ...ctx, artifactDir: join(ctx.artifactDir, slug) };
+    mkdirSync(reviewContext.artifactDir, { mode: 0o700 });
+    const patch = writeArtifact(reviewContext, `${slug}.patch`, readWorktreePatch(worktree, base));
     const reviewInput = ctx.pardevBin === undefined ? LOCAL_REVIEW_PATCH : patch;
     const prompt = [
       `実装開始時のベース: ${base}`,
-      `レビュー対象の git diff（追跡済み・未追跡ファイルを含む）: ${reviewInput}`,
+      `レビュー対象の git diff: ${reviewInput}`,
       '差分を開けない場合は PASS にせず、NEEDS_FIX として理由を報告する。',
       '',
       buildCrossReviewPrompt(project, task),
     ].join('\n');
-    const safeItem = { ...item, project: { ...project, repoPath: db.validateRepoPath(project.repoPath) } };
-    return startPardev(safeItem, ctx, {
-      slug, base: latestReviewBase(project), prompt, readOnly: true,
-      env: ctx.pardevBin === undefined ? {} : reviewEnvironment(item, ctx, slug),
+    const safeItem = { ...item, project: { ...project, repoPath: repo } };
+    return startPardev(safeItem, reviewContext, {
+      slug, base: latestReviewBase(safeItem.project), prompt, readOnly: true,
+      env: ctx.pardevBin === undefined ? {} : reviewEnvironment(worker, reviewContext, slug),
       ...(ctx.pardevBin === undefined ? { reviewPatch: patch } : {}),
     });
   } catch (error) {
@@ -221,20 +226,19 @@ function writeArtifact(ctx: LaunchContext, name: string, content: string, mode =
   return path;
 }
 
-function reviewEnvironment(item: PlannedAssignment, ctx: LaunchContext, slug: string): NodeJS.ProcessEnv {
+function reviewEnvironment(worker: WorkerName, ctx: LaunchContext, slug: string): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     PARDEV_HOME: ctx.pardevHome,
     PARDEV_SETUP: '',
-    TABANE_REVIEW_SOURCE: item.task.worktreePath ?? '',
     TABANE_REVIEW_ARTIFACTS: ctx.artifactDir,
   };
   delete env.PARDEV_AGY_YOLO;
-  if (item.worker === 'codex') {
+  if (worker === 'codex') {
     env.TABANE_REVIEW_BIN = resolveExecutable(env.PARDEV_CODEX ?? 'codex');
     env.PARDEV_CODEX_ARGS = '--ask-for-approval never';
     env.PARDEV_CODEX = writeArtifact(ctx, `${slug}-codex`, CODEX_REVIEW, 0o700);
-  } else if (item.worker === 'claude') {
+  } else if (worker === 'claude') {
     env.TABANE_REVIEW_BIN = resolveExecutable(env.PARDEV_CLAUDE ?? 'claude');
     env.PARDEV_CLAUDE_ARGS = '--restricted --permission-mode dontAsk --tools Read,Grep,Glob';
     env.PARDEV_CLAUDE = writeArtifact(ctx, `${slug}-claude`, CLAUDE_REVIEW, 0o700);
@@ -262,13 +266,13 @@ const CODEX_REVIEW = [
 const CLAUDE_REVIEW = [
   '#!/usr/bin/env bash',
   'set -eu',
-  'exec "$TABANE_REVIEW_BIN" "$@" --add-dir "$TABANE_REVIEW_SOURCE" "$TABANE_REVIEW_ARTIFACTS"',
+  'exec "$TABANE_REVIEW_BIN" "$@" --add-dir "$TABANE_REVIEW_ARTIFACTS"',
 ].join('\n');
 
 const AGY_REVIEW = [
   '#!/usr/bin/env bash',
   'set -eu',
-  'exec "$TABANE_REVIEW_BIN" --mode plan --sandbox --disable-slash-commands --add-dir "$TABANE_REVIEW_SOURCE"' +
+  'exec "$TABANE_REVIEW_BIN" --mode plan --sandbox --disable-slash-commands' +
     ' --add-dir "$TABANE_REVIEW_ARTIFACTS" --model "${AGY_DELEGATE_MODEL:-Gemini 4 Neon (High)}"' +
     ' --print-timeout "${AGY_PRINT_TIMEOUT:-60m}" --print "$1"',
 ].join('\n');

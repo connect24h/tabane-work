@@ -62,7 +62,7 @@ export function buildCrossReviewPrompt(project: ProjectRecord, task: TaskRecord)
     `# クロスレビュー #${task.id}: ${task.title}`,
     '',
     `- プロジェクト: ${project.id} / ベースブランチ: ${project.defaultBranch}`,
-    `- 実装担当: ${task.assignedWorker} / 実装 worktree: ${task.worktreePath}`,
+    `- 実装担当: ${task.assignedWorker}`,
     '- 読み取り専用で確認すること。ファイル編集、テスト実行、git の状態変更、ネットワークアクセスは行わない。',
     '- 添付の git diff とソースを照合し、バグ・セキュリティ上の問題・テスト漏れを確認する。',
     '- レビュー用 checkout の最新ローカルベースと照合し、同等の実装や変更の重複を確認する。',

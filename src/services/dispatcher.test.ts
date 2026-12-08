@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { devNull, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_AUTONOMY } from '../domain/autonomy.ts';
@@ -624,6 +624,9 @@ it.each([
   ['codex', 'agy', ['--mode', 'plan', '--sandbox']],
 ] as const)('should enforce read-only review of %s by %s and preserve the diff for rework', (author, worker, flags) => {
   const { task, worktree } = prepareReviewFixture(author);
+  fixtureGit('config', 'core.excludesFile', devNull);
+  const excluded = ['.env.fixture', 'sample.pem', 'sample.key', 'id_fixture', 'credentials.fixture'];
+  for (const name of excluded) writeFileSync(join(worktree, name), 'excluded fixture contents');
   const { cli, fake } = fakePardev();
   const stateDir = join(dir, "state with ' quote");
   try {
@@ -648,9 +651,15 @@ it.each([
     const args = readFileSync(join(meta, 'args'), 'utf-8').split('\n');
     expect(args).toEqual(expect.arrayContaining([...flags]));
     expect(args).not.toContain('workspace-write');
-    const artifact = join(stateDir, 'prompts', recorded.reviewPardevRun!, `${recorded.reviewPardevTask}.patch`);
-    expect(readFileSync(artifact, 'utf-8')).toContain('+changed');
-    expect(fixtureGit('-C', worktree, 'status', '--porcelain')).toBe('?? "new file"');
+    const reviewDir = join(stateDir, 'prompts', recorded.reviewPardevRun!, recorded.reviewPardevTask!);
+    const artifact = join(reviewDir, `${recorded.reviewPardevTask}.patch`);
+    const patch = readFileSync(artifact, 'utf-8');
+    expect(patch).toContain('+changed');
+    expect(patch).toContain('new file');
+    expect(patch).not.toContain('excluded fixture contents');
+    expect(args).not.toContain(worktree);
+    for (const name of excluded) expect(patch).not.toContain(name);
+    expect(fixtureGit('-C', worktree, 'status', '--porcelain')).toContain('?? "new file"');
     writeFileSync(join(meta, 'exit'), '0');
     writeFileSync(join(meta, 'state'), 'done');
     writeFileSync(join(meta, 'result.md'), verdict('NEEDS_FIX'));
@@ -664,6 +673,10 @@ it.each([
     expect(reworkPrompt).toContain('Add boundary test');
     expect(readFileSync(join(rework!.worktreePath, 'tracked'), 'utf-8')).toBe('changed\n');
     expect(readFileSync(join(rework!.worktreePath, 'new file'), 'utf-8')).toBe('new\n');
+    for (const name of excluded) {
+      expect(existsSync(join(rework!.worktreePath, name))).toBe(false);
+      expect(existsSync(join(worktree, name))).toBe(true);
+    }
   } finally {
     vi.unstubAllEnvs();
   }

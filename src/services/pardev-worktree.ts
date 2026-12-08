@@ -1,5 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { readFileSync, realpathSync } from 'node:fs';
+import { devNull } from 'node:os';
 import { join } from 'node:path';
 import { z } from 'zod';
 import type { ProjectRecord, TaskRecord } from '../store/work-db.ts';
@@ -57,11 +58,13 @@ function untrackedPaths(worktree: string): readonly string[] {
   return git(worktree, ['ls-files', '--others', '--exclude-standard', '-z']).split('\0').filter(Boolean);
 }
 
+const sensitiveUntrackedName = /^(?:\.env|id_|credentials)|\.(?:pem|key)$/i;
+
 export function readWorktreePatch(worktree: string, base: string): string {
   const tracked = git(worktree, ['diff', ...diffFlags, base, '--']);
-  const untracked = untrackedPaths(worktree).map((file) =>
-    git(worktree, ['diff', '--no-index', ...diffFlags, '--', '/dev/null', file], 1),
-  );
+  const untracked = untrackedPaths(worktree)
+    .filter((file) => !file.split('/').some((name) => sensitiveUntrackedName.test(name)))
+    .map((file) => git(worktree, ['diff', '--no-index', ...diffFlags, '--', devNull, file], 1));
   return [tracked, ...untracked].join('');
 }
 
