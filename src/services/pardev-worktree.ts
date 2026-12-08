@@ -3,6 +3,7 @@ import { readFileSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';
 import type { ProjectRecord, TaskRecord } from '../store/work-db.ts';
+import { SAFE_GIT_ARGS } from './git-safety.ts';
 
 const gitObjectId = z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/);
 const diffFlags = ['--binary', '--no-ext-diff', '--no-textconv', '--src-prefix=a/', '--dst-prefix=b/'] as const;
@@ -25,7 +26,7 @@ export function readMetadata(dir: string, name: string): string {
 }
 
 function git(cwd: string, args: readonly string[], expectedStatus = 0): string {
-  const result = spawnSync('git', ['--no-optional-locks', '-c', 'core.quotePath=true', '-C', cwd, ...args], {
+  const result = spawnSync('git', [...SAFE_GIT_ARGS, '--no-optional-locks', '-c', 'core.quotePath=true', '-C', cwd, ...args], {
     encoding: 'utf-8', maxBuffer: 32 * 1024 * 1024, timeout: 30_000,
   });
   if (result.error) throw result.error;
@@ -48,7 +49,7 @@ export function latestReviewBase(project: ProjectRecord): string {
   const upstream = git(path, ['for-each-ref', '--format=%(upstream)', '--', ref]).trim();
   if (!upstream) return ref;
 
-  const newer = spawnSync('git', ['-C', path, 'merge-base', '--is-ancestor', ref, upstream], { timeout: 30_000 });
+  const newer = spawnSync('git', [...SAFE_GIT_ARGS, '-C', path, 'merge-base', '--is-ancestor', ref, upstream], { timeout: 30_000 });
   return newer.status === 0 ? upstream : ref;
 }
 

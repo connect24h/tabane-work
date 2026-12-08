@@ -10,6 +10,7 @@ import type { DispatchPlan, PlannedAssignment } from './dispatcher.ts';
 import { implementationBase, latestReviewBase, readMetadata, readWorktreePatch } from './pardev-worktree.ts';
 import { LOCAL_REVIEW_PATCH, startLocalWorker } from './local-runner.ts';
 import { ExecutableNotFoundError, resolveExecutable } from './executable.ts';
+import { SAFE_GIT_ARGS } from './git-safety.ts';
 
 export interface ExecutedTask {
   readonly taskId: number;
@@ -117,7 +118,7 @@ function launchImplementation(
     if (patch) {
       patchPath = writeArtifact(ctx, `${slug}.patch`, patch);
       if (ctx.pardevBin !== undefined)
-        env.PARDEV_SETUP = `git apply --whitespace=nowarn -- ${shellQuote(patchPath)} || exit $?\n${env.PARDEV_SETUP ?? ''}`;
+        env.PARDEV_SETUP = `git ${SAFE_GIT_ARGS.map(shellQuote).join(' ')} apply --whitespace=nowarn -- ${shellQuote(patchPath)} || exit $?\n${env.PARDEV_SETUP ?? ''}`;
     }
   }
 

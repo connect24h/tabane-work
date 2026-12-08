@@ -4,6 +4,7 @@ import { isAbsolute, join, resolve } from 'node:path';
 import { z } from 'zod';
 import { WORKER_NAMES, type WorkerName } from '../domain/budget.ts';
 import { ExecutableNotFoundError, resolveExecutable } from './executable.ts';
+import { SAFE_GIT_ARGS } from './git-safety.ts';
 
 const START_TIMEOUT_MS = 30_000;
 const WORKER_TIMEOUT_MS = 60 * 60 * 1_000;
@@ -28,7 +29,7 @@ const PRIVATE_WORKER_COMMAND = '__tabane-work-run';
 export const LOCAL_REVIEW_PATCH = '.tabane-review.patch';
 
 function git(repo: string, args: readonly string[]): string {
-  return execFileSync('git', ['-c', 'core.hooksPath=/dev/null', '-C', repo, ...args], {
+  return execFileSync('git', [...SAFE_GIT_ARGS, '-C', repo, ...args], {
     encoding: 'utf-8',
     stdio: ['ignore', 'pipe', 'pipe'],
     timeout: START_TIMEOUT_MS,
