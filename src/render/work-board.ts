@@ -1,3 +1,4 @@
+// Design tokens copied from tabane docs/design-tokens.md (tabane commit f9e9fe3); keep names and values in sync.
 import type { BoardLink } from '../config/local-config.ts';
 import type { BudgetSummary, WorkerBudget } from '../domain/budget.ts';
 import type { ProjectRecord, TaskRecord } from '../store/work-db.ts';
@@ -10,6 +11,118 @@ export interface BoardInput {
   readonly timeZone: string;
   readonly links: readonly BoardLink[];
 }
+
+const BOARD_TOKENS = {
+  light: {
+    '--bg': '#f3f4f6',
+    '--surface': '#ffffff',
+    '--surface-2': '#f5f6f8',
+    '--surface-3': '#ebedf0',
+    '--border': '#e3e5e9',
+    '--border-strong': '#cdd2da',
+    '--text': '#0e1116',
+    '--muted': '#4f5663',
+    '--faint': '#646b78',
+    '--accent': '#0e1116',
+    '--accent-text': '#ffffff',
+    '--control-track': '#e7e9ed',
+    '--control-selected': '#ffffff',
+    '--focus': '#2563eb',
+    '--ok': '#15803d',
+    '--warn': '#b45309',
+    '--crit': '#c81e1e',
+    '--track': '#eceef2',
+    '--grid': '#f0f1f4',
+    '--axis': '#d9dde3',
+    '--h0': '#eef0f4',
+    '--h1': '#d9e0ec',
+    '--h2': '#aebdd8',
+    '--h3': '#5872a6',
+    '--h4': '#2c4680',
+    '--series-1': '#3378b7',
+    '--series-2': '#b17a0d',
+    '--series-3': '#934273',
+    '--series-4': '#2f998f',
+    '--series-5': '#5e6b0b',
+    '--series-6': '#6655a0',
+    '--series-7': '#a85b5c',
+    '--series-8': '#5e7988',
+    '--shadow-card': '0 0 0 1px rgba(15, 23, 42, .035), 0 1px 2px rgba(15, 23, 42, .05), 0 4px 12px -6px rgba(15, 23, 42, .06)',
+    '--shadow-control': '0 1px 2px rgba(15, 23, 42, .10), 0 0 0 1px rgba(15, 23, 42, .04)',
+    '--shadow-lift': '0 24px 48px -16px rgba(15, 23, 42, .30), 0 6px 14px -4px rgba(15, 23, 42, .10)',
+  },
+  dark: {
+    '--bg': '#09090b',
+    '--surface': '#141518',
+    '--surface-2': '#1a1c20',
+    '--surface-3': '#22252a',
+    '--border': '#23262b',
+    '--border-strong': '#3a3f48',
+    '--text': '#ececf0',
+    '--muted': '#a3a9b4',
+    '--faint': '#848b98',
+    '--accent': '#ececf0',
+    '--accent-text': '#0b0c0f',
+    '--control-track': '#18191d',
+    '--control-selected': '#2a2d33',
+    '--focus': '#6b9bff',
+    '--ok': '#34c76f',
+    '--warn': '#f2a93b',
+    '--crit': '#f26b6b',
+    '--track': '#24272d',
+    '--grid': '#1c1e23',
+    '--axis': '#2e3238',
+    '--h0': '#1c2027',
+    '--h1': '#233046',
+    '--h2': '#2f4a73',
+    '--h3': '#6a8bc4',
+    '--h4': '#a9c1ec',
+    '--series-1': '#4085c4',
+    '--series-2': '#d5972c',
+    '--series-3': '#c06b9d',
+    '--series-4': '#5bbeb4',
+    '--series-5': '#899939',
+    '--series-6': '#9787d7',
+    '--series-7': '#cf7e7e',
+    '--series-8': '#6c8897',
+    '--shadow-card': 'inset 0 1px 0 rgba(255, 255, 255, .035), 0 0 0 1px rgba(255, 255, 255, .03)',
+    '--shadow-control': 'inset 0 1px 0 rgba(255, 255, 255, .06), 0 1px 2px rgba(0, 0, 0, .5)',
+    '--shadow-lift': '0 28px 56px -12px rgba(0, 0, 0, .75), 0 0 0 1px rgba(255, 255, 255, .06)',
+  },
+  shared: {
+    '--font-sans': 'ui-sans-serif, system-ui, -apple-system, "Segoe UI", "Hiragino Sans", "Noto Sans JP", "Yu Gothic UI", sans-serif',
+    '--font-mono': 'ui-monospace, "SF Mono", "Cascadia Mono", "JetBrains Mono", Menlo, Consolas, monospace',
+    '--text-xs': '11px',
+    '--text-sm': '12px',
+    '--text-md': '13px',
+    '--text-base': '14px',
+    '--text-lg': '16px',
+    '--text-xl': '20px',
+    '--text-2xl': '30px',
+    '--weight-regular': '400',
+    '--weight-medium': '500',
+    '--weight-strong': '600',
+    '--weight-display': '650',
+    '--space-1': '4px',
+    '--space-2': '8px',
+    '--space-3': '16px',
+    '--space-4': '24px',
+    '--space-5': '32px',
+    '--radius-sm': '6px',
+    '--radius-md': '8px',
+    '--radius-lg': '12px',
+    '--radius-pill': '999px',
+    '--ease': 'cubic-bezier(.2, .7, .2, 1)',
+    '--duration': '200ms',
+  },
+} as const;
+
+const declarations = (tokens: Readonly<Record<string, string>>): string =>
+  Object.entries(tokens)
+    .map(([name, value]) => `${name}:${value};`)
+    .join(' ');
+
+const CLI_COLORS: Readonly<Record<string, string>> = { claude: '#d97757', codex: '#10a37f', agy: '#3b82f6' };
 
 function escapeHtml(text: string): string {
   return text
@@ -32,10 +145,23 @@ function formatTime(date: Date, timeZone: string): string {
   }).format(date);
 }
 
+function elapsedLabel(from: string, now: Date): string {
+  const minutes = Math.max(0, Math.round((now.getTime() - new Date(from).getTime()) / 60000));
+  if (!Number.isFinite(minutes)) return '—';
+  if (minutes < 60) return `${minutes}分`;
+  if (minutes < 48 * 60) return `${Math.floor(minutes / 60)}時間`;
+  return `${Math.floor(minutes / 1440)}日`;
+}
+
 function renderBoardLinks(links: readonly BoardLink[]): string {
   if (links.length === 0) return '';
   const anchors = links.map(({ href, label }) => `<a class="pill" href="${escapeHtml(href)}">${escapeHtml(label)}</a>`);
   return `<nav aria-label="ダッシュボード">${anchors.join('')}</nav>`;
+}
+
+function workerName(name: string): string {
+  const color = CLI_COLORS[name];
+  return `${color ? `<i class="cli-chip" style="background:${color}" aria-hidden="true"></i>` : ''}${escapeHtml(name)}`;
 }
 
 function renderWorkerCard(w: WorkerBudget): string {
@@ -49,22 +175,20 @@ function renderWorkerCard(w: WorkerBudget): string {
   const status = !w.available ? '未観測' : w.blocked ? '停止' :
     w.recommendedConcurrency === 0 ? '余力なし' : `並列 ${w.recommendedConcurrency}`;
   const account = w.accountCount > 1 || w.activeAccountLabel !== null
-    ? `<div class="account"><span class="pill">${w.accountCount}アカウント${w.activeAccountLabel === null ? '' : ` · 選択: ${escapeHtml(w.activeAccountLabel)}`}</span></div>`
+    ? `<div class="account">${w.accountCount}アカウント${w.activeAccountLabel === null ? '' : ` · 選択: ${escapeHtml(w.activeAccountLabel)}`}</div>`
     : '';
   const targetMark = shortOnly ? '' : `<div class="mark" style="left:${targetPct}%"></div>`;
   const fiveHour =
     w.fiveHourUsedPercent === null || (shortOnly && w.fiveHourMinutesLeft === null)
       ? ''
-      : `<div class="meta">5時間枠${shortOnly ? '' : ` 使用 ${w.fiveHourUsedPercent}%`} · 残り ${w.fiveHourMinutesLeft ?? '?'}分${w.fiveHourUrgency ? ' · 優先消化' : ''}</div>`;
+      : `<div class="inset">5時間枠${shortOnly ? '' : ` 使用 ${w.fiveHourUsedPercent}%`} · 残り ${w.fiveHourMinutesLeft ?? '?'}分${w.fiveHourUrgency ? ' · 優先消化' : ''}</div>`;
 
-  return `<article class="card">
-    <div class="row"><h3>${escapeHtml(w.worker)}</h3><span class="pill ${statusClass}">${status}</span></div>
+  return `<article class="card worker">
+    <div class="row"><h3>${workerName(w.worker)}</h3><span class="badge ${statusClass}">${status}</span></div>
     ${account}
-    <div class="quota">
-      <div><div class="meta">${shortOnly ? '5時間枠' : '7日枠'}の残り</div><strong class="remaining">${remaining}</strong></div>
-      <div class="meta usage">使用 ${used}<br>${shortOnly ? '7日' : ''}目標 ${w.targetPercent}%</div>
-    </div>
-    <div class="bar" aria-hidden="true"><div class="fill" style="width:${pct}%"></div>${targetMark}</div>
+    <div class="window">${shortOnly ? '5時間枠' : '7日枠'}の残り</div>
+    <div class="quota"><strong class="remaining">${remaining}</strong><span class="usage">使用 ${used} · ${shortOnly ? '7日' : ''}目標 ${w.targetPercent}%</span></div>
+    <div class="bar" aria-hidden="true"><div class="fill ${statusClass}" style="width:${pct}%"></div>${targetMark}</div>
     <div class="meta">${escapeHtml(w.reason)}</div>
     ${fiveHour}
   </article>`;
@@ -79,13 +203,13 @@ function renderProjectRow(project: ProjectRecord, input: BoardInput): string {
     : '';
   return `<tr>
     <td><strong>${escapeHtml(project.id)}</strong><div class="sub">${escapeHtml(project.repoPath)}</div></td>
-    <td><span class="pill ${project.enabled ? 'on' : 'off'}">${project.enabled ? '有効' : '一時停止'}</span>${focusLabel}</td>
-    <td class="nowrap">${project.priority}</td>
-    <td class="nowrap">${project.concurrency}</td>
-    <td class="nowrap">${count('running')}</td>
-    <td class="nowrap">${count('ready')}</td>
-    <td class="nowrap">${count('review')}</td>
-    <td class="nowrap">${count('proposed')}</td>
+    <td><span class="badge ${project.enabled ? 'on' : 'off'}">${project.enabled ? '有効' : '一時停止'}</span>${focusLabel}</td>
+    <td class="nowrap n">${project.priority}</td>
+    <td class="nowrap n">${project.concurrency}</td>
+    <td class="nowrap n">${count('running')}</td>
+    <td class="nowrap n">${count('ready')}</td>
+    <td class="nowrap n">${count('review')}</td>
+    <td class="nowrap n">${count('proposed')}</td>
   </tr>`;
 }
 
@@ -95,13 +219,14 @@ function approvalRequest(task: TaskRecord): string {
   return `<div class="task-request sub">${escapeHtml(task.description)}</div>`;
 }
 
+function nextCommand(task: TaskRecord): string {
+  if (task.status === 'proposed') return `tabane-work task approve ${task.id}`;
+  if (task.status === 'review' && task.pardevRun && task.pardevTask) return `pardev diff ${task.pardevRun} ${task.pardevTask}`;
+  return '';
+}
+
 function renderTaskRow(task: TaskRecord): string {
-  const cmd =
-    task.status === 'proposed'
-      ? `tabane-work task approve ${task.id}`
-      : task.status === 'review' && task.pardevRun && task.pardevTask
-        ? `pardev diff ${task.pardevRun} ${task.pardevTask}`
-        : '';
+  const cmd = nextCommand(task);
   return `<tr>
     <td class="nowrap">#${task.id}</td>
     <td class="nowrap">${escapeHtml(task.projectId)}</td>
@@ -117,67 +242,173 @@ function renderTaskRow(task: TaskRecord): string {
   </tr>`;
 }
 
+interface Lane {
+  readonly status: TaskRecord['status'];
+  readonly label: string;
+  readonly since: string;
+  readonly limit?: number;
+}
+/** Board columns in workflow order; rejected tasks stay off the board as before. */
+const LANES: readonly Lane[] = [
+  { status: 'proposed', label: '承認待ち', since: '提案から' },
+  { status: 'ready', label: '待ち', since: '待ち' },
+  { status: 'running', label: '実行中', since: '実行' },
+  { status: 'review', label: 'レビュー', since: '終了から' },
+  { status: 'done', label: '完了', since: '完了から', limit: 6 },
+  { status: 'failed', label: '失敗', since: '終了から' },
+];
+const REVIEW_LABELS: Readonly<Record<string, string>> = {
+  pending: 'レビュー前', running: 'レビュー中', passed: 'レビュー済み', needs_fix: '要修正',
+};
+const REVIEW_CLASS: Readonly<Record<string, string>> = { running: 'run', passed: 'good', needs_fix: 'warn' };
+
+function taskTimestamp(task: TaskRecord): string {
+  if (task.status === 'running') return task.startedAt ?? task.updatedAt;
+  if (task.status === 'review' || task.status === 'done' || task.status === 'failed') return task.finishedAt ?? task.updatedAt;
+  return task.createdAt;
+}
+
+function renderTaskCard(task: TaskRecord, lane: Lane, input: BoardInput): string {
+  const at = taskTimestamp(task);
+  const cmd = nextCommand(task);
+  const worker = task.assignedWorker ?? task.preferredWorker;
+  const review = task.status === 'review' || task.reviewWorker
+    ? `<div class="review"><span class="badge ${REVIEW_CLASS[task.reviewStatus] ?? ''}">${escapeHtml(REVIEW_LABELS[task.reviewStatus] ?? task.reviewStatus)}</span>${task.reviewWorker ? `<span class="sub">${escapeHtml(task.reviewWorker)}</span>` : ''}</div>
+      ${task.reviewNotes ? `<div class="review-notes sub">${escapeHtml(task.reviewNotes)}</div>` : ''}`
+    : '';
+  return `<li><article class="task" aria-labelledby="task-${task.id}">
+    <div class="task-top"><span class="task-id">#${task.id}</span><span class="prio${task.priority >= 70 ? ' hi' : ''}" title="優先度">P${task.priority}</span></div>
+    <h4 id="task-${task.id}">${escapeHtml(task.title)}</h4>
+    <div class="task-meta"><span class="repo">${escapeHtml(task.projectId)}</span><span>${escapeHtml(task.category)} / ${escapeHtml(task.risk)}</span></div>
+    ${approvalRequest(task)}
+    ${review}
+    ${task.verificationSummary ? `<div class="verify sub">${escapeHtml(task.verificationSummary)}</div>` : ''}
+    ${cmd ? `<code>${escapeHtml(cmd)}</code>` : ''}
+    <div class="task-foot"><span class="worker-name">${worker ? workerName(worker) : 'auto'}</span><time datetime="${escapeHtml(at)}" title="${escapeHtml(formatTime(new Date(at), input.timeZone))}">${lane.since} ${elapsedLabel(at, input.generatedAt)}</time></div>
+  </article></li>`;
+}
+
+function renderLane(lane: Lane, input: BoardInput): string {
+  const all = input.tasks
+    .filter((t) => t.status === lane.status)
+    .toSorted((a, b) =>
+      lane.status === 'done'
+        ? taskTimestamp(b).localeCompare(taskTimestamp(a))
+        : b.priority - a.priority || a.id - b.id);
+  const shown = lane.limit === undefined ? all : all.slice(0, lane.limit);
+  const more = all.length - shown.length;
+  return `<section class="lane lane-${lane.status}" aria-labelledby="lane-${lane.status}">
+    <h3 id="lane-${lane.status}"><i class="dot" aria-hidden="true"></i>${lane.label}<span class="count">${all.length}</span></h3>
+    ${shown.length > 0 ? `<ol class="cards">${shown.map((t) => renderTaskCard(t, lane, input)).join('')}</ol>` : '<p class="empty">なし</p>'}
+    ${more > 0 ? `<p class="more sub">ほか ${more}件</p>` : ''}
+  </section>`;
+}
+
 const BOARD_STYLE = `<style>
-  :root {
-    color-scheme:dark;
-    --bg:#09090b; --surface:#111116; --surface-2:#18181f; --border:#27272a;
-    --text:#f4f4f5; --muted:#a1a1aa; --faint:#71717a; --accent:#6366f1;
-    --good:#22c55e; --warn:#f59e0b; --bad:#ef4444;
-  }
-  @media (prefers-color-scheme: light) {
-    :root {
-      color-scheme:light;
-      --bg:#fafafa; --surface:#fff; --surface-2:#f4f4f5; --border:#e4e4e7;
-      --text:#18181b; --muted:#52525b; --faint:#71717a; --accent:#4f46e5;
-      --good:#166534; --warn:#92400e; --bad:#b91c1c;
-    }
-  }
+  :root { ${declarations(BOARD_TOKENS.shared)} ${declarations(BOARD_TOKENS.light)} color-scheme:light; }
+  @media (prefers-color-scheme: dark) { :root { ${declarations(BOARD_TOKENS.dark)} color-scheme:dark; } }
   *,*::before,*::after { box-sizing:border-box; }
-  body { margin:0; font:14px/1.6 system-ui,sans-serif; font-variant-numeric:tabular-nums; background:var(--bg); color:var(--text); }
-  header { position:sticky; top:0; z-index:1; background:var(--bg); background:color-mix(in srgb,var(--bg) 88%,transparent); backdrop-filter: blur(8px); border-bottom:1px solid var(--border); }
-  .header-inner,main { max-width:1160px; margin:0 auto; padding-inline:clamp(16px,4vw,32px); }
-  .header-inner { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px 16px; padding-block:12px; }
-  main { display:grid; gap:28px; padding-block:24px 48px; }
+  body { margin:0; font:var(--text-base)/1.5 var(--font-sans); font-variant-numeric:tabular-nums; background:var(--bg); color:var(--text); -webkit-font-smoothing:antialiased; overflow-wrap:anywhere; }
+  header { position:sticky; top:0; z-index:2; background:color-mix(in srgb,var(--bg) 84%,transparent); backdrop-filter:saturate(1.4) blur(14px); box-shadow:0 1px 0 var(--border); }
+  .header-inner,main { max-width:1440px; margin:0 auto; padding-inline:var(--space-4); }
+  .header-inner { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:var(--space-2) var(--space-3); min-height:56px; padding-block:var(--space-2); }
+  .brand { display:flex; align-items:center; flex-wrap:wrap; gap:var(--space-1) var(--space-3); min-width:0; }
+  .brand h1 { display:flex; align-items:center; gap:var(--space-2); }
+  .brand-mark { width:24px; height:24px; flex:none; }
+  .stats { display:flex; flex-wrap:wrap; align-items:center; gap:var(--space-1) var(--space-3); color:var(--faint); font-size:var(--text-sm); }
+  .stats strong { color:var(--text); font-weight:var(--weight-strong); }
+  main { display:grid; gap:var(--space-5); padding-block:var(--space-4) var(--space-5); }
   section { min-width:0; }
-  nav { display:flex; gap:6px; flex-wrap:wrap; min-width:0; max-width:100%; }
-  nav a { color:var(--text); text-decoration:none; }
-  nav a:hover { border-color:var(--accent); }
-  :focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
-  h1,h2,h3 { margin:0; font-weight:650; }
-  h1 { font-size:20px; letter-spacing:-.02em; }
-  h2 { font-size:17px; margin-bottom:10px; }
-  h3 { font-size:16px; }
-  .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr)); gap:12px; }
-  .card { min-width:0; background:var(--surface); border:1px solid var(--border); border-radius:10px; padding:16px; }
-  .row,.quota { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; }
-  .account { margin-top:8px; }
-  .quota { align-items:end; margin-top:12px; }
-  .remaining { display:block; font-size:clamp(26px,4vw,34px); line-height:1.15; letter-spacing:-.04em; }
-  .usage { text-align:end; }
-  .bar { position:relative; height:6px; background:var(--surface-2); border-radius:4px; overflow:hidden; margin:12px 0; }
-  .fill { height:100%; background:var(--accent); border-radius:inherit; }
-  .mark { position:absolute; top:0; bottom:0; width:1px; background:var(--faint); transform:translateX(-1px); }
-  .meta,.sub { color:var(--muted); font-size:12px; }
+  nav { display:flex; gap:var(--space-1); flex-wrap:wrap; min-width:0; max-width:100%; }
+  nav a { color:var(--muted); text-decoration:none; }
+  nav a:hover { color:var(--text); background:var(--surface-3); }
+  :focus-visible { outline:2px solid var(--focus); outline-offset:2px; }
+  h1,h2,h3,h4 { margin:0; }
+  h1 { font-size:var(--text-lg); font-weight:var(--weight-display); letter-spacing:-.02em; }
+  h2 { font-size:var(--text-base); font-weight:var(--weight-strong); letter-spacing:-.01em; margin-bottom:var(--space-3); display:flex; align-items:center; gap:var(--space-2); }
+  h3 { font-size:var(--text-base); font-weight:var(--weight-strong); display:flex; align-items:center; gap:var(--space-2); }
+  h4 { font-size:var(--text-base); font-weight:var(--weight-strong); line-height:1.4; letter-spacing:-.005em; }
+  .count { margin-left:auto; min-width:24px; padding:0 var(--space-2); border-radius:var(--radius-pill); background:var(--surface-3); color:var(--muted); font-size:var(--text-xs); font-weight:var(--weight-medium); line-height:20px; text-align:center; }
+  h2 .count { margin-left:0; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr)); gap:var(--space-3); align-items:start; }
+  .card { min-width:0; background:var(--surface); border-radius:var(--radius-lg); padding:var(--space-3); box-shadow:var(--shadow-card); }
+  .row { display:flex; justify-content:space-between; align-items:center; gap:var(--space-2); }
+  .cli-chip { display:inline-block; width:8px; height:8px; border-radius:2px; flex:none; }
+  .account { margin-top:var(--space-1); color:var(--muted); font-size:var(--text-sm); }
+  .window { margin-top:var(--space-3); color:var(--faint); font-size:var(--text-xs); font-weight:var(--weight-medium); letter-spacing:.06em; }
+  .quota { display:flex; justify-content:space-between; align-items:baseline; flex-wrap:wrap; gap:var(--space-1) var(--space-2); }
+  .remaining { font-size:var(--text-2xl); font-weight:var(--weight-display); line-height:1.15; letter-spacing:-.04em; }
+  .usage { color:var(--faint); font-size:var(--text-sm); }
+  .bar { position:relative; height:6px; background:var(--track); border-radius:var(--radius-pill); margin:var(--space-2) 0; }
+  .fill { height:100%; background:var(--ok); border-radius:inherit; }
+  .fill.warn { background:var(--warn); }
+  .fill.bad { background:var(--crit); }
+  .fill.off { background:var(--border-strong); }
+  .mark { position:absolute; top:-4px; width:2px; height:14px; background:var(--text); opacity:.65; border-radius:1px; transform:translateX(-1px); }
+  .meta,.sub { color:var(--faint); font-size:var(--text-sm); }
+  .inset { margin-top:var(--space-2); padding:var(--space-2) 12px; border-radius:var(--radius-md); background:var(--surface-2); color:var(--muted); font-size:var(--text-sm); }
   .review-notes,.task-request { white-space:pre-wrap; }
-  .pill { display:inline-block; max-width:100%; white-space:nowrap; font-size:12px; padding:2px 8px; border:1px solid var(--border); border-radius:999px; background:var(--surface-2); }
-  nav .pill { padding:6px 11px; }
-  .pill.on,.pill.good { color:var(--good); }
-  .pill.warn { color:var(--warn); }
-  .pill.bad { color:var(--bad); }
-  .pill.off { color:var(--muted); }
-  .scroll-x { max-width:100%; overflow-x:auto; border:1px solid var(--border); border-radius:10px; background:var(--surface); }
-  table { width:100%; min-width:42rem; border-collapse:collapse; }
-  th,td { text-align:left; padding:10px 12px; border-bottom:1px solid var(--border); vertical-align:top; }
-  th { white-space:nowrap; font-size:12px; color:var(--muted); background:var(--surface-2); }
+  .pill { display:inline-flex; align-items:center; max-width:100%; white-space:nowrap; font-size:var(--text-sm); font-weight:var(--weight-medium); min-height:32px; padding:0 12px; border-radius:var(--radius-md); }
+  td .pill { min-height:0; padding:0 var(--space-2); font-size:var(--text-xs); line-height:20px; border-radius:var(--radius-pill); color:var(--muted); background:var(--surface-3); }
+  .badge { display:inline-flex; align-items:center; gap:6px; flex:none; max-width:100%; white-space:nowrap; font-size:var(--text-xs); font-weight:var(--weight-medium); line-height:20px; padding:0 var(--space-2); border-radius:var(--radius-pill); color:var(--muted); background:var(--surface-3); }
+  .badge.on,.badge.good { --state:var(--ok); }
+  .badge.warn { --state:var(--warn); }
+  .badge.bad { --state:var(--crit); }
+  .badge.run { --state:var(--focus); }
+  .badge:is(.on,.good,.warn,.bad,.run) { color:var(--state); background:color-mix(in srgb,var(--state) 12%,transparent); }
+  .badge:is(.on,.good,.warn,.bad,.run)::before { content:""; width:6px; height:6px; border-radius:50%; background:var(--state); }
+  .badge.off { color:var(--faint); }
+  .board-scroll { max-width:100%; overflow-x:auto; padding-bottom:var(--space-2); scroll-snap-type:x proximity; }
+  .kanban { display:grid; grid-template-columns:repeat(${LANES.length},minmax(192px,1fr)); gap:12px; align-items:start; }
+  .lane { min-width:0; background:var(--control-track); border-radius:var(--radius-lg); padding:12px var(--space-2) var(--space-2); scroll-snap-align:start; }
+  .lane h3 { padding:0 var(--space-1) 12px; font-size:var(--text-md); }
+  .lane .dot { width:8px; height:8px; border-radius:50%; background:var(--lane, var(--faint)); flex:none; }
+  .lane-proposed { --lane:var(--warn); }
+  .lane-running { --lane:var(--focus); }
+  .lane-review { --lane:var(--series-6); }
+  .lane-done { --lane:var(--ok); }
+  .lane-failed { --lane:var(--crit); }
+  .cards { list-style:none; margin:0; padding:0; display:grid; gap:var(--space-2); }
+  .task { display:grid; gap:var(--space-2); background:var(--surface); border-radius:var(--radius-md); padding:12px; box-shadow:var(--shadow-card); }
+  .lane-proposed .task { box-shadow:inset 3px 0 0 var(--warn), var(--shadow-card); }
+  .lane-failed .task { box-shadow:inset 3px 0 0 var(--crit), var(--shadow-card); }
+  .task-top,.task-foot,.review { display:flex; align-items:center; justify-content:space-between; gap:var(--space-2); }
+  .review { justify-content:flex-start; }
+  .task-id { color:var(--faint); font-size:var(--text-xs); font-weight:var(--weight-medium); }
+  .prio { color:var(--faint); font-size:var(--text-xs); font-weight:var(--weight-medium); padding:0 6px; border-radius:var(--radius-sm); background:var(--surface-2); line-height:18px; }
+  .prio.hi { color:var(--warn); background:color-mix(in srgb,var(--warn) 12%,transparent); }
+  .task-meta { display:flex; flex-wrap:wrap; gap:2px var(--space-2); color:var(--faint); font-size:var(--text-sm); }
+  .task-meta .repo { color:var(--text); font-weight:var(--weight-medium); }
+  .task .task-request { padding:var(--space-2); border-radius:var(--radius-sm); background:var(--surface-2); color:var(--muted); font-size:var(--text-sm); line-height:1.55; }
+  .task-foot { padding-top:var(--space-1); color:var(--faint); font-size:var(--text-xs); }
+  .worker-name { display:inline-flex; align-items:center; gap:6px; color:var(--muted); font-weight:var(--weight-medium); }
+  .task code { justify-self:start; max-width:100%; white-space:normal; }
+  .empty { margin:0; padding:var(--space-3); border:1px dashed var(--border-strong); border-radius:var(--radius-md); color:var(--faint); font-size:var(--text-sm); text-align:center; }
+  .more { margin:var(--space-2) var(--space-1) 0; }
+  details.table-view { margin-top:var(--space-3); }
+  details.table-view summary { cursor:pointer; color:var(--muted); font-size:var(--text-sm); font-weight:var(--weight-medium); width:max-content; max-width:100%; padding:var(--space-1) var(--space-2); border-radius:var(--radius-sm); }
+  details.table-view summary:hover { color:var(--text); background:var(--surface-3); }
+  details.table-view[open] summary { margin-bottom:var(--space-2); }
+  .scroll-x { max-width:100%; overflow-x:auto; border-radius:var(--radius-lg); background:var(--surface); box-shadow:var(--shadow-card); }
+  table { width:100%; min-width:42rem; border-collapse:collapse; font-size:var(--text-md); }
+  th,td { text-align:left; padding:12px var(--space-3); vertical-align:top; }
+  tbody tr + tr td { box-shadow:inset 0 1px 0 var(--border); }
+  th { white-space:nowrap; font-size:var(--text-xs); font-weight:var(--weight-medium); color:var(--faint); }
   td { max-width:20rem; overflow-wrap:anywhere; }
+  td.n,th.n { text-align:right; }
   .nowrap { white-space:nowrap; }
-  tbody tr:last-child td { border-bottom:0; }
-  code { font-family:ui-monospace,monospace; font-size:12px; background:var(--surface-2); padding:2px 6px; border-radius:4px; }
-  @media (max-width:600px) {
+  code { font-family:var(--font-mono); font-size:var(--text-xs); background:var(--surface-2); color:var(--muted); padding:2px 6px; border-radius:var(--radius-sm); }
+  @media (max-width:640px) {
+    .header-inner,main { padding-inline:var(--space-3); }
     nav { flex-wrap:nowrap; overflow-x:auto; padding:3px; margin:-3px; }
     nav .pill { flex:none; }
+    .kanban { grid-template-columns:repeat(${LANES.length},minmax(min(80vw,300px),1fr)); }
+    .card { padding:var(--space-3); }
   }
 </style>`;
+
+/** Three CLI-coloured strands tied by one band, matching tabane. */
+const BRAND_MARK = `<svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3.5c2 5 2 12 0 17" fill="none" stroke="#d97757" stroke-width="2" stroke-linecap="round"/><path d="M12 3v18" fill="none" stroke="#10a37f" stroke-width="2" stroke-linecap="round"/><path d="M17 3.5c-2 5-2 12 0 17" fill="none" stroke="#3b82f6" stroke-width="2" stroke-linecap="round"/><rect x="5" y="10.4" width="14" height="3.2" rx="1.6" fill="currentColor"/></svg>`;
 
 export function renderWorkBoard(input: BoardInput): string {
   const workers = [input.budget.workers.claude, input.budget.workers.codex, input.budget.workers.agy];
@@ -195,36 +426,42 @@ ${BOARD_STYLE}
 <body>
 <header>
   <div class="header-inner">
-    <div>
-      <h1>tabane-work</h1>
-      <div class="meta">${escapeHtml(formatTime(input.generatedAt, input.timeZone))} 生成 · モード: <strong>${escapeHtml(input.budget.mode)}</strong> · 推奨並列計: ${input.budget.totalConcurrency}</div>
+    <div class="brand">
+      <h1>${BRAND_MARK}<span>tabane-work</span></h1>
+      <div class="stats"><span>${escapeHtml(formatTime(input.generatedAt, input.timeZone))} 生成</span><span>モード: <strong>${escapeHtml(input.budget.mode)}</strong></span><span>推奨並列計: <strong>${input.budget.totalConcurrency}</strong></span></div>
     </div>
     ${renderBoardLinks(input.links)}
   </div>
 </header>
 
 <main>
-  <section>
-    <h2>95% 目標ペーシング状況</h2>
+  <section aria-labelledby="pacing-heading">
+    <h2 id="pacing-heading">95% 目標ペーシング状況</h2>
     <div class="grid">${workers.map(renderWorkerCard).join('')}</div>
   </section>
 
-  <section>
-    <h2 id="projects-heading">プロジェクト一覧 (${input.projects.length})</h2>
-    <div class="scroll-x" role="region" aria-labelledby="projects-heading" tabindex="0">
-      <table>
-      <thead><tr><th>プロジェクト</th><th>状態</th><th>優先度</th><th>並列</th><th>実行中</th><th>待機</th><th>レビュー</th><th>提案</th></tr></thead>
-      <tbody>${input.projects.length > 0 ? input.projects.map((p) => renderProjectRow(p, input)).join('') : '<tr><td colspan="9" class="meta">プロジェクト未登録</td></tr>'}</tbody>
-      </table>
+  <section aria-labelledby="tasks-heading">
+    <h2 id="tasks-heading">タスク <span class="count">${activeTasks.length}</span></h2>
+    <div class="board-scroll" role="region" aria-label="状態ごとのタスク" tabindex="0">
+      <div class="kanban">${LANES.map((lane) => renderLane(lane, input)).join('')}</div>
     </div>
-  </section>
-
-  <section>
-    <h2 id="tasks-heading">アクティブ・レビュー待ち・提案タスク (${activeTasks.length})</h2>
-    <div class="scroll-x" role="region" aria-labelledby="tasks-heading" tabindex="0">
+    <details class="table-view">
+      <summary>アクティブ・レビュー待ち・提案タスクを表で見る (${activeTasks.length})</summary>
+      <div class="scroll-x" role="region" aria-label="タスクの表" tabindex="0">
       <table>
       <thead><tr><th>ID</th><th>プロジェクト</th><th>状態</th><th>タイトル</th><th>分類 / リスク</th><th>Worker</th><th>クロスレビュー</th><th>次の操作</th></tr></thead>
       <tbody>${activeTasks.length > 0 ? activeTasks.map(renderTaskRow).join('') : '<tr><td colspan="8" class="meta">待機中・提案中のタスクはありません</td></tr>'}</tbody>
+      </table>
+      </div>
+    </details>
+  </section>
+
+  <section aria-labelledby="projects-heading">
+    <h2 id="projects-heading">プロジェクト一覧 <span class="count">${input.projects.length}</span></h2>
+    <div class="scroll-x" role="region" aria-labelledby="projects-heading" tabindex="0">
+      <table>
+      <thead><tr><th>プロジェクト</th><th>状態</th><th class="n">優先度</th><th class="n">並列</th><th class="n">実行中</th><th class="n">待機</th><th class="n">レビュー</th><th class="n">提案</th></tr></thead>
+      <tbody>${input.projects.length > 0 ? input.projects.map((p) => renderProjectRow(p, input)).join('') : '<tr><td colspan="8" class="meta">プロジェクト未登録</td></tr>'}</tbody>
       </table>
     </div>
   </section>

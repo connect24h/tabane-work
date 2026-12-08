@@ -80,4 +80,53 @@ describe('renderWorkBoard', () => {
     expect(html).not.toContain('<script>');
     expect(html).not.toContain('Ready request body');
   });
+
+  it('groups tasks into read-only status lanes with escaped cards, elapsed time and a table fallback', () => {
+    const task = {
+      id: 1, projectId: 'demo', title: 'Title', description: '', kind: 'implement', category: 'docs', risk: 'low',
+      priority: 50, status: 'ready', preferredWorker: null, assignedWorker: null, orchestrator: null, pardevRun: null,
+      pardevTask: null, branch: null, worktreePath: null, baseCommit: null, resultSummary: null,
+      verificationSummary: null, reviewStatus: 'pending', reviewWorker: null, reviewNotes: null, reviewRounds: 0,
+      reviewPardevRun: null, reviewPardevTask: null, createdBy: 'manual', createdAt: '2026-12-05T00:36:00.000Z',
+      updatedAt: generatedAt.toISOString(), startedAt: null, finishedAt: null,
+    } as const;
+    const done = Array.from({ length: 8 }, (_, i) => ({
+      ...task, id: 100 + i, status: 'done' as const, title: `Done ${i}`,
+      finishedAt: new Date(generatedAt.getTime() - (i + 1) * 3600000).toISOString(),
+    }));
+    const html = renderWorkBoard(board({ tasks: [
+      { ...task, id: 2, status: 'running', title: '<b>run</b>', projectId: 'p<1>', assignedWorker: 'codex',
+        startedAt: new Date(generatedAt.getTime() - 18 * 60000).toISOString() },
+      { ...task, id: 3, status: 'proposed', priority: 80, description: 'Line 1\nLine 2 <i>x</i>' },
+      { ...task, id: 4, status: 'rejected', title: 'Rejected task' },
+      { ...task, id: 5, status: 'review', reviewStatus: 'needs_fix', reviewWorker: 'claude', reviewNotes: 'Fix <it>' },
+      ...done,
+    ] }));
+
+    const lanes = [...html.matchAll(/<section class="lane lane-([a-z]+)"[\s\S]*?<span class="count">(\d+)<\/span>/g)];
+    expect(lanes.map(([, status, count]) => `${status}:${count}`)).toEqual([
+      'proposed:1', 'ready:0', 'running:1', 'review:1', 'done:8', 'failed:0',
+    ]);
+    expect(html).toContain('&lt;b&gt;run&lt;/b&gt;');
+    expect(html).toContain('p&lt;1&gt;');
+    expect(html).toContain('実行 18分');
+    expect(html).toContain('Line 1\nLine 2 &lt;i&gt;x&lt;/i&gt;');
+    expect(html).toContain('<code>tabane-work task approve 3</code>');
+    expect(html).toContain('要修正');
+    expect(html).toContain('Fix &lt;it&gt;');
+    expect(html).not.toContain('Rejected task');
+    expect(html).toContain('Done 5');
+    expect(html).not.toContain('Done 6');
+    expect(html).toContain('ほか 2件');
+    expect(html).toContain('<p class="empty">なし</p>');
+    expect(html).toMatch(/<details class="table-view">\s*<summary>/);
+    expect(html).not.toMatch(/<script|<link|@import|url\(|https?:\/\/(?!www\.w3\.org)/);
+  });
+
+  it('uses the tabane design tokens for light and dark themes', () => {
+    const html = renderWorkBoard(board());
+    expect(html).toMatch(/:root \{[^}]*--bg:#f3f4f6;[^}]*--surface:#ffffff;/);
+    expect(html).toMatch(/@media \(prefers-color-scheme: dark\) \{ :root \{[^}]*--bg:#09090b;[^}]*color-scheme:dark;/);
+    expect(html).toContain('--series-6:');
+  });
 });
