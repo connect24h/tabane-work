@@ -100,7 +100,8 @@ describe('renderWorkBoard', () => {
         startedAt: new Date(generatedAt.getTime() - 18 * 60000).toISOString() },
       { ...task, id: 3, status: 'proposed', priority: 80, description: 'Line 1\nLine 2 <i>x</i>' },
       { ...task, id: 4, status: 'rejected', title: 'Rejected task' },
-      { ...task, id: 5, status: 'review', reviewStatus: 'needs_fix', reviewWorker: 'claude', reviewNotes: 'Fix <it>' },
+      { ...task, id: 5, status: 'review', reviewStatus: 'needs_fix', reviewWorker: 'claude', reviewNotes: 'Fix <it>',
+        pardevRun: 'run', pardevTask: 't5', worktreePath: '/srv/checkout' },
       ...done,
     ], lang: 'ja' }));
 
@@ -113,8 +114,10 @@ describe('renderWorkBoard', () => {
     expect(html).toContain('実行 18分');
     expect(html).toContain('Line 1\nLine 2 &lt;i&gt;x&lt;/i&gt;');
     expect(html).toContain('<code>tabane-work task approve 3</code>');
+    expect(html).toContain('<code>tabane-work task diff 5</code>');
     expect(html).toContain('要修正');
     expect(html).toContain('Fix &lt;it&gt;');
+    expect(html).not.toContain('pardev diff');
     expect(html).not.toContain('Rejected task');
     expect(html).toContain('Done 5');
     expect(html).not.toContain('Done 6');

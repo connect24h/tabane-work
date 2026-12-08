@@ -354,7 +354,8 @@ function approvalRequest(task: TaskRecord): string {
 
 function nextCommand(task: TaskRecord): string {
   if (task.status === 'proposed') return `tabane-work task approve ${task.id}`;
-  if (task.status === 'review' && task.pardevRun && task.pardevTask) return `pardev diff ${task.pardevRun} ${task.pardevTask}`;
+  // The CLI reads the diff through the trusted worktree checks; plain `git -C <worktree>` would follow the worker's .git.
+  if (task.status === 'review' && task.worktreePath) return `tabane-work task diff ${task.id}`;
   return '';
 }
 

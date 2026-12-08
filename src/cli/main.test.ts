@@ -269,6 +269,48 @@ describe('tabane-work CLI', () => {
     expect(JSON.parse(exec(['task', 'list', '--json']).out)[0].status).toBe('ready');
   });
 
+  function implementationInReview() {
+    const repo = join(dir, 'repo');
+    const git = (...args: string[]) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf-8' }).trim();
+    execFileSync('git', ['init', '-q', '-b', 'main', repo]);
+    writeFileSync(join(repo, 'tracked'), 'original\n');
+    git('add', 'tracked');
+    git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-q', '-m', 'Initial');
+    const base = git('rev-parse', 'HEAD');
+    const worktree = join(dir, 'checkout');
+    git('worktree', 'add', '-q', '--detach', worktree, base);
+    writeFileSync(join(worktree, 'tracked'), 'changed\x1b[2J\n');
+    exec(['project', 'add', '--id', 'demo', '--repo', repo]);
+    exec(['task', 'add', '--project', 'demo', '--title', 'Change tracked']);
+    const db = new WorkDb(dbPath);
+    try {
+      const id = db.listTasks()[0]!.id;
+      db.markTaskRunning(id, {
+        worker: 'codex', orchestrator: 'test', pardevRun: 'run', pardevTask: `t${id}`, branch: 'pardev/run/t1',
+        worktreePath: worktree, baseCommit: base,
+      });
+      db.markTaskFinished(id, {
+        status: 'review', resultSummary: 'Done', verificationSummary: 'Verified', exitCode: 0, diffStat: '1 files changed',
+      });
+      return { id, worktree, base };
+    } finally {
+      db.close();
+    }
+  }
+
+  it('prints the diff of a task through the trusted worktree checks', () => {
+    const { id, worktree } = implementationInReview();
+    const piped = exec(['task', 'diff', String(id)]);
+    expect(piped.code).toBe(0);
+    expect(piped.out).toContain('-original\n+changed\x1b[2J\n');
+    const terminal = exec(['task', 'diff', String(id)], { isInteractive: true });
+    expect(terminal.out).toContain('+changed\\x1b[2J');
+
+    rmSync(join(worktree, '.git'));
+    mkdirSync(join(worktree, '.git'));
+    expect(() => exec(['task', 'diff', String(id)])).toThrow(/regular file/);
+  });
+
   it('should show the reviewer and escaped review notes on the board', () => {
     exec(['project', 'add', '--id', 'demo', '--repo', join(dir, 'repo')]);
     exec(['task', 'add', '--project', 'demo', '--title', 'Review my diff']);
