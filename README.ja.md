@@ -58,6 +58,9 @@ tabane-work board
 検証はワーカーのサンドボックス外で利用者の権限を使い、ワーカーが変更したコードを実行することがあります。信頼できるリポジトリでのみ有効にしてください。
 更新時、過去に取り込んだ標準テストコマンドは自動検出された可能性があるため解除されます。検証を再開するには、`test_command` を明示したマニフェストを再取り込みしてください。
 取り込みは差分と検証結果を確認してから担当者が行います。merge、push、配備は担当者の操作です。
+`tabane-work task diff <id>` は、checkout の中のワーカーが書き換えられる `.git` を辿らずに、タスクの差分を表示します。
+`tabane-work cleanup` は、終わったタスクの変更の残っていない checkout とランナーのブランチを一覧にし、確かめてから消します（端末でない時は `--yes`）。
+変更の残る checkout と、既定のブランチに取り込まれていないブランチは残します。
 互換性のある外部の `pardev` を使う場合は、`PARDEV_BIN` で指定します。
 `edit_worktree: deny` または `edit_worktree: approval` の場合、実装とスキャンには内蔵ランナーの読み取り専用モードを使います。
 `local_commit`、`push_branch`、`open_pr`、`merge_pr`、`deploy`、`run_migration`、`delete_external_resource`、`send_external_message` は予約項目です。tabane-work 本体はこれらの操作を行いません。ワーカーが実行できる操作はプロバイダーの権限設定に従います。

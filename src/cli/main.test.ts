@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -309,6 +309,26 @@ describe('tabane-work CLI', () => {
     rmSync(join(worktree, '.git'));
     mkdirSync(join(worktree, '.git'));
     expect(() => exec(['task', 'diff', String(id)])).toThrow(/regular file/);
+  });
+
+  it('removes finished checkouts only after confirmation or --yes', () => {
+    const { id, worktree } = implementationInReview();
+    writeFileSync(join(worktree, 'tracked'), 'original\n');
+    exec(['task', 'done', String(id)]);
+
+    const piped = exec(['cleanup']);
+    expect(piped.code).toBe(1);
+    expect(piped.out).toContain(`remove checkout of task #${id}`);
+    expect(piped.out).toContain('--yes');
+    expect(existsSync(worktree)).toBe(true);
+
+    const declined = exec(['cleanup'], { isInteractive: true, confirm: () => false });
+    expect(declined.code).toBe(1);
+    expect(existsSync(worktree)).toBe(true);
+
+    expect(exec(['cleanup', '--yes']).code).toBe(0);
+    expect(existsSync(worktree)).toBe(false);
+    expect(exec(['cleanup']).out).toContain('Nothing to clean up.');
   });
 
   it('should show the reviewer and escaped review notes on the board', () => {

@@ -28,6 +28,7 @@ import {
   planDispatch,
   syncRunningTasks,
 } from '../services/dispatcher.ts';
+import { applyCleanup, planCleanup } from '../services/cleanup.ts';
 import { importPlatformManifests } from '../services/importer.ts';
 import { detectInteractiveWorkers, isRepoRecentlyActive } from '../services/interactive.ts';
 import { implementationBase, openTrustedWorktree, readWorktreePatch } from '../services/pardev-worktree.ts';
@@ -61,6 +62,7 @@ Workspace commands (tabane-work):
   dispatch [--dry-run] [--allow-auto-scan] [--max N] [--orchestrator <cli>] [--json]
   sync [--json]                         Harvest finished pardev runs and run verification
   board [-o <path>]                     Render HTML project & task board
+  cleanup [--yes] [--json]              Remove clean checkouts of finished tasks and merged runner branches
 `;
 
 function defaultDbPath(): string {
@@ -275,6 +277,42 @@ function handleTaskDiff(rest: readonly string[], db: WorkDb, rt: CliRuntime): nu
   // Raw output can be piped to `git apply`; a terminal gets escaped control characters instead.
   const terminal = rt.isInteractive ?? Boolean(process.stdout.isTTY);
   rt.stdout.write(terminal ? patch.split('\n').map(terminalSafe).join('\n') : patch);
+  return 0;
+}
+
+/** Removes clean checkouts of finished tasks and their merged runner branches, after confirmation. */
+function handleCleanup(args: readonly string[], db: WorkDb, rt: CliRuntime): number {
+  const { values } = parseArgs({
+    args: [...args],
+    options: { yes: { type: 'boolean', default: false }, json: { type: 'boolean', default: false } },
+  });
+  const plan = planCleanup(db);
+  const lines = plan.map((item) => {
+    const what = `${item.kind === 'review' ? 'review checkout' : 'checkout'} of task #${item.taskId}`;
+    const action = item.removeWorktree ? `remove ${what}: ${terminalSafe(item.worktree)}` : `keep ${what}: ${terminalSafe(item.worktree)}`;
+    const branch = item.branch === null ? [] : [`  ${item.deleteBranch ? 'delete' : 'keep'} branch ${terminalSafe(item.branch)}`];
+    return [action, ...branch, ...(item.reason ? [`  (${item.reason})`] : [])].join('\n');
+  });
+  const removable = plan.some((item) => item.removeWorktree);
+  if (!removable) {
+    writeOut(rt, plan, Boolean(values.json), [...lines, 'Nothing to clean up.'].join('\n'));
+    return 0;
+  }
+  if (!values.json) rt.stdout.write(`${lines.join('\n')}\n`);
+  if (!values.yes) {
+    const interactive = rt.isInteractive ?? Boolean(process.stdin.isTTY && process.stdout.isTTY);
+    if (!interactive) {
+      rt.stdout.write('Nothing removed. Review the list above and rerun with --yes to remove it.\n');
+      return 1;
+    }
+    if (!(rt.confirm ?? ((q: string) => confirmOnTerminal(rt, q)))('Remove these checkouts and branches? [y/N] ')) {
+      rt.stdout.write('Nothing removed.\n');
+      return 1;
+    }
+  }
+  applyCleanup(db, plan);
+  if (values.json) rt.stdout.write(`${JSON.stringify(plan, null, 2)}\n`);
+  else rt.stdout.write('Cleanup finished.\n');
   return 0;
 }
 
@@ -514,6 +552,8 @@ export function runCli(argv: readonly string[], rt: CliRuntime): number {
         return handleSync(argv.slice(1), db, rt);
       case 'board':
         return handleBoard(argv.slice(1), db, cfg, rt);
+      case 'cleanup':
+        return handleCleanup(argv.slice(1), db, rt);
       default:
         rt.stderr.write(`Unknown command: ${cmd}\n`);
         return 2;
