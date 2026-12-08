@@ -18,6 +18,7 @@
     "README.ja.md",
     "CONTRIBUTING.md",
     "LICENSE",
+    "THIRD_PARTY_NOTICES.md",
     "SECURITY.md"
   ],
   "scripts": {
