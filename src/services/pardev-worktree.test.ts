@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'nod
 import { devNull, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
-import { readWorktreeDiffStat, readWorktreePatch } from './pardev-worktree.ts';
+import { attrSourceSupported, readWorktreeDiffStat, readWorktreePatch } from './pardev-worktree.ts';
 
 vi.mock('node:child_process', () => ({ spawnSync: vi.fn() }));
 
@@ -42,4 +42,15 @@ it('disables configured filesystem monitors and hooks during worktree inspection
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+it.each([
+  ['git version 2.39.5 (Apple Git-154)', false],
+  ['git version 2.40.1', false],
+  ['git version 2.41.0', true],
+  ['git version 2.53.0', true],
+  ['git version 3.0.0', true],
+  ['unexpected output', false],
+])('uses --attr-source only where Git supports it: %s', (output, supported) => {
+  expect(attrSourceSupported(output)).toBe(supported);
 });

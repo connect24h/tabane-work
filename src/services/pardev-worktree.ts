@@ -17,7 +17,7 @@ export interface TrustedWorktree {
   readonly path: string;
   readonly gitDir: string;
   readonly commonDir: string;
-  /** Empty tree for `--attr-source`, so checkout `.gitattributes` cannot assign filters. Null on Git before 2.40. */
+  /** Empty tree for `--attr-source`, so checkout `.gitattributes` cannot assign filters. Null on Git before 2.41. */
   readonly attrSource?: string | null;
 }
 
@@ -80,11 +80,16 @@ function registeredGitDir(commonDir: string, worktree: string): string {
 let attrSourceSupport: boolean | undefined;
 
 function supportsAttrSource(): boolean {
-  if (attrSourceSupport === undefined) {
-    const [major = 0, minor = 0] = (/(\d+)\.(\d+)/.exec(git('.', ['version']))?.slice(1) ?? []).map(Number);
-    attrSourceSupport = major > 2 || (major === 2 && minor >= 40);
-  }
+  attrSourceSupport ??= attrSourceSupported(git('.', ['--version']));
   return attrSourceSupport;
+}
+
+/** Interprets `git --version`; the global `--attr-source` option first shipped in Git 2.41. */
+export function attrSourceSupported(versionOutput: string): boolean {
+  const version = /^git version (\d+)\.(\d+)/.exec(versionOutput.trim());
+  if (!version) return false;
+  const [major, minor] = [Number(version[1]), Number(version[2])];
+  return major > 2 || (major === 2 && minor >= 41);
 }
 
 function realpathOrNull(path: string): string | null {
