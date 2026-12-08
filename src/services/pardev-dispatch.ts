@@ -87,7 +87,9 @@ type ImplementationInput = LauncherInput & { readonly prompt?: string };
 
 function tryLaunchImplementation(db: WorkDb, item: ImplementationInput, ctx: LaunchContext): ExecutedTask | null {
   try {
-    return launchImplementation(db, item, ctx);
+    // A legacy runner has no read-only implementation contract.
+    const runner = item.project.autonomy.edit_worktree === 'auto' ? ctx : { ...ctx, pardevBin: undefined };
+    return launchImplementation(db, item, runner);
   } catch (error) {
     db.markTaskLaunchFailed(item.task.id, ctx.now, error instanceof ExecutableNotFoundError ? error.message : undefined);
     return null;
@@ -121,7 +123,8 @@ function launchImplementation(
 
   const prompt = item.prompt ?? buildTaskPrompt(project, task);
   const result = startPardev(safeItem, ctx, {
-    slug, base, prompt, env, readOnly: ['propose', 'research', 'review', 'audit'].includes(task.kind),
+    slug, base, prompt, env,
+    readOnly: project.autonomy.edit_worktree !== 'auto' || ['propose', 'research', 'review', 'audit'].includes(task.kind),
     ...(patchPath === undefined ? {} : { patchPath }),
   });
   const meta = join(ctx.pardevHome, ctx.runId, slug);

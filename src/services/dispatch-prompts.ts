@@ -14,7 +14,9 @@ export function buildTaskPrompt(project: ProjectRecord, task: TaskRecord): strin
     '',
     `- プロジェクト: ${project.id} (${project.repoPath})`,
     `- 種別: ${task.kind} / カテゴリ: ${task.category} / リスク: ${task.risk}`,
-    `- 許可範囲: worktree 内の編集と検証のみ（push / merge / deploy / マイグレーション / 保護対象の変更は禁止）`,
+    project.autonomy.edit_worktree === 'auto'
+      ? '- 許可範囲: worktree 内の編集と検証のみ（push / merge / deploy / マイグレーション / 保護対象の変更は禁止）'
+      : '- 許可範囲: worktree の読み取りのみ。編集や Git の状態変更は禁止。',
     '',
     '## 依頼内容',
     task.description || task.title,

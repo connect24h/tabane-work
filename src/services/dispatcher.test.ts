@@ -8,6 +8,8 @@ import { evaluateBudget, WORKER_NAMES, type TabaneStatusOutput, type WorkerName 
 import { WorkDb } from '../store/work-db.ts';
 import { executeDispatchPlan, planDispatch, parseProposalsFromOutput, parseReviewVerdict, syncRunningTasks } from './dispatcher.ts';
 
+import * as localRunner from './local-runner.ts';
+
 const NOW = new Date('2026-12-05T02:36:00.000Z'); // 11:36 JST
 
 const ABUNDANT_STATUS: TabaneStatusOutput = {
@@ -656,6 +658,23 @@ it.each([
     expect(readFileSync(join(rework!.worktreePath, 'new file'), 'utf-8')).toBe('new\n');
   } finally {
     vi.unstubAllEnvs();
+  }
+});
+
+it.each(['deny', 'approval'] as const)('uses a read-only built-in worker for edit_worktree=%s', (editWorktree) => {
+  prepareRepo();
+  const project = db.getProject('demo')!;
+  db.upsertProject({ ...project, autonomy: { ...project.autonomy, edit_worktree: editWorktree } });
+  const task = addTask('demo');
+  const runner = vi.spyOn(localRunner, 'startLocalWorker').mockImplementation(() => {});
+  try {
+    const plan = planDispatch(db, roomyBudget(), { now: NOW });
+    expect(executeDispatchPlan(db, plan, {
+      orchestrator: 'test', pardevBin: 'unused-fixture-runner', pardevHome: dir, stateDir: dir, now: NOW,
+    })).toMatchObject([{ taskId: task.id }]);
+    expect(runner).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ readOnly: true }));
+  } finally {
+    runner.mockRestore();
   }
 });
 
