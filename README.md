@@ -64,7 +64,17 @@ The autonomy fields `local_commit`, `push_branch`, `open_pr`, `merge_pr`, `deplo
 
 ## Configuration and state
 
-Use the [example config](examples/config.example.json) in `~/.config/tabane-work/config.json`.
+Use the [example config](examples/config.example.json) in `~/.config/tabane-work/config.json`. All keys are optional.
+
+- `protectedPaths`: paths that are never registered as repositories, in addition to system paths.
+- `defaultDisabledProjects`: project IDs that `project import` registers as paused.
+- `manifestsDir`: the default directory for `project import`.
+- `timeZone`: the IANA time zone for quiet hours and board times. The system time zone is the default.
+- `lang`: `"en"` (default) or `"ja"`, the language of the board and of the instructions sent to workers.
+- `agyModel`: the model passed to agy with `--model`. Without it, agy uses its own default.
+- `workerAccounts`: the account of each provider that the local worker is signed into.
+- `boardOutputPath` and `boardLinks`: where `board` writes the HTML, and up to six relative or HTTPS links in its header.
+
 `TABANE_WORK_CONFIG` and `TABANE_WORK_STATE_DIR` override the default paths.
 Set `TABANE_CORE_BIN` or `TABANE_CORE_SCRIPT` if `tabane` is installed outside `PATH`.
 The default state directory is `~/.local/state/tabane`. An external legacy runner can use `PARDEV_HOME`.
