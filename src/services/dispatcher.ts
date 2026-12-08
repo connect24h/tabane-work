@@ -30,7 +30,6 @@ export interface PlannedAssignment {
 }
 
 export interface DispatchPlan {
-  readonly promotedTaskIds: readonly number[];
   readonly assignments: readonly PlannedAssignment[];
   readonly reviewAssignments: readonly PlannedAssignment[];
   readonly autoScanProjects: readonly string[];
@@ -39,7 +38,6 @@ export interface DispatchPlan {
 }
 
 export interface PlanDispatchOptions {
-  readonly dryRun?: boolean;
   readonly now?: Date;
   readonly maxDispatch?: number;
   readonly timeZone?: string;
@@ -70,8 +68,6 @@ interface PlanningState {
 export function planDispatch(db: WorkDb, budget: BudgetSummary, options: PlanDispatchOptions = {}): DispatchPlan {
   const now = options.now ?? new Date();
   const maxDispatch = options.maxDispatch ?? Math.max(1, budget.totalConcurrency);
-  const promoted = options.dryRun ? db.promotableTasks() : db.autoPromotePending(now);
-  const promotedTaskIds = promoted.map((task) => task.id);
   const projects = db.listProjects();
   const state: PlanningState = {
     now, options, budget,
@@ -82,7 +78,7 @@ export function planDispatch(db: WorkDb, budget: BudgetSummary, options: PlanDis
   };
   if (budget.mode === 'stop') {
     return {
-      promotedTaskIds, assignments: [], reviewAssignments: [], autoScanProjects: [], autoScanWorkers: {},
+      assignments: [], reviewAssignments: [], autoScanProjects: [], autoScanWorkers: {},
       skippedReasons: ['all CLI workers reached hard stop threshold'],
     };
   }
@@ -90,8 +86,7 @@ export function planDispatch(db: WorkDb, budget: BudgetSummary, options: PlanDis
   const reviewAssignments = assignTasks(db.listTasks({ status: 'review' })
     .filter((task) => task.reviewStatus === 'pending'), state, maxDispatch);
   const remaining = maxDispatch - reviewAssignments.length;
-  const previewPromotions = options.dryRun ? promoted.map((task) => ({ ...task, status: 'ready' as const })) : [];
-  const ready = [...db.listTasks({ status: 'ready' }), ...previewPromotions].toSorted((a, b) => {
+  const ready = db.listTasks({ status: 'ready' }).toSorted((a, b) => {
     const pa = state.projects.get(a.projectId)?.priority ?? 0;
     const pb = state.projects.get(b.projectId)?.priority ?? 0;
     return pb + b.priority - (pa + a.priority) || a.id - b.id;
@@ -99,7 +94,7 @@ export function planDispatch(db: WorkDb, budget: BudgetSummary, options: PlanDis
   const assignments = assignTasks(ready, state, remaining);
   const autoScans = assignments.length === 0 ? planAutoScans(state, remaining) : [];
   return {
-    promotedTaskIds, assignments, reviewAssignments,
+    assignments, reviewAssignments,
     autoScanProjects: autoScans.map(([id]) => id),
     autoScanWorkers: Object.fromEntries(autoScans),
     skippedReasons: state.skippedReasons,

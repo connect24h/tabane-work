@@ -649,10 +649,13 @@ it('should launch the planned auto-scan worker and harvest its proposals', () =>
   const meta = join(dir, scan!.pardevRun, scan!.pardevTask);
   writeFileSync(join(meta, 'exit'), '0');
   writeFileSync(join(meta, 'state'), 'done');
-  const proposal = { title: 'Add boundary test', description: 'Cover the empty case' };
+  const proposal = { title: 'Add boundary test', description: 'Cover the empty case', category: 'test', risk: 'low' };
   writeFileSync(join(meta, 'result.md'), JSON.stringify([proposal, proposal]));
   expect(syncRunningTasks(db, { pardevHome: dir, now: NOW })).toMatchObject([
     { status: 'done', verificationSummary: 'registered 1 proposals from scan' },
   ]);
-  expect(db.listTasks()).toContainEqual(expect.objectContaining(proposal));
+  const task = db.listTasks().find(({ title }) => title === proposal.title)!;
+  expect(task).toMatchObject({ ...proposal, status: 'proposed' });
+  expect(planDispatch(db, roomyBudget(), { now: NOW }).assignments).toEqual([]);
+  expect(db.approveTask(task.id).status).toBe('ready');
 });

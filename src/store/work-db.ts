@@ -4,7 +4,6 @@ import {
   assertSafeRepoPath,
   autonomySchema,
   quietHoursSchema,
-  shouldAutoPromote,
   type ProjectAutonomy,
   type QuietHours,
   type TaskCategory,
@@ -223,10 +222,22 @@ function migrateColumns(db: DatabaseSync): void {
         if (!columns.has(name)) db.exec(sql);
       }
     }
+    migrateData(db);
     db.exec('COMMIT');
   } catch (error) {
     db.exec('ROLLBACK');
     throw error;
+  }
+}
+
+function migrateData(db: DatabaseSync): void {
+  const version = db.prepare('PRAGMA user_version').get()?.user_version;
+  if (version === 0) {
+    db.prepare(`UPDATE tasks SET status = 'proposed'
+      WHERE status = 'ready' AND (created_by LIKE ? OR created_by IN (?, ?, ?, ?))
+      AND NOT EXISTS (SELECT 1 FROM runs WHERE task_id = tasks.id)`)
+      .run('auto-scan:%', 'agent', 'agy', 'claude', 'codex');
+    db.exec('PRAGMA user_version = 1');
   }
 }
 
@@ -408,14 +419,8 @@ export class WorkDb {
   }
 
   createTask(input: CreateTaskInput, now: Date = new Date()): TaskRecord {
-    const project = this.getProject(input.projectId);
-    if (!project) throw new Error(`Unknown project: ${input.projectId}`);
-
-    const initialStatus: TaskStatus = !input.proposed
-      ? 'ready'
-      : shouldAutoPromote({ risk: input.risk, category: input.category }, project.autonomy)
-        ? 'ready'
-        : 'proposed';
+    if (!this.getProject(input.projectId)) throw new Error(`Unknown project: ${input.projectId}`);
+    const initialStatus: TaskStatus = input.proposed ? 'proposed' : 'ready';
 
     const ts = now.toISOString();
     const res = this.db
@@ -633,16 +638,5 @@ ${meta.reviewNotes}`, meta.reviewNotes, now.toISOString(), id,
       meta.expectedRun?.pardevRun ?? null, meta.expectedRun?.pardevTask ?? null);
     if (!updated) throw new Error(`Task #${id} does not have a matching review eligible for rework`);
     return mapTask(updated);
-  }
-
-  promotableTasks(): readonly TaskRecord[] {
-    return this.listTasks({ status: 'proposed' }).filter((task) => {
-      const project = this.getProject(task.projectId);
-      return project !== null && shouldAutoPromote({ risk: task.risk, category: task.category }, project.autonomy);
-    });
-  }
-
-  autoPromotePending(now: Date = new Date()): readonly TaskRecord[] {
-    return this.promotableTasks().map((task) => this.approveTask(task.id, now));
   }
 }

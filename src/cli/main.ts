@@ -343,7 +343,6 @@ function handleDispatch(args: readonly string[], db: WorkDb, { cfg, rt }: Projec
   const budget: BudgetSummary = evaluateBudget(status, now);
   const plan = planDispatch(db, budget, {
     now,
-    dryRun: values['dry-run'],
     ...(values.max === undefined ? {} : { maxDispatch: z.coerce.number().int().min(1).max(100).parse(values.max) }),
     allowAutoScan: Boolean(values['allow-auto-scan']),
     interactiveWorkers: detectInteractiveWorkers(),
@@ -355,7 +354,6 @@ function handleDispatch(args: readonly string[], db: WorkDb, { cfg, rt }: Projec
   if (values['dry-run']) {
     const text = [
       `mode: ${budget.mode} (dry-run)`,
-      `promoted: ${plan.promotedTaskIds.length}`,
       `assignments: ${plan.assignments.map((a) => `#${a.task.id}->${a.worker}`).join(', ') || 'none'}`,
       `reviews: ${plan.reviewAssignments.map((a) => `#${a.task.id}->${a.worker}`).join(', ') || 'none'}`,
       `autoScan: ${plan.autoScanProjects.join(', ') || 'none'}`,

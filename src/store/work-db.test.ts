@@ -100,7 +100,7 @@ describe('WorkDb', () => {
     expect(db.getProject(project.id)?.focusedUntil).toBe(date);
   });
 
-  it('should auto-promote low-risk maintenance proposals and keep medium-risk proposals pending', () => {
+  it('should keep low- and medium-risk proposals pending until approved', () => {
     db.upsertProject({
       id: 'demo',
       repoPath: '/tmp/demo',
@@ -111,7 +111,7 @@ describe('WorkDb', () => {
       lintCommand: null,
       slackChannel: null,
       quietHours: null,
-      autonomy: { ...DEFAULT_AUTONOMY, auto_promote_low_risk: 'auto' },
+      autonomy: DEFAULT_AUTONOMY,
       enabled: true,
       sourceManifest: null,
     });
@@ -139,11 +139,24 @@ describe('WorkDb', () => {
       createdBy: 'claude',
     });
 
-    expect(low.status).toBe('ready');
+    expect(low.status).toBe('proposed');
     expect(med.status).toBe('proposed');
 
-    const approved = db.approveTask(med.id);
-    expect(approved.status).toBe('ready');
+    const path = join(dir, 'work.db');
+    const legacy = new DatabaseSync(path);
+    legacy.exec('PRAGMA user_version = 0');
+    legacy.prepare('UPDATE tasks SET status = ?, created_by = ? WHERE id = ?')
+      .run('ready', 'auto-scan:agy', low.id);
+    legacy.close();
+
+    const reopened = new WorkDb(path);
+    try {
+      expect(reopened.getTask(low.id)?.status).toBe('proposed');
+      expect(reopened.approveTask(low.id).status).toBe('ready');
+    } finally {
+      reopened.close();
+    }
+    expect(db.approveTask(med.id).status).toBe('ready');
   });
 
   it('should transition task through claim, review, and done cleanly', () => {

@@ -167,10 +167,13 @@ describe('tabane-work CLI', () => {
     expect(exec(['project', 'add', '--id', 'demo', '--repo', join(dir, 'repo')]).code).toBe(0);
     const low = exec([
       'task', 'propose', '--project', 'demo', '--title', 'Add tests',
-      '--category', 'test', '--risk', 'low', '--json',
+      '--category', 'test', '--risk', 'low', '--by', 'user', '--json',
     ]);
     expect(low.code).toBe(0);
-    expect((JSON.parse(low.out) as { status: string }).status).toBe('ready');
+    const proposed = JSON.parse(low.out) as { id: number; status: string };
+    expect(proposed.status).toBe('proposed');
+    expect(JSON.parse(exec(['dispatch', '--dry-run', '--json']).out).plan.assignments).toEqual([]);
+    expect(exec(['task', 'approve', String(proposed.id)]).code).toBe(0);
 
     const dry = exec(['dispatch', '--dry-run', '--json']);
     expect(dry.code).toBe(0);
