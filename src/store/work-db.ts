@@ -552,15 +552,28 @@ export class WorkDb {
     return this.getTask(id)!;
   }
 
-  /** Atomically takes a ready task for one launch, so concurrent dispatchers cannot start it twice. */
+  /**
+   * Atomically takes a ready task for one launch, so concurrent dispatchers cannot start it twice or exceed the
+   * project's concurrency between planning and launch.
+   */
   claimTask(id: number, claim: TaskClaim, now: Date = new Date()): boolean {
     const ts = now.toISOString();
-    const result = this.db.prepare(`UPDATE tasks SET
-        status = 'running', assigned_worker = ?, orchestrator = ?, pardev_run = ?, pardev_task = ?,
-        started_at = ?, updated_at = ?
-      WHERE id = ? AND status = 'ready'`)
-      .run(claim.worker, claim.orchestrator, claim.pardevRun, claim.pardevTask, ts, ts, id);
-    return result.changes === 1;
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const result = this.db.prepare(`UPDATE tasks SET
+          status = 'running', assigned_worker = ?, orchestrator = ?, pardev_run = ?, pardev_task = ?,
+          started_at = ?, updated_at = ?
+        WHERE id = ? AND status = 'ready'
+          AND (SELECT COUNT(*) FROM tasks AS other WHERE other.project_id = tasks.project_id
+            AND (other.status = 'running' OR (other.status = 'review' AND other.review_status = 'running')))
+            < (SELECT concurrency FROM projects WHERE projects.id = tasks.project_id)`)
+        .run(claim.worker, claim.orchestrator, claim.pardevRun, claim.pardevTask, ts, ts, id);
+      this.db.exec('COMMIT');
+      return result.changes === 1;
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
   }
 
   markTaskRunning(id: number, meta: RunningMeta, now: Date = new Date()): TaskRecord {

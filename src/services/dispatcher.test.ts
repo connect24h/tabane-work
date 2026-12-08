@@ -1067,3 +1067,27 @@ describe('claimed tasks without a launch record', () => {
     expect(db.getTask(task.id)?.status).toBe('running');
   });
 });
+
+it('enforces project concurrency when two dispatchers planned scans of the same project', () => {
+  prepareRepo();
+  db.upsertProject({ ...db.getProject('demo')!, concurrency: 1 });
+  const other = new WorkDb(join(dir, 'work.db'));
+  const runner = vi.spyOn(localRunner, 'startLocalWorker').mockImplementation(() => {});
+  try {
+    vi.stubEnv('PARDEV_BIN', undefined);
+    const plans = [db, other].map((conn) => planDispatch(conn, roomyBudget(), { now: NOW, allowAutoScan: true }));
+    expect(plans.map((plan) => plan.autoScanProjects)).toEqual([['demo'], ['demo']]);
+    const options = { orchestrator: 'test', pardevHome: dir, stateDir: dir, now: NOW };
+
+    expect(executeDispatchPlan(db, plans[0]!, options)).toHaveLength(1);
+    expect(executeDispatchPlan(other, plans[1]!, options)).toEqual([]);
+
+    expect(runner).toHaveBeenCalledTimes(1);
+    expect(db.countRunningTasksByProject('demo')).toBe(1);
+    expect(db.listTasks({ status: 'ready' })).toEqual([]);
+  } finally {
+    runner.mockRestore();
+    vi.unstubAllEnvs();
+    other.close();
+  }
+});

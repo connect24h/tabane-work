@@ -82,7 +82,10 @@ export function executeDispatchPlan(db: WorkDb, plan: DispatchPlan, options: Dis
       kind: 'propose', category: 'docs', risk: 'low', priority: 40, proposed: false,
       preferredWorker: worker, createdBy: options.orchestrator,
     }, now);
-    const launched = tryLaunchImplementation(db, { task, project, worker, prompt: buildAutoScanPrompt(project) }, ctx);
+    const launched = tryLaunchImplementation(db, { task, project, worker, prompt: buildAutoScanPrompt(project) }, ctx, () => {
+      // Another dispatcher filled the project's slots first; drop this scan instead of queueing it.
+      db.rejectTask(task.id, 'auto-scan skipped: project concurrency is full', now);
+    });
     if (launched) {
       started.push(launched);
       db.touchProjectScanned(projectId, now);
@@ -94,10 +97,15 @@ export function executeDispatchPlan(db: WorkDb, plan: DispatchPlan, options: Dis
 type LauncherInput = Pick<PlannedAssignment, 'project' | 'task' | 'worker'>;
 type ImplementationInput = LauncherInput & { readonly prompt?: string };
 
-function tryLaunchImplementation(db: WorkDb, item: ImplementationInput, ctx: LaunchContext): ExecutedTask | null {
+function tryLaunchImplementation(
+  db: WorkDb, item: ImplementationInput, ctx: LaunchContext, onUnclaimed?: () => void,
+): ExecutedTask | null {
   const claim = { worker: item.worker, orchestrator: ctx.orchestrator, pardevRun: ctx.runId, pardevTask: `t${item.task.id}` };
-  // Another dispatcher may have planned the same task. Only the one that claims it launches a worker.
-  if (!db.claimTask(item.task.id, claim, ctx.now)) return null;
+  // Another dispatcher may have planned the same task or slot. Only the one that claims it launches a worker.
+  if (!db.claimTask(item.task.id, claim, ctx.now)) {
+    onUnclaimed?.();
+    return null;
+  }
   try {
     // A legacy runner has no read-only implementation contract.
     const runner = item.project.autonomy.edit_worktree === 'auto' ? ctx : { ...ctx, pardevBin: undefined };
