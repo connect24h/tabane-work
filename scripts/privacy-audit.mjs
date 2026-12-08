@@ -12,6 +12,7 @@ const FORBIDDEN_PATTERNS = [
   { label: 'Slack token', regex: /\bxox[baprs]-[A-Za-z0-9-]{10,}\b/ },
   { label: 'AWS access key', regex: /\bAKIA[0-9A-Z]{16}\b/ },
   { label: 'hardcoded /root/ path', regex: /\/root\// },
+  { label: 'hardcoded home directory path', regex: /\/(?:home|Users)\/[^\s/]+\// },
   { label: 'personal gmail address', regex: /[a-zA-Z0-9._%+-]+@gmail\.com/i },
 ];
 
