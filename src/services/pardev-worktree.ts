@@ -1,7 +1,10 @@
 import { spawnSync } from 'node:child_process';
-import { readFileSync, realpathSync } from 'node:fs';
-import { devNull } from 'node:os';
-import { join } from 'node:path';
+import {
+  closeSync, constants, fstatSync, lstatSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { devNull, tmpdir } from 'node:os';
+import { basename, dirname, join, resolve } from 'node:path';
 import { z } from 'zod';
 import type { ProjectRecord, TaskRecord } from '../store/work-db.ts';
 import { SAFE_GIT_ARGS } from './git-safety.ts';
@@ -9,11 +12,91 @@ import { SAFE_GIT_ARGS } from './git-safety.ts';
 const gitObjectId = z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/);
 const diffFlags = ['--binary', '--no-ext-diff', '--no-textconv', '--src-prefix=a/', '--dst-prefix=b/'] as const;
 
-/** Ensures verification uses a separate checkout of the project's git repository. */
-export function assertProjectWorktree(repo: string, worktree: string): void {
-  const commonDir = (path: string) => realpathSync(git(path, ['rev-parse', '--path-format=absolute', '--git-common-dir']).trim());
-  if (realpathSync(repo) === realpathSync(worktree) || commonDir(repo) !== commonDir(worktree)) {
-    throw new Error('Expected a separate worktree belonging to the registered project.');
+/** A worker checkout bound to the git admin directory that the project repository registered for it. */
+export interface TrustedWorktree {
+  readonly path: string;
+  readonly gitDir: string;
+  readonly commonDir: string;
+  /** Empty tree for `--attr-source`, so checkout `.gitattributes` cannot assign filters. Null on Git before 2.41. */
+  readonly attrSource?: string | null;
+}
+
+/**
+ * Treats every file in the checkout as worker-controlled. Git later runs with the registered admin directory
+ * instead of following the checkout's `.git`, so only the user's own config can define filters and drivers.
+ */
+export function openTrustedWorktree(repo: string, worktree: string): TrustedWorktree {
+  const repoPath = realpathSync(repo);
+  const path = realpathSync(worktree);
+  if (path === repoPath) throw new Error('Expected a separate worktree belonging to the registered project.');
+  const commonDir = realpathSync(git(repoPath, ['rev-parse', '--path-format=absolute', '--git-common-dir']).trim());
+  const attrSource = supportsAttrSource()
+    ? gitObjectId.parse(git(repoPath, ['hash-object', '-t', 'tree', devNull]).trim())
+    : null;
+  const tree = { path, gitDir: registeredGitDir(commonDir, path), commonDir, attrSource };
+  assertTrustedWorktree(tree);
+  return tree;
+}
+
+/** Repeated before every git call to narrow the window for swapping the files after the check. */
+function assertTrustedWorktree({ path, gitDir, commonDir }: TrustedWorktree): void {
+  const target = /^gitdir: (.+?)\r?\n?$/.exec(readRegularFile(join(path, '.git'), 'Worktree .git'))?.[1];
+  if (target === undefined || realpathOrNull(resolve(path, target)) !== gitDir) {
+    throw new Error('Worktree .git does not point to its registered git directory.');
+  }
+  if (!pointsToCheckout(gitDir, readRegularFile(join(gitDir, 'gitdir'), 'Worktree gitdir').trim(), path)) {
+    throw new Error('Worktree git directory does not point back to the checkout.');
+  }
+  const common = readRegularFile(join(gitDir, 'commondir'), 'Worktree commondir').trim();
+  if (realpathOrNull(resolve(gitDir, common)) !== commonDir) {
+    throw new Error('Worktree commondir does not point to the project repository.');
+  }
+  for (const name of ['config', 'config.worktree']) {
+    if (lstatSync(join(gitDir, name), { throwIfNoEntry: false })) {
+      throw new Error(`Worktree git directory must not contain ${name}.`);
+    }
+  }
+}
+
+function readRegularFile(path: string, label: string): string {
+  if (!lstatSync(path, { throwIfNoEntry: false })?.isFile()) throw new Error(`${label} must be a regular file.`);
+  return readFileSync(path, 'utf-8');
+}
+
+function pointsToCheckout(adminDir: string, recorded: string, worktree: string): boolean {
+  return basename(recorded) === '.git' && realpathOrNull(dirname(resolve(adminDir, recorded))) === worktree;
+}
+
+function registeredGitDir(commonDir: string, worktree: string): string {
+  const root = join(commonDir, 'worktrees');
+  for (const entry of readdirSync(root, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue;
+    const adminDir = join(root, entry.name);
+    if (pointsToCheckout(adminDir, readMetadata(adminDir, 'gitdir'), worktree)) return realpathSync(adminDir);
+  }
+  throw new Error('Worktree is not registered with the project repository.');
+}
+
+let attrSourceSupport: boolean | undefined;
+
+function supportsAttrSource(): boolean {
+  attrSourceSupport ??= attrSourceSupported(git('.', ['--version']));
+  return attrSourceSupport;
+}
+
+/** Interprets `git --version`; the global `--attr-source` option first shipped in Git 2.41. */
+export function attrSourceSupported(versionOutput: string): boolean {
+  const version = /^git version (\d+)\.(\d+)/.exec(versionOutput.trim());
+  if (!version) return false;
+  const [major, minor] = [Number(version[1]), Number(version[2])];
+  return major > 2 || (major === 2 && minor >= 41);
+}
+
+function realpathOrNull(path: string): string | null {
+  try {
+    return realpathSync(path);
+  } catch {
+    return null;
   }
 }
 
@@ -27,20 +110,84 @@ export function readMetadata(dir: string, name: string): string {
 }
 
 function git(cwd: string, args: readonly string[], expectedStatus = 0): string {
-  const result = spawnSync('git', [...SAFE_GIT_ARGS, '--no-optional-locks', '-c', 'core.quotePath=true', '-C', cwd, ...args], {
-    encoding: 'utf-8', maxBuffer: 32 * 1024 * 1024, timeout: 30_000,
+  return runGit(['-C', cwd], args, expectedStatus, gitEnvironment());
+}
+
+/** Only the variables tabane-work sets itself reach git; inherited GIT_* values could add config or helpers. */
+function gitEnvironment(extra: Readonly<Record<string, string>> = {}): NodeJS.ProcessEnv {
+  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.toUpperCase().startsWith('GIT_')));
+  return { ...env, ...extra };
+}
+
+// The per-checkout files git needs for diff and listing. Everything else in the admin dir stays unread.
+const SNAPSHOT_FILES = [['HEAD', true], ['index', false]] as const;
+const headSchema = z.string().regex(/^(?:ref: refs\/[^\s]+|[0-9a-f]{40}|[0-9a-f]{64})\n?$/);
+
+/**
+ * The admin dir lives in the project repository but may still be swapped after the checks. Git therefore reads a
+ * private snapshot of the files it needs, and the common dir that tabane-work resolved from the project itself.
+ */
+function worktreeGit(tree: TrustedWorktree, args: readonly string[], expectedStatus = 0): string {
+  assertTrustedWorktree(tree);
+  const snapshot = mkdtempSync(join(tmpdir(), 'tabane-work-git-'));
+  try {
+    for (const [name, required] of SNAPSHOT_FILES) {
+      const content = readOwnRegularFile(join(tree.gitDir, name), required);
+      if (content === null) continue;
+      if (name === 'HEAD') headSchema.parse(content.toString('utf-8'));
+      writeFileSync(join(snapshot, name), content, { flag: 'wx', mode: 0o600 });
+    }
+    // Git resolves shared refs through this file even when GIT_COMMON_DIR is set. It holds our own value.
+    writeFileSync(join(snapshot, 'commondir'), `${tree.commonDir}\n`, { flag: 'wx', mode: 0o600 });
+    const location = ['-C', tree.path, `--git-dir=${snapshot}`, `--work-tree=${tree.path}`];
+    if (tree.attrSource) location.push(`--attr-source=${tree.attrSource}`);
+    const env = gitEnvironment({
+      GIT_DIR: snapshot, GIT_COMMON_DIR: tree.commonDir, GIT_WORK_TREE: tree.path, GIT_CONFIG_NOSYSTEM: '1',
+    });
+    // Index refreshes, if any, land in the discarded snapshot and are never written back.
+    return runGit(location, args, expectedStatus, env);
+  } finally {
+    rmSync(snapshot, { recursive: true, force: true });
+  }
+}
+
+/** Reads a file once without following a symlink, so the checked file is the one copied. */
+function readOwnRegularFile(path: string, required: boolean): Buffer | null {
+  let fd: number;
+  try {
+    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  } catch (error) {
+    if (!required && error instanceof Error && 'code' in error && error.code === 'ENOENT') return null;
+    throw new Error(`Worktree git file ${basename(path)} must be a regular file.`, { cause: error });
+  }
+  try {
+    if (!fstatSync(fd).isFile()) throw new Error(`Worktree git file ${basename(path)} must be a regular file.`);
+    return readFileSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function runGit(
+  location: readonly string[], args: readonly string[], expectedStatus: number, env: NodeJS.ProcessEnv,
+): string {
+  const result = spawnSync('git', [...SAFE_GIT_ARGS, '--no-optional-locks', '-c', 'core.quotePath=true', ...location, ...args], {
+    encoding: 'utf-8', maxBuffer: 32 * 1024 * 1024, timeout: 30_000, env,
   });
   if (result.error) throw result.error;
   if (result.status !== expectedStatus) throw new Error(`git ${args[0]} failed (${result.status}): ${result.stderr.trim()}`);
   return result.stdout;
 }
 
-export function implementationBase(project: ProjectRecord, task: TaskRecord, pardevHome: string): string {
-  if (!task.worktreePath) throw new Error(`Task #${task.id} has no implementation worktree`);
-  const saved = task.pardevRun && task.pardevTask
-    ? readMetadata(join(pardevHome, task.pardevRun, task.pardevTask), 'base')
-    : '';
-  return gitObjectId.parse(saved || git(task.worktreePath, ['merge-base', 'HEAD', project.defaultBranch]).trim());
+/** Uses the base recorded at dispatch; worker-writable run metadata is never consulted. */
+export function implementationBase(project: ProjectRecord, task: TaskRecord, tree: TrustedWorktree): string {
+  return gitObjectId.parse(task.baseCommit
+    ?? worktreeGit(tree, ['merge-base', '--end-of-options', 'HEAD', project.defaultBranch]).trim());
+}
+
+/** Resolves the start commit before launch so the orchestrator, not the runner, owns it. */
+export function resolveBaseCommit(repo: string, ref: string): string {
+  return gitObjectId.parse(git(repo, ['rev-parse', '--verify', '--end-of-options', `${ref}^{commit}`]).trim());
 }
 
 export function latestReviewBase(project: ProjectRecord): string {
@@ -54,22 +201,26 @@ export function latestReviewBase(project: ProjectRecord): string {
   return newer.status === 0 ? upstream : ref;
 }
 
-function untrackedPaths(worktree: string): readonly string[] {
-  return git(worktree, ['ls-files', '--others', '--exclude-standard', '-z']).split('\0').filter(Boolean);
+function untrackedPaths(tree: TrustedWorktree): readonly string[] {
+  return worktreeGit(tree, ['ls-files', '--others', '--exclude-standard', '-z']).split('\0').filter(Boolean);
 }
 
 const sensitiveUntrackedName = /^(?:\.env|id_|credentials)|\.(?:pem|key)$/i;
 
-export function readWorktreePatch(worktree: string, base: string): string {
-  const tracked = git(worktree, ['diff', ...diffFlags, base, '--']);
-  const untracked = untrackedPaths(worktree)
+export function readWorktreePatch(tree: TrustedWorktree, base: string): string {
+  const commit = gitObjectId.parse(base);
+  const tracked = worktreeGit(tree, ['diff', ...diffFlags, '--ignore-submodules=all', '--end-of-options', commit, '--']);
+  const untracked = untrackedPaths(tree)
     .filter((file) => !file.split('/').some((name) => sensitiveUntrackedName.test(name)))
-    .map((file) => git(worktree, ['diff', '--no-index', ...diffFlags, '--', devNull, file], 1));
+    .map((file) => worktreeGit(tree, ['diff', '--no-index', ...diffFlags, '--', devNull, file], 1));
   return [tracked, ...untracked].join('');
 }
 
-export function readWorktreeDiffStat(worktree: string, base?: string): string {
-  const changed = git(worktree, ['diff', '--no-ext-diff', '--no-textconv', '--name-only', '-z', base || 'HEAD', '--']);
-  const count = new Set([...changed.split('\0').filter(Boolean), ...untrackedPaths(worktree)]).size;
+export function readWorktreeDiffStat(tree: TrustedWorktree, base: string): string {
+  const changed = worktreeGit(tree, [
+    'diff', '--no-ext-diff', '--no-textconv', '--ignore-submodules=all', '--name-only', '-z',
+    '--end-of-options', gitObjectId.parse(base), '--',
+  ]);
+  const count = new Set([...changed.split('\0').filter(Boolean), ...untrackedPaths(tree)]).size;
   return count === 0 ? '' : `${count} files changed`;
 }

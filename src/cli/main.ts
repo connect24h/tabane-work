@@ -1,3 +1,4 @@
+import { readSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { z } from 'zod';
@@ -20,15 +21,17 @@ import {
   type WorkerName,
 } from '../domain/budget.ts';
 import { renderWorkBoard } from '../render/work-board.ts';
+import { terminalSafe } from '../render/terminal-text.ts';
 import {
   executeDispatchPlan,
+  expireStaleLaunches,
   planDispatch,
   syncRunningTasks,
 } from '../services/dispatcher.ts';
 import { importPlatformManifests } from '../services/importer.ts';
 import { detectInteractiveWorkers, isRepoRecentlyActive } from '../services/interactive.ts';
 import { readTabaneStatus } from '../services/tabane-status.ts';
-import { TASK_STATUSES, WorkDb, type TaskStatus } from '../store/work-db.ts';
+import { TASK_STATUSES, WorkDb, type TaskRecord, type TaskStatus } from '../store/work-db.ts';
 import { writePrivateState } from '../store/private-state.ts';
 
 declare const __TABANE_WORK_VERSION__: string;
@@ -39,6 +42,9 @@ export interface CliRuntime {
   readonly dbPath?: string;
   readonly readStatus?: () => ReturnType<typeof readTabaneStatus>;
   readonly now?: () => Date;
+  /** Whether a person can answer prompts. Defaults to whether stdin and stdout are terminals. */
+  readonly isInteractive?: boolean;
+  readonly confirm?: (question: string) => boolean;
 }
 
 const HELP = `Usage: tabane-work <command> [options]
@@ -49,6 +55,7 @@ Workspace commands (tabane-work):
   project focus <id> [--minutes 60]     Pause work on a repository during an interactive session
   project unfocus <id>                 Clear the focus period
   task list|add|propose|approve|reject|done  Manage backlog and auto-discovered proposals
+  task approve <id> [--yes]             Show the full request, then confirm (--yes without a terminal)
   dispatch [--dry-run] [--allow-auto-scan] [--max N] [--orchestrator <cli>] [--json]
   sync [--json]                         Harvest finished pardev runs and run verification
   board [-o <path>]                     Render HTML project & task board
@@ -233,6 +240,57 @@ function handleProjectFocus(args: readonly string[], db: WorkDb, rt: CliRuntime)
   return 0;
 }
 
+function awaitsApproval(task: TaskRecord): boolean {
+  return task.status === 'proposed' || task.status === 'failed';
+}
+
+/** Everything that approval sends to a worker: the request and, for rework, the review findings. */
+function approvalRequestLines(task: TaskRecord): string[] {
+  const quote = (text: string) => text.split('\n').map((line) => `      | ${terminalSafe(line)}`);
+  const findings = task.reviewRounds > 0 && task.reviewNotes ? ['      review findings:', ...quote(task.reviewNotes)] : [];
+  return [...(task.description ? quote(task.description) : []), ...findings];
+}
+
+function confirmOnTerminal(rt: CliRuntime, question: string): boolean {
+  rt.stdout.write(question);
+  const byte = Buffer.alloc(1);
+  let answer = '';
+  while (readSync(0, byte, 0, 1, null) === 1 && byte[0] !== 0x0a) answer += byte.toString('latin1');
+  return /^y(?:es)?$/i.test(answer.trim());
+}
+
+function handleApprove(rest: readonly string[], db: WorkDb, rt: CliRuntime): number {
+  const { positionals, values } = parseArgs({
+    args: [...rest], allowPositionals: true, options: { yes: { type: 'boolean', default: false } },
+  });
+  const id = Number(positionals[0]);
+  if (positionals.length !== 1 || !Number.isInteger(id)) throw new Error('Usage: task approve <id> [--yes]');
+  const task = db.getTask(id);
+  if (!task) throw new Error(`Task not found: ${id}`);
+  if (awaitsApproval(task)) {
+    rt.stdout.write([
+      `Task #${task.id} (${terminalSafe(task.projectId)}): ${terminalSafe(task.title)}`,
+      ...approvalRequestLines(task),
+      '',
+    ].join('\n'));
+  }
+  if (!values.yes) {
+    const interactive = rt.isInteractive ?? Boolean(process.stdin.isTTY && process.stdout.isTTY);
+    if (!interactive) {
+      rt.stdout.write('Not approved. Review the request above and rerun with --yes to approve it.\n');
+      return 1;
+    }
+    const question = 'Approve this request for a worker? [y/N] ';
+    if (!(rt.confirm ?? ((q: string) => confirmOnTerminal(rt, q)))(question)) {
+      rt.stdout.write('Not approved.\n');
+      return 1;
+    }
+  }
+  const updated = db.approveTask(id);
+  rt.stdout.write(`Approved task #${updated.id} -> ${updated.status}\n`);
+  return 0;
+}
+
 function handleTask(args: readonly string[], db: WorkDb, rt: CliRuntime): number {
   const sub = args[0] ?? 'list';
   const rest = args.slice(1);
@@ -254,10 +312,11 @@ function handleTask(args: readonly string[], db: WorkDb, rt: CliRuntime): number
       tasks.length === 0
         ? 'No matching tasks.'
         : tasks
-            .map(
-              (t) =>
-                `#${String(t.id).padEnd(4)} ${t.projectId.padEnd(14)} ${t.status.padEnd(9)} ${t.category}/${t.risk} prio:${t.priority} ${t.title}`,
-            )
+            .map((t) => [
+              `#${String(t.id).padEnd(4)} ${terminalSafe(t.projectId).padEnd(14)} ${t.status.padEnd(9)} ${t.category}/${t.risk} prio:${t.priority} ${terminalSafe(t.title)}`,
+              // Approval sends this request to a worker, so show all of it before `task approve`.
+              ...(awaitsApproval(t) ? approvalRequestLines(t) : []),
+            ].join('\n'))
             .join('\n');
     writeOut(rt, tasks, Boolean(values.json), text);
     return 0;
@@ -297,17 +356,11 @@ function handleTask(args: readonly string[], db: WorkDb, rt: CliRuntime): number
       rt,
       created,
       Boolean(values.json),
-      `Task #${created.id} [${created.status}] (${created.projectId}): ${created.title}`,
+      `Task #${created.id} [${created.status}] (${terminalSafe(created.projectId)}): ${terminalSafe(created.title)}`,
     );
     return 0;
   }
-  if (sub === 'approve') {
-    const id = Number(rest[0]);
-    if (!Number.isInteger(id)) throw new Error('Usage: task approve <id>');
-    const updated = db.approveTask(id);
-    rt.stdout.write(`Approved task #${updated.id} -> ${updated.status}\n`);
-    return 0;
-  }
+  if (sub === 'approve') return handleApprove(rest, db, rt);
   if (sub === 'reject') {
     const id = Number(rest[0]);
     if (!Number.isInteger(id)) throw new Error('Usage: task reject <id> [reason]');
@@ -340,9 +393,12 @@ function handleDispatch(args: readonly string[], db: WorkDb, { cfg, rt }: Projec
   });
   const status = bindWorkerAccounts((rt.readStatus ?? readTabaneStatus)(), cfg.workerAccounts);
   const now = (rt.now ?? (() => new Date()))();
+  // Claims left by a dispatcher that stopped before launching would otherwise hold project slots forever.
+  if (!values['dry-run']) expireStaleLaunches(db, { now });
   const budget: BudgetSummary = evaluateBudget(status, now);
   const plan = planDispatch(db, budget, {
     now,
+    timeZone: cfg.timeZone,
     ...(values.max === undefined ? {} : { maxDispatch: z.coerce.number().int().min(1).max(100).parse(values.max) }),
     allowAutoScan: Boolean(values['allow-auto-scan']),
     interactiveWorkers: detectInteractiveWorkers(),

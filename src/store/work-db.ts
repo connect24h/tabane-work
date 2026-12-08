@@ -1,4 +1,4 @@
-import { DatabaseSync } from 'node:sqlite';
+import type { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
 import {
   assertSafeRepoPath,
@@ -76,6 +76,8 @@ export interface TaskRecord {
   readonly pardevTask: string | null;
   readonly branch: string | null;
   readonly worktreePath: string | null;
+  /** Commit the implementation started from, resolved by the orchestrator at dispatch. */
+  readonly baseCommit: string | null;
   readonly resultSummary: string | null;
   readonly verificationSummary: string | null;
   readonly reviewStatus: ReviewStatus;
@@ -111,7 +113,10 @@ export interface RunningMeta {
   readonly pardevTask: string;
   readonly branch: string;
   readonly worktreePath: string;
+  readonly baseCommit?: string | null;
 }
+
+export type TaskClaim = Pick<RunningMeta, 'worker' | 'orchestrator' | 'pardevRun' | 'pardevTask'>;
 
 export interface FinishMeta {
   readonly status: 'review' | 'done' | 'failed';
@@ -168,6 +173,7 @@ CREATE TABLE IF NOT EXISTS tasks (
   pardev_task TEXT,
   branch TEXT,
   worktree_path TEXT,
+  base_commit TEXT,
   result_summary TEXT,
   verification_summary TEXT,
   review_status TEXT NOT NULL DEFAULT 'pending',
@@ -210,6 +216,7 @@ const COLUMN_MIGRATIONS = [
     ['review_rounds', 'ALTER TABLE tasks ADD COLUMN review_rounds INTEGER NOT NULL DEFAULT 0'],
     ['review_pardev_run', 'ALTER TABLE tasks ADD COLUMN review_pardev_run TEXT'],
     ['review_pardev_task', 'ALTER TABLE tasks ADD COLUMN review_pardev_task TEXT'],
+    ['base_commit', 'ALTER TABLE tasks ADD COLUMN base_commit TEXT'],
   ]],
 ] as const;
 
@@ -302,6 +309,7 @@ function mapTask(row: Record<string, unknown>): TaskRecord {
     pardevTask: optStr(row.pardev_task),
     branch: optStr(row.branch),
     worktreePath: optStr(row.worktree_path),
+    baseCommit: optStr(row.base_commit),
     resultSummary: optStr(row.result_summary),
     verificationSummary: optStr(row.verification_summary),
     reviewStatus: str(row.review_status) as ReviewStatus,
@@ -325,7 +333,8 @@ export class WorkDb {
   constructor(dbPath: string, protectedPaths: readonly string[] = []) {
     ensurePrivateDatabase(dbPath);
     this.protectedPaths = protectedPaths;
-    this.db = new DatabaseSync(dbPath);
+    // Loaded at run time so the CLI can report an unsupported Node.js release instead of a link error.
+    this.db = new (process.getBuiltinModule('node:sqlite').DatabaseSync)(dbPath);
     try {
       this.db.exec('PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
       this.db.exec(SCHEMA_SQL);
@@ -543,20 +552,42 @@ export class WorkDb {
     return this.getTask(id)!;
   }
 
+  /**
+   * Atomically takes a ready task for one launch, so concurrent dispatchers cannot start it twice or exceed the
+   * project's concurrency between planning and launch.
+   */
+  claimTask(id: number, claim: TaskClaim, now: Date = new Date()): boolean {
+    const ts = now.toISOString();
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const result = this.db.prepare(`UPDATE tasks SET
+          status = 'running', assigned_worker = ?, orchestrator = ?, pardev_run = ?, pardev_task = ?,
+          started_at = ?, updated_at = ?
+        WHERE id = ? AND status = 'ready'
+          AND (SELECT COUNT(*) FROM tasks AS other WHERE other.project_id = tasks.project_id
+            AND (other.status = 'running' OR (other.status = 'review' AND other.review_status = 'running')))
+            < (SELECT concurrency FROM projects WHERE projects.id = tasks.project_id)`)
+        .run(claim.worker, claim.orchestrator, claim.pardevRun, claim.pardevTask, ts, ts, id);
+      this.db.exec('COMMIT');
+      return result.changes === 1;
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
   markTaskRunning(id: number, meta: RunningMeta, now: Date = new Date()): TaskRecord {
     const task = this.getTask(id);
     if (!task) throw new Error(`Task not found: ${id}`);
-    if (task.status !== 'ready') {
-      throw new Error(`Task #${id} must be "ready" before starting (got "${task.status}")`);
-    }
     const ts = now.toISOString();
-    this.db
+    // A task is either still ready, or was claimed for exactly this launch.
+    const result = this.db
       .prepare(
         `UPDATE tasks SET
           status = 'running', assigned_worker = ?, orchestrator = ?,
-          pardev_run = ?, pardev_task = ?, branch = ?, worktree_path = ?,
+          pardev_run = ?, pardev_task = ?, branch = ?, worktree_path = ?, base_commit = ?,
           started_at = ?, updated_at = ?
-        WHERE id = ?`,
+        WHERE id = ? AND (status = 'ready' OR (status = 'running' AND pardev_run = ? AND pardev_task = ?))`,
       )
       .run(
         meta.worker,
@@ -565,10 +596,16 @@ export class WorkDb {
         meta.pardevTask,
         meta.branch,
         meta.worktreePath,
+        meta.baseCommit ?? null,
         ts,
         ts,
         id,
+        meta.pardevRun,
+        meta.pardevTask,
       );
+    if (result.changes !== 1) {
+      throw new Error(`Task #${id} must be "ready" before starting (got "${task.status}")`);
+    }
     this.db
       .prepare('INSERT INTO runs (task_id, worker, orchestrator, started_at) VALUES (?, ?, ?, ?)')
       .run(id, meta.worker, meta.orchestrator, ts);
@@ -596,10 +633,21 @@ export class WorkDb {
     return this.getTask(id)!;
   }
 
-  markTaskLaunchFailed(id: number, now: Date, summary = 'worker could not start'): void {
+  /** Returns a claimed task to the queue when its worker never started. */
+  releaseTaskClaim(id: number, claim: ReviewRun, now: Date, summary = 'worker could not start'): void {
+    this.db.prepare(`UPDATE tasks SET status = 'ready', verification_summary = ?, assigned_worker = NULL,
+      orchestrator = NULL, pardev_run = NULL, pardev_task = NULL, started_at = NULL, updated_at = ?
+      WHERE id = ? AND status = 'running' AND pardev_run = ? AND pardev_task = ?`)
+      .run(summary, now.toISOString(), id, claim.pardevRun, claim.pardevTask);
+  }
+
+  /** Fails a claimed task, for example when its dispatcher stopped before the runner recorded a launch. */
+  failClaimedTask(id: number, claim: ReviewRun, now: Date, summary: string): boolean {
     const at = now.toISOString();
-    this.db.prepare(`UPDATE tasks SET status = 'failed', verification_summary = ?,
-      finished_at = ?, updated_at = ? WHERE id = ? AND status = 'ready'`).run(summary, at, at, id);
+    return this.db.prepare(`UPDATE tasks SET status = 'failed', verification_summary = ?,
+      finished_at = ?, updated_at = ?
+      WHERE id = ? AND status = 'running' AND pardev_run = ? AND pardev_task = ?`)
+      .run(summary, at, at, id, claim.pardevRun, claim.pardevTask).changes === 1;
   }
 
   markReviewRunning(

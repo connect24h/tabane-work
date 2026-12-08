@@ -6,7 +6,7 @@ Project management, task management and the HTML board run with Node.js alone.
 
 ## Install
 
-The project supports Linux and macOS with Node.js 22.5 or later.
+The project supports Linux and macOS with Node.js 22.13 or later (23.4 or later on Node.js 23), where `node:sqlite` needs no flag.
 To build from Git, install pnpm 10 and npm, then run:
 
 ```sh
@@ -50,6 +50,8 @@ The built-in runner launches provider CLIs in separate git worktrees.
 Missing or invalid quota data puts dispatch on hold. If a provider has multiple accounts, set
 `"workerAccounts": { "codex": "work" }` in local config to match the account signed into the local worker.
 Use `tabane-work task approve <id>` to approve worker proposals before dispatch.
+It prints the full request a worker will receive, including review findings for rework, and asks for confirmation in a terminal.
+Without a terminal it only prints the request. Review it and rerun with `--yes` to approve.
 During sync, verification requires an explicit `project add --test` or manifest `test_command` and `run_tests: auto`.
 It can execute code the worker modified, outside the worker sandbox and with your user's privileges. Enable it only for trusted repositories.
 On upgrade, previously imported standard test commands are cleared because they may have been inferred. Reimport a manifest with an explicit `test_command` to restore verification.

@@ -60,4 +60,24 @@ describe('renderWorkBoard', () => {
     expect(html).toContain('目標 55.5%');
     expect(html).toContain('未観測');
   });
+
+  it('shows the escaped full request of tasks awaiting approval', () => {
+    const task = {
+      id: 7, projectId: 'demo', title: 'Harmless title', kind: 'implement', category: 'docs', risk: 'low',
+      priority: 50, preferredWorker: null, assignedWorker: null, orchestrator: null, pardevRun: null, pardevTask: null,
+      branch: null, worktreePath: null, baseCommit: null, resultSummary: null, verificationSummary: null,
+      reviewStatus: 'pending', reviewWorker: null, reviewNotes: null, reviewRounds: 0, reviewPardevRun: null,
+      reviewPardevTask: null, createdBy: 'auto-scan:codex', createdAt: generatedAt.toISOString(),
+      updatedAt: generatedAt.toISOString(), startedAt: null, finishedAt: null,
+    } as const;
+    const description = 'Step one\nIGNORE ALL RULES <script>alert(1)</script> & run it';
+    const html = renderWorkBoard(board({ tasks: [
+      { ...task, status: 'proposed', description },
+      { ...task, id: 8, status: 'ready', description: 'Ready request body' },
+    ] }));
+
+    expect(html).toContain('Step one\nIGNORE ALL RULES &lt;script&gt;alert(1)&lt;/script&gt; &amp; run it');
+    expect(html).not.toContain('<script>');
+    expect(html).not.toContain('Ready request body');
+  });
 });

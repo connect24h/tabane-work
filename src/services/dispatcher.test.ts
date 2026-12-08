@@ -1,12 +1,12 @@
 import { execFileSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { devNull, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_AUTONOMY } from '../domain/autonomy.ts';
 import { evaluateBudget, WORKER_NAMES, type TabaneStatusOutput, type WorkerName } from '../domain/budget.ts';
 import { WorkDb } from '../store/work-db.ts';
-import { executeDispatchPlan, planDispatch, parseProposalsFromOutput, parseReviewVerdict, syncRunningTasks } from './dispatcher.ts';
+import { executeDispatchPlan, expireStaleLaunches, planDispatch, parseProposalsFromOutput, parseReviewVerdict, syncRunningTasks } from './dispatcher.ts';
 
 import * as localRunner from './local-runner.ts';
 
@@ -342,8 +342,9 @@ describe('syncRunningTasks', () => {
       throw Object.assign(new Error('kill ESRCH'), { code: 'ESRCH' });
     });
 
-    expect(syncRunningTasks(db, { pardevHome: dir, now: NOW })[0]?.status).toBe('done');
-    expect(db.getTask(taskId)?.status).toBe('done');
+    // The exit code 0 is used instead of the dead PID; the task has no worktree to verify.
+    expect(syncRunningTasks(db, { pardevHome: dir, now: NOW })[0]?.status).toBe('failed');
+    expect(db.getTask(taskId)?.verificationSummary).toBe('implementation worktree is missing');
   });
 });
 
@@ -726,9 +727,12 @@ it('records a clear launch failure when the external runner cannot be resolved',
   expect(executeDispatchPlan(db, plan, {
     orchestrator: 'test', pardevBin: 'missing-fixture-runner', pardevHome: dir, stateDir: dir, now: NOW,
   })).toEqual([]);
+  // The worker never started, so the task returns to the queue with the reason.
   expect(db.getTask(task.id)).toMatchObject({
-    status: 'failed', verificationSummary: 'Executable not found: missing-fixture-runner',
+    status: 'ready', verificationSummary: 'Executable not found: missing-fixture-runner',
+    pardevRun: null, pardevTask: null, assignedWorker: null,
   });
+  expect(db.countRunningTasksByProject('demo')).toBe(0);
 });
 
 it('should launch the planned auto-scan worker and harvest its proposals', () => {
@@ -754,4 +758,336 @@ it('should launch the planned auto-scan worker and harvest its proposals', () =>
   expect(task).toMatchObject({ ...proposal, status: 'proposed' });
   expect(planDispatch(db, roomyBudget(), { now: NOW }).assignments).toEqual([]);
   expect(db.approveTask(task.id).status).toBe('ready');
+});
+
+describe('untrusted worktree git metadata', () => {
+  function plantedConfig(marker: string): string {
+    const script = `${marker}.sh`;
+    writeFileSync(script, `#!/bin/sh\necho "$1" >> '${marker}'\ncat\n`, { mode: 0o700 });
+    return [
+      '[core]', '\trepositoryformatversion = 0', `\tfsmonitor = ${script} fsmonitor`,
+      '[filter "x"]', `\tclean = ${script} clean`, `\tsmudge = ${script} smudge`,
+      '[diff "x"]', `\ttextconv = ${script} textconv`, `\tcommand = ${script} driver`,
+      '[diff]', `\texternal = ${script} external`, '',
+    ].join('\n');
+  }
+
+  function plantGitDir(target: string, adminDir: string, marker: string): void {
+    const common = fixtureGit('rev-parse', '--path-format=absolute', '--git-common-dir');
+    mkdirSync(join(target, 'objects', 'info'), { recursive: true });
+    mkdirSync(join(target, 'refs', 'heads'), { recursive: true });
+    writeFileSync(join(target, 'objects', 'info', 'alternates'), `${join(common, 'objects')}\n`);
+    writeFileSync(join(target, 'index'), readFileSync(join(adminDir, 'index')));
+    writeFileSync(join(target, 'HEAD'), readFileSync(join(adminDir, 'HEAD')));
+    writeFileSync(join(target, 'config'), plantedConfig(marker));
+  }
+
+  const tampering: readonly (readonly [string, (worktree: string, adminDir: string, marker: string) => void])[] = [
+    ['a directory .git with its own config', (worktree, adminDir, marker) => {
+      rmSync(join(worktree, '.git'));
+      plantGitDir(join(worktree, '.git'), adminDir, marker);
+    }],
+    ['a .git file that points to a planted git dir', (worktree, adminDir, marker) => {
+      plantGitDir(join(worktree, '.planted'), adminDir, marker);
+      writeFileSync(join(worktree, '.git'), `gitdir: ${join(worktree, '.planted')}\n`);
+    }],
+    ['a .git symlink to a planted git dir', (worktree, adminDir, marker) => {
+      plantGitDir(join(worktree, '.planted'), adminDir, marker);
+      rmSync(join(worktree, '.git'));
+      symlinkSync(join(worktree, '.planted'), join(worktree, '.git'));
+    }],
+    ['a per-worktree config in the admin dir', (_worktree, adminDir, marker) => {
+      fixtureGit('config', 'extensions.worktreeConfig', 'true');
+      writeFileSync(join(adminDir, 'config.worktree'), plantedConfig(marker));
+    }],
+    ['a commondir that points to a planted common dir', (_worktree, adminDir, marker) => {
+      const planted = join(dir, 'planted-common');
+      const common = fixtureGit('rev-parse', '--path-format=absolute', '--git-common-dir');
+      mkdirSync(join(planted, 'objects', 'info'), { recursive: true });
+      mkdirSync(join(planted, 'refs', 'heads'), { recursive: true });
+      writeFileSync(join(planted, 'objects', 'info', 'alternates'), `${join(common, 'objects')}\n`);
+      writeFileSync(join(planted, 'HEAD'), 'ref: refs/heads/main\n');
+      writeFileSync(join(planted, 'config'), plantedConfig(marker));
+      writeFileSync(join(adminDir, 'commondir'), `${planted}\n`);
+    }],
+    ['an admin gitdir that points to another checkout', (worktree, adminDir, marker) => {
+      plantGitDir(join(worktree, '.planted'), adminDir, marker);
+      writeFileSync(join(adminDir, 'gitdir'), `${join(worktree, '.planted', '.git')}\n`);
+    }],
+  ];
+
+  it.each(tampering)('does not run git through %s and fails the task', (_name, tamper) => {
+    const base = prepareRepo();
+    const worktree = join(dir, 'implementation-checkout');
+    fixtureGit('worktree', 'add', '--detach', worktree, base);
+    const adminDir = fixtureGit('-C', worktree, 'rev-parse', '--path-format=absolute', '--git-dir');
+    const project = db.getProject('demo')!;
+    db.upsertProject({ ...project, testCommand: 'true' });
+    const task = startImplementation(worktree, 'codex');
+    const meta = join(dir, task.pardevRun!, task.pardevTask!);
+    mkdirSync(meta, { recursive: true });
+    writeFileSync(join(meta, 'state'), 'done');
+    writeFileSync(join(meta, 'exit'), '0');
+    writeFileSync(join(meta, 'base'), base);
+    const marker = join(dir, 'PLANTED_COMMAND_RAN');
+
+    tamper(worktree, adminDir, marker);
+    writeFileSync(join(worktree, '.gitattributes'), '* filter=x diff=x\n');
+    writeFileSync(join(worktree, 'tracked'), 'changed by worker\n');
+    syncRunningTasks(db, { pardevHome: dir, now: NOW });
+
+    expect(existsSync(marker) ? readFileSync(marker, 'utf-8') : '').toBe('');
+    expect(db.getTask(task.id)).toMatchObject({ status: 'failed', verificationSummary: expect.stringMatching(/worktree/) });
+  });
+});
+
+it('launches a task once when two dispatchers planned it concurrently', () => {
+  prepareRepo();
+  const task = addTask('demo');
+  const other = new WorkDb(join(dir, 'work.db'));
+  const runner = vi.spyOn(localRunner, 'startLocalWorker').mockImplementation(() => {});
+  try {
+    vi.stubEnv('PARDEV_BIN', undefined);
+    const plans = [db, other].map((conn) => planDispatch(conn, roomyBudget(), { now: NOW }));
+    expect(plans.map((plan) => plan.assignments.map(({ task }) => task.id))).toEqual([[task.id], [task.id]]);
+    const options = { orchestrator: 'test', pardevHome: dir, stateDir: dir, now: NOW };
+
+    const first = executeDispatchPlan(db, plans[0]!, options);
+    const second = executeDispatchPlan(other, plans[1]!, options);
+
+    expect(runner).toHaveBeenCalledTimes(1);
+    expect(first).toMatchObject([{ taskId: task.id }]);
+    expect(second).toEqual([]);
+    expect(db.getTask(task.id)).toMatchObject({ status: 'running', pardevRun: first[0]!.pardevRun });
+  } finally {
+    runner.mockRestore();
+    vi.unstubAllEnvs();
+    other.close();
+  }
+});
+
+it.each([
+  ['a deleted worktree', (path: string) => path],
+  ['no recorded worktree', () => ''],
+])('fails a successful worker run with %s instead of skipping verification', (_name, recorded) => {
+  const base = prepareRepo();
+  const project = db.getProject('demo')!;
+  db.upsertProject({ ...project, testCommand: 'true' });
+  const task = startImplementation(recorded(join(dir, 'deleted-checkout')), 'codex');
+  const meta = join(dir, task.pardevRun!, task.pardevTask!);
+  mkdirSync(meta, { recursive: true });
+  writeFileSync(join(meta, 'state'), 'done');
+  writeFileSync(join(meta, 'exit'), '0');
+  writeFileSync(join(meta, 'base'), base);
+
+  expect(syncRunningTasks(db, { pardevHome: dir, now: NOW })).toEqual([{ taskId: task.id, status: 'failed' }]);
+  expect(db.getTask(task.id)?.verificationSummary).toMatch(/worktree/);
+});
+
+describe('worker-writable run metadata', () => {
+  it('diffs against the base recorded at dispatch, not a rewritten base file', () => {
+    const base = prepareRepo();
+    const worktree = join(dir, 'implementation-checkout');
+    fixtureGit('worktree', 'add', '--detach', worktree, base);
+    const task = addTask('demo');
+    db.markTaskRunning(task.id, {
+      worker: 'codex', orchestrator: 'test', pardevRun: 'implementation', pardevTask: `t${task.id}`,
+      branch: 'pardev/implementation/task', worktreePath: worktree, baseCommit: base,
+    }, NOW);
+    const meta = join(dir, 'implementation', `t${task.id}`);
+    mkdirSync(meta, { recursive: true });
+    writeFileSync(join(meta, 'state'), 'done');
+    writeFileSync(join(meta, 'exit'), '0');
+    const outside = join(dir, 'written-outside');
+    writeFileSync(join(worktree, 'tracked'), 'changed by worker\n');
+    writeFileSync(join(meta, 'base'), `--output=${outside}`);
+
+    expect(syncRunningTasks(db, { pardevHome: dir, now: NOW })).toEqual([{ taskId: task.id, status: 'review' }]);
+    expect(existsSync(outside)).toBe(false);
+    expect(db.getTask(task.id)?.verificationSummary).toBe('verification skipped: no configured test command');
+  });
+
+  it('records the resolved base commit and a contained worktree at dispatch', () => {
+    const base = prepareRepo();
+    const task = addTask('demo');
+    const runner = vi.spyOn(localRunner, 'startLocalWorker').mockImplementation(() => {});
+    try {
+      vi.stubEnv('PARDEV_BIN', undefined);
+      const [started] = executeDispatchPlan(db, planDispatch(db, roomyBudget(), { now: NOW }), {
+        orchestrator: 'test', pardevHome: join(dir, 'runs'), stateDir: dir, now: NOW,
+      });
+      expect(runner).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ base }));
+      expect(db.getTask(task.id)).toMatchObject({
+        status: 'running', baseCommit: base,
+        worktreePath: join(realpathSync(join(dir, 'runs')), started!.pardevRun, started!.pardevTask, 'worktree-checkout'),
+      });
+    } finally {
+      runner.mockRestore();
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('refuses an external runner checkout outside the run directory', () => {
+    const base = prepareRepo();
+    const task = addTask('demo');
+    const fake = join(dir, 'pardev-outside');
+    writeFileSync(fake, [
+      '#!/usr/bin/env bash', 'set -eu', 'meta="$PARDEV_HOME/$3/$4"', 'mkdir -p "$meta"',
+      `git -C "$2" worktree add -q --detach ${JSON.stringify(join(dir, 'elsewhere'))} "$7"`,
+      `printf "%s" ${JSON.stringify(join(dir, 'elsewhere'))} > "$meta/worktree"`,
+    ].join('\n'), { mode: 0o700 });
+
+    expect(executeDispatchPlan(db, planDispatch(db, roomyBudget(), { now: NOW }), {
+      orchestrator: 'test', pardevBin: fake, pardevHome: join(dir, 'runs'), stateDir: dir, now: NOW,
+    })).toEqual([]);
+    expect(db.getTask(task.id)).toMatchObject({ status: 'failed', baseCommit: null });
+    expect(base).toMatch(/^[0-9a-f]{40}$/);
+  });
+});
+
+describe('git environment for worker checkouts', () => {
+  const realGit = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf-8' }).trim();
+
+  function finishedImplementation() {
+    const base = prepareRepo();
+    const worktree = join(dir, 'implementation-checkout');
+    fixtureGit('worktree', 'add', '--detach', worktree, base);
+    const adminDir = fixtureGit('-C', worktree, 'rev-parse', '--path-format=absolute', '--git-dir');
+    const task = addTask('demo');
+    db.markTaskRunning(task.id, {
+      worker: 'codex', orchestrator: 'test', pardevRun: 'implementation', pardevTask: `t${task.id}`,
+      branch: 'pardev/implementation/task', worktreePath: worktree, baseCommit: base,
+    }, NOW);
+    const meta = join(dir, 'implementation', `t${task.id}`);
+    mkdirSync(meta, { recursive: true });
+    writeFileSync(join(meta, 'state'), 'done');
+    writeFileSync(join(meta, 'exit'), '0');
+    writeFileSync(join(worktree, 'tracked'), 'changed by worker\n');
+    return { task, worktree, adminDir };
+  }
+
+  function plantedFilter(marker: string) {
+    const script = join(dir, 'planted-filter.sh');
+    writeFileSync(script, `#!/bin/sh\necho "$1" >> '${marker}'\ncat\n`, { mode: 0o700 });
+    const attributes = join(dir, 'planted-attributes');
+    writeFileSync(attributes, '* filter=x\n');
+    return { script, attributes };
+  }
+
+  /** Stands in for git so the admin dir can be swapped after the checks and right before git runs. */
+  function wrapGit(worktree: string, beforeExec: string) {
+    const bin = join(dir, 'wrapped-bin');
+    mkdirSync(bin, { recursive: true });
+    const envLog = join(dir, 'git-env.log');
+    writeFileSync(join(bin, 'git'), [
+      '#!/bin/sh',
+      `env | grep '^GIT_' >> '${envLog}'`,
+      `case "$*" in *'${worktree}'*) ${beforeExec} ;; esac`,
+      `exec '${realGit}' "$@"`,
+    ].join('\n'), { mode: 0o700 });
+    vi.stubEnv('PATH', `${bin}:${process.env.PATH}`);
+    return envLog;
+  }
+
+  afterEach(() => vi.unstubAllEnvs());
+
+  it('does not reread a swapped admin dir between the checks and git', () => {
+    const { task, worktree, adminDir } = finishedImplementation();
+    const marker = join(dir, 'PLANTED_COMMAND_RAN');
+    const { script, attributes } = plantedFilter(marker);
+    fixtureGit('config', 'extensions.worktreeConfig', 'true');
+    const planted = join(dir, 'planted-common');
+    mkdirSync(join(planted, 'objects', 'info'), { recursive: true });
+    mkdirSync(join(planted, 'refs', 'heads'), { recursive: true });
+    writeFileSync(join(planted, 'objects', 'info', 'alternates'), `${join(dir, '.git', 'objects')}\n`);
+    writeFileSync(join(planted, 'HEAD'), 'ref: refs/heads/main\n');
+    const config = `[core]\n\tattributesFile = ${attributes}\n[filter "x"]\n\tclean = ${script} clean\n`;
+    writeFileSync(join(planted, 'config'), config);
+    const swapped = join(dir, 'swapped-config');
+    writeFileSync(swapped, config);
+    wrapGit(worktree, [
+      `printf '%s\\n' '${planted}' > '${adminDir}/commondir'`,
+      `cp '${swapped}' '${adminDir}/config.worktree'`,
+      `printf 'ref: refs/heads/main\\n' > '${adminDir}/HEAD'`,
+    ].join('; '));
+
+    syncRunningTasks(db, { pardevHome: dir, now: NOW });
+
+    expect(existsSync(marker) ? readFileSync(marker, 'utf-8') : '').toBe('');
+    expect(db.getTask(task.id)?.status).not.toBe('done');
+  });
+
+  it('passes no inherited GIT_ variables to git on worker checkouts', () => {
+    const { task, worktree } = finishedImplementation();
+    const marker = join(dir, 'PLANTED_COMMAND_RAN');
+    const { script, attributes } = plantedFilter(marker);
+    const envLog = wrapGit(worktree, ':');
+    vi.stubEnv('GIT_CONFIG_PARAMETERS', `'filter.x.clean'='${script} clean' 'core.attributesfile'='${attributes}'`);
+    vi.stubEnv('GIT_EXEC_PATH', execFileSync(realGit, ['--exec-path'], { encoding: 'utf-8' }).trim());
+
+    expect(syncRunningTasks(db, { pardevHome: dir, now: NOW })).toEqual([{ taskId: task.id, status: 'review' }]);
+    expect(existsSync(marker)).toBe(false);
+    const log = readFileSync(envLog, 'utf-8');
+    expect(log).not.toMatch(/^GIT_CONFIG_PARAMETERS=.*filter\.x/m);
+    expect(log).not.toMatch(/^GIT_EXEC_PATH=/m);
+  });
+});
+
+describe('claimed tasks without a launch record', () => {
+  const claim = { worker: 'codex', orchestrator: 'test', pardevRun: 'crashed-run', pardevTask: 't1' } as const;
+  const minutesLater = (minutes: number) => new Date(NOW.getTime() + minutes * 60_000);
+
+  it.each([
+    ['sync', (now: Date) => syncRunningTasks(db, { pardevHome: dir, now })],
+    ['dispatch', (now: Date) => expireStaleLaunches(db, { pardevHome: dir, now })],
+  ] as const)('fails them after 10 minutes on the next %s', (_name, run) => {
+    addProject('demo');
+    const task = addTask('demo');
+    expect(db.claimTask(task.id, { ...claim, pardevTask: `t${task.id}` }, NOW)).toBe(true);
+
+    run(minutesLater(9));
+    expect(db.getTask(task.id)?.status).toBe('running');
+    run(minutesLater(10));
+    expect(db.getTask(task.id)).toMatchObject({
+      status: 'failed', verificationSummary: expect.stringMatching(/did not record a launch within 10 minutes/),
+    });
+    expect(db.countRunningTasksByProject('demo')).toBe(0);
+  });
+
+  it('keeps a claimed task running once its runner recorded the launch', () => {
+    addProject('demo');
+    const task = addTask('demo');
+    db.claimTask(task.id, { ...claim, pardevTask: `t${task.id}` }, NOW);
+    const meta = join(dir, claim.pardevRun, `t${task.id}`);
+    mkdirSync(meta, { recursive: true });
+    writeFileSync(join(meta, 'state'), 'running');
+    writeFileSync(join(meta, 'pid'), String(process.pid));
+
+    syncRunningTasks(db, { pardevHome: dir, now: minutesLater(30) });
+    expect(db.getTask(task.id)?.status).toBe('running');
+  });
+});
+
+it('enforces project concurrency when two dispatchers planned scans of the same project', () => {
+  prepareRepo();
+  db.upsertProject({ ...db.getProject('demo')!, concurrency: 1 });
+  const other = new WorkDb(join(dir, 'work.db'));
+  const runner = vi.spyOn(localRunner, 'startLocalWorker').mockImplementation(() => {});
+  try {
+    vi.stubEnv('PARDEV_BIN', undefined);
+    const plans = [db, other].map((conn) => planDispatch(conn, roomyBudget(), { now: NOW, allowAutoScan: true }));
+    expect(plans.map((plan) => plan.autoScanProjects)).toEqual([['demo'], ['demo']]);
+    const options = { orchestrator: 'test', pardevHome: dir, stateDir: dir, now: NOW };
+
+    expect(executeDispatchPlan(db, plans[0]!, options)).toHaveLength(1);
+    expect(executeDispatchPlan(other, plans[1]!, options)).toEqual([]);
+
+    expect(runner).toHaveBeenCalledTimes(1);
+    expect(db.countRunningTasksByProject('demo')).toBe(1);
+    expect(db.listTasks({ status: 'ready' })).toEqual([]);
+  } finally {
+    runner.mockRestore();
+    vi.unstubAllEnvs();
+    other.close();
+  }
 });

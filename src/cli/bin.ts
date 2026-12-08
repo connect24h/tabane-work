@@ -1,7 +1,17 @@
-import { runCli } from './main.ts';
-import { handleLocalWorker } from '../services/local-runner.ts';
+import { unsupportedNodeMessage } from './node-version.ts';
+
+// Check before loading the CLI: older releases fail while linking `node:sqlite`.
+const unsupported = unsupportedNodeMessage(process.versions.node);
+if (unsupported) {
+  process.stderr.write(`${unsupported}\n`);
+  process.exit(1);
+}
 
 try {
+  const [{ runCli }, { handleLocalWorker }] = await Promise.all([
+    import('./main.ts'),
+    import('../services/local-runner.ts'),
+  ]);
   const args = process.argv.slice(2);
   if (!handleLocalWorker(args)) {
     process.exitCode = runCli(args, { stdout: process.stdout, stderr: process.stderr });

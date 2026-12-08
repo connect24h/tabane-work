@@ -1,15 +1,17 @@
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { basename, dirname, join, resolve, sep } from 'node:path';
 import { selectWorker, type BudgetSummary, type WorkerName } from '../domain/budget.ts';
 import { defaultStateDir } from '../config/local-config.ts';
 import { ensurePrivateDirectory } from '../store/private-state.ts';
 import type { WorkDb } from '../store/work-db.ts';
 import { buildAutoScanPrompt, buildCrossReviewPrompt, buildTaskPrompt } from './dispatch-prompts.ts';
 import type { DispatchPlan, PlannedAssignment } from './dispatcher.ts';
-import { assertProjectWorktree, implementationBase, latestReviewBase, readMetadata, readWorktreePatch } from './pardev-worktree.ts';
+import {
+  implementationBase, latestReviewBase, openTrustedWorktree, readMetadata, readWorktreePatch, resolveBaseCommit,
+} from './pardev-worktree.ts';
 import { LOCAL_REVIEW_PATCH, startLocalWorker } from './local-runner.ts';
 import { ExecutableNotFoundError, resolveExecutable } from './executable.ts';
 import { SAFE_GIT_ARGS } from './git-safety.ts';
@@ -80,7 +82,10 @@ export function executeDispatchPlan(db: WorkDb, plan: DispatchPlan, options: Dis
       kind: 'propose', category: 'docs', risk: 'low', priority: 40, proposed: false,
       preferredWorker: worker, createdBy: options.orchestrator,
     }, now);
-    const launched = tryLaunchImplementation(db, { task, project, worker, prompt: buildAutoScanPrompt(project) }, ctx);
+    const launched = tryLaunchImplementation(db, { task, project, worker, prompt: buildAutoScanPrompt(project) }, ctx, () => {
+      // Another dispatcher filled the project's slots first; drop this scan instead of queueing it.
+      db.rejectTask(task.id, 'auto-scan skipped: project concurrency is full', now);
+    });
     if (launched) {
       started.push(launched);
       db.touchProjectScanned(projectId, now);
@@ -92,13 +97,26 @@ export function executeDispatchPlan(db: WorkDb, plan: DispatchPlan, options: Dis
 type LauncherInput = Pick<PlannedAssignment, 'project' | 'task' | 'worker'>;
 type ImplementationInput = LauncherInput & { readonly prompt?: string };
 
-function tryLaunchImplementation(db: WorkDb, item: ImplementationInput, ctx: LaunchContext): ExecutedTask | null {
+function tryLaunchImplementation(
+  db: WorkDb, item: ImplementationInput, ctx: LaunchContext, onUnclaimed?: () => void,
+): ExecutedTask | null {
+  const claim = { worker: item.worker, orchestrator: ctx.orchestrator, pardevRun: ctx.runId, pardevTask: `t${item.task.id}` };
+  // Another dispatcher may have planned the same task or slot. Only the one that claims it launches a worker.
+  if (!db.claimTask(item.task.id, claim, ctx.now)) {
+    onUnclaimed?.();
+    return null;
+  }
   try {
     // A legacy runner has no read-only implementation contract.
     const runner = item.project.autonomy.edit_worktree === 'auto' ? ctx : { ...ctx, pardevBin: undefined };
     return launchImplementation(db, item, runner);
   } catch (error) {
-    db.markTaskLaunchFailed(item.task.id, ctx.now, error instanceof ExecutableNotFoundError ? error.message : undefined);
+    if (error instanceof StartedWorkerError) {
+      // The worker is already running, so retrying from the queue would start a second one.
+      db.failClaimedTask(item.task.id, claim, ctx.now, `worker started but could not be recorded: ${error.message}`);
+    } else {
+      db.releaseTaskClaim(item.task.id, claim, ctx.now, error instanceof ExecutableNotFoundError ? error.message : undefined);
+    }
     return null;
   }
 }
@@ -114,18 +132,21 @@ function launchImplementation(
   const env: NodeJS.ProcessEnv = { ...process.env, PARDEV_HOME: ctx.pardevHome };
   delete env.PARDEV_AGY_YOLO;
 
-  let base = project.defaultBranch;
+  let base: string;
   let patchPath: string | undefined;
   // pardev creates a new checkout on every launch. Restore the prior work before its worker starts.
   if (task.reviewRounds > 0) {
     if (!task.worktreePath) throw new Error(`Task #${task.id} has no worktree to resume`);
-    base = implementationBase(project, task, ctx.pardevHome);
-    const patch = readWorktreePatch(task.worktreePath, base);
+    const tree = openTrustedWorktree(safeItem.project.repoPath, db.validateRepoPath(task.worktreePath));
+    base = implementationBase(project, task, tree);
+    const patch = readWorktreePatch(tree, base);
     if (patch) {
       patchPath = writeArtifact(ctx, `${slug}.patch`, patch);
       if (ctx.pardevBin !== undefined)
         env.PARDEV_SETUP = `git ${SAFE_GIT_ARGS.map(shellQuote).join(' ')} apply --whitespace=nowarn -- ${shellQuote(patchPath)} || exit $?\n${env.PARDEV_SETUP ?? ''}`;
     }
+  } else {
+    base = resolveBaseCommit(safeItem.project.repoPath, project.defaultBranch);
   }
 
   const prompt = item.prompt ?? buildTaskPrompt(project, task);
@@ -134,13 +155,31 @@ function launchImplementation(
     readOnly: project.autonomy.edit_worktree !== 'auto' || ['propose', 'research', 'review', 'audit'].includes(task.kind),
     ...(patchPath === undefined ? {} : { patchPath }),
   });
-  const meta = join(ctx.pardevHome, ctx.runId, slug);
-  db.markTaskRunning(task.id, {
-    worker, orchestrator: ctx.orchestrator, pardevRun: ctx.runId, pardevTask: slug,
-    branch: readMetadata(meta, 'branch') || `pardev/${ctx.runId}/${slug}`,
-    worktreePath: result.worktreePath,
-  }, ctx.now);
-  return result;
+  try {
+    const meta = join(ctx.pardevHome, ctx.runId, slug);
+    const worktreePath = containedWorktree(ctx, safeItem.project.repoPath, slug, result.worktreePath);
+    db.markTaskRunning(task.id, {
+      worker, orchestrator: ctx.orchestrator, pardevRun: ctx.runId, pardevTask: slug,
+      branch: readMetadata(meta, 'branch') || `pardev/${ctx.runId}/${slug}`,
+      worktreePath, baseCommit: base,
+    }, ctx.now);
+    return { ...result, worktreePath };
+  } catch (error) {
+    throw new StartedWorkerError(error instanceof Error ? error.message : String(error), { cause: error });
+  }
+}
+
+class StartedWorkerError extends Error {}
+
+/** Later syncs inspect this path, so it must be a registered checkout of the project under a known run root. */
+function containedWorktree(ctx: LaunchContext, repo: string, slug: string, reported: string): string {
+  const home = realpathSync(ctx.pardevHome);
+  if (ctx.pardevBin === undefined) return join(home, ctx.runId, slug, 'worktree-checkout');
+  const { path } = openTrustedWorktree(repo, reported);
+  // pardev places checkouts beside the repository: <parent>/.pardev-wt/<name>/<run>/<task>.
+  const roots = [home, join(realpathSync(dirname(repo)), '.pardev-wt', basename(repo))];
+  if (!roots.some((root) => path.startsWith(root + sep))) throw new Error('Worker checkout is outside the run directories.');
+  return path;
 }
 
 function shellQuote(value: string): string {
@@ -151,16 +190,19 @@ function launchReview(db: WorkDb, item: PlannedAssignment, ctx: LaunchContext): 
   const { task, worker, project } = item;
   const slug = `r${task.id}-${task.reviewRounds}`;
   const run = { pardevRun: ctx.runId, pardevTask: slug };
-  db.markReviewRunning(task.id, { ...run, worker, expectedRound: task.reviewRounds }, ctx.now);
+  try {
+    db.markReviewRunning(task.id, { ...run, worker, expectedRound: task.reviewRounds }, ctx.now);
+  } catch {
+    return null; // Another dispatcher already started this review.
+  }
   try {
     if (!task.worktreePath) throw new Error(`Task #${task.id} has no implementation worktree`);
     const repo = db.validateRepoPath(project.repoPath);
-    const worktree = db.validateRepoPath(task.worktreePath);
-    assertProjectWorktree(repo, worktree);
-    const base = implementationBase(project, task, ctx.pardevHome);
+    const tree = openTrustedWorktree(repo, db.validateRepoPath(task.worktreePath));
+    const base = implementationBase(project, task, tree);
     const reviewContext = { ...ctx, artifactDir: join(ctx.artifactDir, slug) };
     mkdirSync(reviewContext.artifactDir, { mode: 0o700 });
-    const patch = writeArtifact(reviewContext, `${slug}.patch`, readWorktreePatch(worktree, base));
+    const patch = writeArtifact(reviewContext, `${slug}.patch`, readWorktreePatch(tree, base));
     const reviewInput = ctx.pardevBin === undefined ? LOCAL_REVIEW_PATCH : patch;
     const prompt = [
       `実装開始時のベース: ${base}`,

@@ -19,7 +19,9 @@ import {
 } from '../domain/budget.ts';
 import { assertPrivateDirectory } from '../store/private-state.ts';
 import type { ProjectRecord, TaskRecord, WorkDb } from '../store/work-db.ts';
-import { assertProjectWorktree, readMetadata, readWorktreeDiffStat } from './pardev-worktree.ts';
+import {
+  implementationBase, openTrustedWorktree, readMetadata, readWorktreeDiffStat, type TrustedWorktree,
+} from './pardev-worktree.ts';
 
 export { executeDispatchPlan, type ExecutedTask } from './pardev-dispatch.ts';
 
@@ -143,7 +145,8 @@ function projectSkipReason(project: ProjectRecord, state: PlanningState, review 
     }
     if (options.activeRepoIds?.has(project.id)) return `project ${project.id} has recent repo activity (active)`;
   }
-  if (isInQuietHours(now, project.quietHours, options.timeZone ?? 'Asia/Tokyo')) {
+  const timeZone = options.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
+  if (isInQuietHours(now, project.quietHours, timeZone)) {
     return `project ${project.id} is in quiet hours`;
   }
   if ((runningPerProject.get(project.id) ?? 0) >= project.concurrency) {
@@ -260,6 +263,10 @@ export function syncRunningTasks(
   for (const task of db.listTasks({ status: 'running' })) {
     if (!task.pardevRun || !task.pardevTask) continue;
     const meta = inspectRun(join(home, task.pardevRun, task.pardevTask));
+    if (failIfUnlaunched(db, task, meta.metaDir, now)) {
+      results.push({ taskId: task.id, status: 'failed' });
+      continue;
+    }
     results.push(meta.running
       ? { taskId: task.id, status: 'running' }
       : syncFinishedTask(db, task, { ...meta, now }));
@@ -271,6 +278,30 @@ export function syncRunningTasks(
     results.push(syncReviewTask(db, task, { ...meta, now }));
   }
   return results;
+}
+
+const LAUNCH_RECORD_TIMEOUT_MS = 10 * 60_000;
+
+/** Fails running tasks whose dispatcher stopped after claiming them, before the runner recorded a launch. */
+export function expireStaleLaunches(
+  db: WorkDb,
+  options: { readonly pardevHome?: string; readonly now?: Date } = {},
+): readonly number[] {
+  const now = options.now ?? new Date();
+  const home = options.pardevHome ?? process.env.PARDEV_HOME ?? join(homedir(), '.local/state/pardev');
+  if (existsSync(home)) assertPrivateDirectory(home);
+  return db.listTasks({ status: 'running' })
+    .filter((task) => task.pardevRun && task.pardevTask &&
+      failIfUnlaunched(db, task, join(home, task.pardevRun, task.pardevTask), now))
+    .map(({ id }) => id);
+}
+
+function failIfUnlaunched(db: WorkDb, task: TaskRecord, metaDir: string, now: Date): boolean {
+  if (readMetadata(metaDir, 'state') || readMetadata(metaDir, 'pid')) return false;
+  const claimedAt = Date.parse(task.startedAt ?? task.updatedAt);
+  if (!(now.getTime() - claimedAt >= LAUNCH_RECORD_TIMEOUT_MS)) return false;
+  return db.failClaimedTask(task.id, { pardevRun: task.pardevRun!, pardevTask: task.pardevTask! }, now,
+    'worker did not record a launch within 10 minutes of being claimed');
 }
 
 interface RunState {
@@ -349,9 +380,23 @@ function syncFinishedTask(
   let verificationSummary = deadPid === null ? `worker exited ${exitCode}` : `worker PID ${deadPid} no longer exists`;
   let verifyPassed = exitCode === 0;
   let diffStat = '';
-  if (task.worktreePath && existsSync(task.worktreePath)) {
+  let tree: TrustedWorktree | null = null;
+  if (!task.worktreePath || !existsSync(task.worktreePath)) {
+    // Without the checkout, a successful exit cannot be inspected or verified.
+    verifyPassed = false;
+    if (deadPid === null && exitCode === 0) verificationSummary = 'implementation worktree is missing';
+  } else {
     try {
-      diffStat = readWorktreeDiffStat(task.worktreePath, readMetadata(metaDir, 'base'));
+      if (!project) throw new Error(`project ${task.projectId} is missing`);
+      tree = openTrustedWorktree(db.validateRepoPath(project.repoPath), db.validateRepoPath(task.worktreePath));
+    } catch (error) {
+      verifyPassed = false;
+      verificationSummary = `refused to inspect an untrusted worktree: ${error instanceof Error ? error.message : error}`;
+    }
+  }
+  if (tree) {
+    try {
+      diffStat = readWorktreeDiffStat(tree, implementationBase(project!, task, tree));
     } catch (error) {
       verifyPassed = false;
       verificationSummary = `could not inspect implementation diff: ${error instanceof Error ? error.message : error}`;
@@ -361,8 +406,8 @@ function syncFinishedTask(
   if (verifyPassed && task.kind === 'propose') {
     const registered = registerProposals(db, task, fullResultText, now);
     verificationSummary = `registered ${registered} proposals from scan`;
-  } else if (verifyPassed && project && task.worktreePath && diffStat.length > 0) {
-    const verification = verifyWorktree(db, project, task.worktreePath);
+  } else if (verifyPassed && project && tree && diffStat.length > 0) {
+    const verification = verifyWorktree(project, tree);
     verifyPassed = verification.passed;
     verificationSummary = verification.summary;
   }
@@ -382,16 +427,14 @@ function syncFinishedTask(
   return { taskId: task.id, status: nextStatus };
 }
 
-function verifyWorktree(db: WorkDb, project: ProjectRecord, worktreePath: string) {
+function verifyWorktree(project: ProjectRecord, tree: TrustedWorktree) {
   if (project.autonomy.run_tests !== 'auto') {
     return { passed: true, summary: `verification skipped: run_tests is ${project.autonomy.run_tests}` };
   }
   if (!project.testCommand) return { passed: true, summary: 'verification skipped: no configured test command' };
   try {
-    const worktree = db.validateRepoPath(worktreePath);
-    assertProjectWorktree(db.validateRepoPath(project.repoPath), worktree);
     const check = spawnSync('bash', ['-c', project.testCommand], {
-      cwd: worktree,
+      cwd: tree.path,
       encoding: 'utf-8',
       stdio: 'ignore',
       timeout: 300_000,

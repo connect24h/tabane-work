@@ -59,6 +59,15 @@ function envProtectedPaths(env: NodeJS.ProcessEnv): readonly string[] {
     .filter(Boolean);
 }
 
+function isTimeZone(timeZone: string): boolean {
+  try {
+    new Intl.DateTimeFormat('en', { timeZone });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function loadLocalConfig(
   configPath: string = defaultConfigPath(),
   env: NodeJS.ProcessEnv = process.env,
@@ -68,6 +77,9 @@ export function loadLocalConfig(
   const fromEnv = envProtectedPaths(env);
 
   const parsed = localConfigSchema.parse(existsSync(configPath) ? JSON.parse(readFileSync(configPath, 'utf-8')) : {});
+  if (parsed.timeZone !== undefined && !isTimeZone(parsed.timeZone)) {
+    throw new Error(`Invalid timeZone "${parsed.timeZone}" in ${configPath}: expected an IANA time zone such as "Asia/Tokyo"`);
+  }
   return {
     protectedPaths: [...new Set([...parsed.protectedPaths, ...fromEnv])],
     defaultDisabledProjects: parsed.defaultDisabledProjects,
