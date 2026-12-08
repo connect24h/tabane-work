@@ -103,7 +103,12 @@ function tryLaunchImplementation(db: WorkDb, item: ImplementationInput, ctx: Lau
     const runner = item.project.autonomy.edit_worktree === 'auto' ? ctx : { ...ctx, pardevBin: undefined };
     return launchImplementation(db, item, runner);
   } catch (error) {
-    db.markTaskLaunchFailed(item.task.id, claim, ctx.now, error instanceof ExecutableNotFoundError ? error.message : undefined);
+    if (error instanceof StartedWorkerError) {
+      // The worker is already running, so retrying from the queue would start a second one.
+      db.failClaimedTask(item.task.id, claim, ctx.now, `worker started but could not be recorded: ${error.message}`);
+    } else {
+      db.releaseTaskClaim(item.task.id, claim, ctx.now, error instanceof ExecutableNotFoundError ? error.message : undefined);
+    }
     return null;
   }
 }
@@ -142,15 +147,21 @@ function launchImplementation(
     readOnly: project.autonomy.edit_worktree !== 'auto' || ['propose', 'research', 'review', 'audit'].includes(task.kind),
     ...(patchPath === undefined ? {} : { patchPath }),
   });
-  const meta = join(ctx.pardevHome, ctx.runId, slug);
-  const worktreePath = containedWorktree(ctx, safeItem.project.repoPath, slug, result.worktreePath);
-  db.markTaskRunning(task.id, {
-    worker, orchestrator: ctx.orchestrator, pardevRun: ctx.runId, pardevTask: slug,
-    branch: readMetadata(meta, 'branch') || `pardev/${ctx.runId}/${slug}`,
-    worktreePath, baseCommit: base,
-  }, ctx.now);
-  return { ...result, worktreePath };
+  try {
+    const meta = join(ctx.pardevHome, ctx.runId, slug);
+    const worktreePath = containedWorktree(ctx, safeItem.project.repoPath, slug, result.worktreePath);
+    db.markTaskRunning(task.id, {
+      worker, orchestrator: ctx.orchestrator, pardevRun: ctx.runId, pardevTask: slug,
+      branch: readMetadata(meta, 'branch') || `pardev/${ctx.runId}/${slug}`,
+      worktreePath, baseCommit: base,
+    }, ctx.now);
+    return { ...result, worktreePath };
+  } catch (error) {
+    throw new StartedWorkerError(error instanceof Error ? error.message : String(error), { cause: error });
+  }
 }
+
+class StartedWorkerError extends Error {}
 
 /** Later syncs inspect this path, so it must be a registered checkout of the project under a known run root. */
 function containedWorktree(ctx: LaunchContext, repo: string, slug: string, reported: string): string {

@@ -23,6 +23,7 @@ import { renderWorkBoard } from '../render/work-board.ts';
 import { terminalSafe } from '../render/terminal-text.ts';
 import {
   executeDispatchPlan,
+  expireStaleLaunches,
   planDispatch,
   syncRunningTasks,
 } from '../services/dispatcher.ts';
@@ -346,6 +347,8 @@ function handleDispatch(args: readonly string[], db: WorkDb, { cfg, rt }: Projec
   });
   const status = bindWorkerAccounts((rt.readStatus ?? readTabaneStatus)(), cfg.workerAccounts);
   const now = (rt.now ?? (() => new Date()))();
+  // Claims left by a dispatcher that stopped before launching would otherwise hold project slots forever.
+  if (!values['dry-run']) expireStaleLaunches(db, { now });
   const budget: BudgetSummary = evaluateBudget(status, now);
   const plan = planDispatch(db, budget, {
     now,

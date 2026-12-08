@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_AUTONOMY } from '../domain/autonomy.ts';
 import { evaluateBudget, WORKER_NAMES, type TabaneStatusOutput, type WorkerName } from '../domain/budget.ts';
 import { WorkDb } from '../store/work-db.ts';
-import { executeDispatchPlan, planDispatch, parseProposalsFromOutput, parseReviewVerdict, syncRunningTasks } from './dispatcher.ts';
+import { executeDispatchPlan, expireStaleLaunches, planDispatch, parseProposalsFromOutput, parseReviewVerdict, syncRunningTasks } from './dispatcher.ts';
 
 import * as localRunner from './local-runner.ts';
 
@@ -727,9 +727,12 @@ it('records a clear launch failure when the external runner cannot be resolved',
   expect(executeDispatchPlan(db, plan, {
     orchestrator: 'test', pardevBin: 'missing-fixture-runner', pardevHome: dir, stateDir: dir, now: NOW,
   })).toEqual([]);
+  // The worker never started, so the task returns to the queue with the reason.
   expect(db.getTask(task.id)).toMatchObject({
-    status: 'failed', verificationSummary: 'Executable not found: missing-fixture-runner',
+    status: 'ready', verificationSummary: 'Executable not found: missing-fixture-runner',
+    pardevRun: null, pardevTask: null, assignedWorker: null,
   });
+  expect(db.countRunningTasksByProject('demo')).toBe(0);
 });
 
 it('should launch the planned auto-scan worker and harvest its proposals', () => {
@@ -1027,5 +1030,40 @@ describe('git environment for worker checkouts', () => {
     const log = readFileSync(envLog, 'utf-8');
     expect(log).not.toMatch(/^GIT_CONFIG_PARAMETERS=.*filter\.x/m);
     expect(log).not.toMatch(/^GIT_EXEC_PATH=/m);
+  });
+});
+
+describe('claimed tasks without a launch record', () => {
+  const claim = { worker: 'codex', orchestrator: 'test', pardevRun: 'crashed-run', pardevTask: 't1' } as const;
+  const minutesLater = (minutes: number) => new Date(NOW.getTime() + minutes * 60_000);
+
+  it.each([
+    ['sync', (now: Date) => syncRunningTasks(db, { pardevHome: dir, now })],
+    ['dispatch', (now: Date) => expireStaleLaunches(db, { pardevHome: dir, now })],
+  ] as const)('fails them after 10 minutes on the next %s', (_name, run) => {
+    addProject('demo');
+    const task = addTask('demo');
+    expect(db.claimTask(task.id, { ...claim, pardevTask: `t${task.id}` }, NOW)).toBe(true);
+
+    run(minutesLater(9));
+    expect(db.getTask(task.id)?.status).toBe('running');
+    run(minutesLater(10));
+    expect(db.getTask(task.id)).toMatchObject({
+      status: 'failed', verificationSummary: expect.stringMatching(/did not record a launch within 10 minutes/),
+    });
+    expect(db.countRunningTasksByProject('demo')).toBe(0);
+  });
+
+  it('keeps a claimed task running once its runner recorded the launch', () => {
+    addProject('demo');
+    const task = addTask('demo');
+    db.claimTask(task.id, { ...claim, pardevTask: `t${task.id}` }, NOW);
+    const meta = join(dir, claim.pardevRun, `t${task.id}`);
+    mkdirSync(meta, { recursive: true });
+    writeFileSync(join(meta, 'state'), 'running');
+    writeFileSync(join(meta, 'pid'), String(process.pid));
+
+    syncRunningTasks(db, { pardevHome: dir, now: minutesLater(30) });
+    expect(db.getTask(task.id)?.status).toBe('running');
   });
 });

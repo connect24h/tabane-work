@@ -263,6 +263,10 @@ export function syncRunningTasks(
   for (const task of db.listTasks({ status: 'running' })) {
     if (!task.pardevRun || !task.pardevTask) continue;
     const meta = inspectRun(join(home, task.pardevRun, task.pardevTask));
+    if (failIfUnlaunched(db, task, meta.metaDir, now)) {
+      results.push({ taskId: task.id, status: 'failed' });
+      continue;
+    }
     results.push(meta.running
       ? { taskId: task.id, status: 'running' }
       : syncFinishedTask(db, task, { ...meta, now }));
@@ -274,6 +278,30 @@ export function syncRunningTasks(
     results.push(syncReviewTask(db, task, { ...meta, now }));
   }
   return results;
+}
+
+const LAUNCH_RECORD_TIMEOUT_MS = 10 * 60_000;
+
+/** Fails running tasks whose dispatcher stopped after claiming them, before the runner recorded a launch. */
+export function expireStaleLaunches(
+  db: WorkDb,
+  options: { readonly pardevHome?: string; readonly now?: Date } = {},
+): readonly number[] {
+  const now = options.now ?? new Date();
+  const home = options.pardevHome ?? process.env.PARDEV_HOME ?? join(homedir(), '.local/state/pardev');
+  if (existsSync(home)) assertPrivateDirectory(home);
+  return db.listTasks({ status: 'running' })
+    .filter((task) => task.pardevRun && task.pardevTask &&
+      failIfUnlaunched(db, task, join(home, task.pardevRun, task.pardevTask), now))
+    .map(({ id }) => id);
+}
+
+function failIfUnlaunched(db: WorkDb, task: TaskRecord, metaDir: string, now: Date): boolean {
+  if (readMetadata(metaDir, 'state') || readMetadata(metaDir, 'pid')) return false;
+  const claimedAt = Date.parse(task.startedAt ?? task.updatedAt);
+  if (!(now.getTime() - claimedAt >= LAUNCH_RECORD_TIMEOUT_MS)) return false;
+  return db.failClaimedTask(task.id, { pardevRun: task.pardevRun!, pardevTask: task.pardevTask! }, now,
+    'worker did not record a launch within 10 minutes of being claimed');
 }
 
 interface RunState {

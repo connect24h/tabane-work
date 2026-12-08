@@ -620,12 +620,21 @@ export class WorkDb {
     return this.getTask(id)!;
   }
 
-  markTaskLaunchFailed(id: number, claim: ReviewRun, now: Date, summary = 'worker could not start'): void {
+  /** Returns a claimed task to the queue when its worker never started. */
+  releaseTaskClaim(id: number, claim: ReviewRun, now: Date, summary = 'worker could not start'): void {
+    this.db.prepare(`UPDATE tasks SET status = 'ready', verification_summary = ?, assigned_worker = NULL,
+      orchestrator = NULL, pardev_run = NULL, pardev_task = NULL, started_at = NULL, updated_at = ?
+      WHERE id = ? AND status = 'running' AND pardev_run = ? AND pardev_task = ?`)
+      .run(summary, now.toISOString(), id, claim.pardevRun, claim.pardevTask);
+  }
+
+  /** Fails a claimed task, for example when its dispatcher stopped before the runner recorded a launch. */
+  failClaimedTask(id: number, claim: ReviewRun, now: Date, summary: string): boolean {
     const at = now.toISOString();
-    this.db.prepare(`UPDATE tasks SET status = 'failed', verification_summary = ?,
+    return this.db.prepare(`UPDATE tasks SET status = 'failed', verification_summary = ?,
       finished_at = ?, updated_at = ?
       WHERE id = ? AND status = 'running' AND pardev_run = ? AND pardev_task = ?`)
-      .run(summary, at, at, id, claim.pardevRun, claim.pardevTask);
+      .run(summary, at, at, id, claim.pardevRun, claim.pardevTask).changes === 1;
   }
 
   markReviewRunning(
