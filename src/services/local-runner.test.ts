@@ -53,9 +53,10 @@ it('looks up provider CLIs only in absolute PATH directories', () => {
     mkdirSync(join(worktree, 'relative-bin'));
     writeFileSync(promptPath, 'fixture task');
     writeFileSync(join(dir, 'job.json'), JSON.stringify({ worker: 'codex', worktree, promptPath, readOnly: true }));
-    writeFileSync(join(worktree, 'codex'), '#!/bin/sh\nprintf cwd', { mode: 0o700 });
-    writeFileSync(join(worktree, 'relative-bin', 'codex'), '#!/bin/sh\nprintf relative', { mode: 0o700 });
-    writeFileSync(join(absoluteBin, 'codex'), '#!/bin/sh\nprintf absolute', { mode: 0o700 });
+    // The fake CLIs read the prompt like real workers; exiting before stdin is written makes spawnSync fail with EPIPE.
+    writeFileSync(join(worktree, 'codex'), '#!/bin/sh\n/bin/cat >/dev/null\nprintf cwd', { mode: 0o700 });
+    writeFileSync(join(worktree, 'relative-bin', 'codex'), '#!/bin/sh\n/bin/cat >/dev/null\nprintf relative', { mode: 0o700 });
+    writeFileSync(join(absoluteBin, 'codex'), '#!/bin/sh\n/bin/cat >/dev/null\nprintf absolute', { mode: 0o700 });
 
     vi.stubEnv('PATH', `:relative-bin:${absoluteBin}`);
     handleLocalWorker(['__tabane-work-run', dir]);
