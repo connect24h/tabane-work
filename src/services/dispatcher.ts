@@ -246,7 +246,7 @@ export function parseProposalsFromOutput(text: string): readonly ParsedProposal[
 export interface SyncedTaskResult {
   readonly taskId: number;
   readonly status: 'running' | 'review' | 'ready' | 'done' | 'failed';
-  readonly verificationSummary: string;
+  readonly reviewStatus?: 'running' | 'passed' | 'needs_fix';
 }
 
 export function syncRunningTasks(
@@ -261,7 +261,7 @@ export function syncRunningTasks(
     if (!task.pardevRun || !task.pardevTask) continue;
     const meta = inspectRun(join(home, task.pardevRun, task.pardevTask));
     results.push(meta.running
-      ? { taskId: task.id, status: 'running', verificationSummary: 'still running' }
+      ? { taskId: task.id, status: 'running' }
       : syncFinishedTask(db, task, { ...meta, now }));
   }
 
@@ -294,7 +294,7 @@ function syncReviewTask(db: WorkDb, task: TaskRecord, run: RunState & { readonly
   const starting = state === '' || (state === 'running' && !workerPidSchema.safeParse(readMetadata(metaDir, 'pid')).success);
   const missingMetadata = starting && now.getTime() - Date.parse(task.updatedAt) >= 60_000;
   if (run.running && !missingMetadata) {
-    return { taskId: task.id, status: 'review', verificationSummary: 'cross-review still running' };
+    return { taskId: task.id, status: 'review', reviewStatus: 'running' };
   }
 
   const expectedRun = { pardevRun: task.reviewPardevRun!, pardevTask: task.reviewPardevTask! };
@@ -307,11 +307,11 @@ function syncReviewTask(db: WorkDb, task: TaskRecord, run: RunState & { readonly
     : reviewFailure(deadPid, missingMetadata, exit);
   if (verdict?.verdict === 'NEEDS_FIX' && task.reviewRounds < 2) {
     db.requeueTaskForRework(task.id, { reviewNotes, expectedRun }, now);
-    return { taskId: task.id, status: 'ready', verificationSummary: reviewNotes };
+    return { taskId: task.id, status: 'ready', reviewStatus: 'needs_fix' };
   }
   const reviewStatus = verdict?.verdict === 'PASS' ? 'passed' : 'needs_fix';
   db.markReviewFinished(task.id, { reviewStatus, reviewNotes, expectedRun }, now);
-  return { taskId: task.id, status: 'review', verificationSummary: reviewNotes };
+  return { taskId: task.id, status: 'review', reviewStatus };
 }
 
 function reviewFailure(deadPid: number | null, missingMetadata: boolean, exit: string): string {
@@ -379,7 +379,7 @@ function syncFinishedTask(
     exitCode,
     diffStat,
   }, now);
-  return { taskId: task.id, status: nextStatus, verificationSummary };
+  return { taskId: task.id, status: nextStatus };
 }
 
 function verifyWorktree(db: WorkDb, project: ProjectRecord, worktreePath: string) {

@@ -186,6 +186,34 @@ describe('tabane-work CLI', () => {
     expect(html).toContain('Check &lt;tag&gt; &amp; whitespace');
   });
 
+  it.each([false, true])('prints only sync statuses (json=%s)', (json) => {
+    const reviewDir = join(dir, 'run', 'review');
+    mkdirSync(reviewDir, { recursive: true });
+    vi.stubEnv('PARDEV_HOME', dir);
+    exec(['project', 'add', '--id', 'demo', '--repo', dir]);
+    exec(['task', 'add', '--project', 'demo', '--title', 'Review fixture']);
+    const db = new WorkDb(dbPath);
+    try {
+      const { id } = db.listTasks()[0]!;
+      db.markTaskRunning(id, {
+        worker: 'codex', orchestrator: 'test', pardevRun: 'run', pardevTask: 'task', branch: 'main', worktreePath: dir,
+      });
+      db.markTaskFinished(id, {
+        status: 'review', resultSummary: 'Done', verificationSummary: 'Verified', exitCode: 0, diffStat: '1 file changed',
+      });
+      db.markReviewRunning(id, { worker: 'agy', pardevRun: 'run', pardevTask: 'review' });
+      writeFileSync(join(reviewDir, 'state'), 'done');
+      writeFileSync(join(reviewDir, 'exit'), '0');
+      writeFileSync(join(reviewDir, 'result.md'), JSON.stringify({ verdict: 'PASS', summary: 'Private fixture text', issues: [] }));
+      const { out } = exec(json ? ['sync', '--json'] : ['sync']);
+      if (json) expect(JSON.parse(out)).toEqual([{ taskId: id, status: 'review', reviewStatus: 'passed' }]);
+      else expect(out).toBe(`#${id} -> review passed\n`);
+      expect(db.getTask(id)?.reviewNotes).toBe('Private fixture text');
+    } finally {
+      db.close();
+    }
+  });
+
   it('should support full project, task, dry-run dispatch, and HTML board workflow', () => {
     expect(exec(['project', 'add', '--id', 'demo', '--repo', join(dir, 'repo')]).code).toBe(0);
     const low = exec([

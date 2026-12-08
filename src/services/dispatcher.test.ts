@@ -296,7 +296,8 @@ describe('syncRunningTasks', () => {
 
     const results = syncRunningTasks(db, { pardevHome: dir, now: NOW });
 
-    expect(results).toEqual([{ taskId, status: 'failed', verificationSummary: `worker PID ${pid} no longer exists` }]);
+    expect(results).toEqual([{ taskId, status: 'failed' }]);
+    expect(db.getTask(taskId)?.verificationSummary).toBe(`worker PID ${pid} no longer exists`);
     expect(kill).toHaveBeenCalledWith(pid, 0);
     expect(db.getTask(taskId)?.status).toBe('failed');
     expect(db.countRunningTasksByProject('proj-a')).toBe(0);
@@ -727,9 +728,8 @@ it('should launch the planned auto-scan worker and harvest its proposals', () =>
   writeFileSync(join(meta, 'state'), 'done');
   const proposal = { title: 'Add boundary test', description: 'Cover the empty case', category: 'test', risk: 'low' };
   writeFileSync(join(meta, 'result.md'), JSON.stringify([proposal, proposal]));
-  expect(syncRunningTasks(db, { pardevHome: dir, now: NOW })).toMatchObject([
-    { status: 'done', verificationSummary: 'registered 1 proposals from scan' },
-  ]);
+  expect(syncRunningTasks(db, { pardevHome: dir, now: NOW })).toEqual([{ taskId: scan!.taskId, status: 'done' }]);
+  expect(db.getTask(scan!.taskId)?.verificationSummary).toBe('registered 1 proposals from scan');
   const task = db.listTasks().find(({ title }) => title === proposal.title)!;
   expect(task).toMatchObject({ ...proposal, status: 'proposed' });
   expect(planDispatch(db, roomyBudget(), { now: NOW }).assignments).toEqual([]);
