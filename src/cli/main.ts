@@ -28,8 +28,10 @@ import {
   planDispatch,
   syncRunningTasks,
 } from '../services/dispatcher.ts';
+import { applyCleanup, describeCleanupItem, planCleanup } from '../services/cleanup.ts';
 import { importPlatformManifests } from '../services/importer.ts';
 import { detectInteractiveWorkers, isRepoRecentlyActive } from '../services/interactive.ts';
+import { implementationBase, openTrustedWorktree, readWorktreePatch } from '../services/pardev-worktree.ts';
 import { readTabaneStatus } from '../services/tabane-status.ts';
 import { TASK_STATUSES, WorkDb, type TaskRecord, type TaskStatus } from '../store/work-db.ts';
 import { writePrivateState } from '../store/private-state.ts';
@@ -55,10 +57,12 @@ Workspace commands (tabane-work):
   project focus <id> [--minutes 60]     Pause work on a repository during an interactive session
   project unfocus <id>                 Clear the focus period
   task list|add|propose|approve|reject|done  Manage backlog and auto-discovered proposals
+  task diff <id>                        Print a task's changes through the trusted worktree checks
   task approve <id> [--yes]             Show the full request, then confirm (--yes without a terminal)
   dispatch [--dry-run] [--allow-auto-scan] [--max N] [--orchestrator <cli>] [--json]
   sync [--json]                         Harvest finished pardev runs and run verification
   board [-o <path>]                     Render HTML project & task board
+  cleanup [--yes] [--json]              Remove clean checkouts of finished tasks and merged runner branches
 `;
 
 function defaultDbPath(): string {
@@ -259,6 +263,54 @@ function confirmOnTerminal(rt: CliRuntime, question: string): boolean {
   return /^y(?:es)?$/i.test(answer.trim());
 }
 
+/** Prints a task's changes; git runs only through the registered admin dir, never the checkout's own .git. */
+function handleTaskDiff(rest: readonly string[], db: WorkDb, rt: CliRuntime): number {
+  const id = Number(rest[0]);
+  if (rest.length !== 1 || !Number.isInteger(id)) throw new Error('Usage: task diff <id>');
+  const task = db.getTask(id);
+  if (!task) throw new Error(`Task not found: ${id}`);
+  const project = db.getProject(task.projectId);
+  if (!project) throw new Error(`Project not found: ${task.projectId}`);
+  if (!task.worktreePath) throw new Error(`Task #${id} has no worktree`);
+  const tree = openTrustedWorktree(db.validateRepoPath(project.repoPath), db.validateRepoPath(task.worktreePath));
+  const patch = readWorktreePatch(tree, implementationBase(project, task, tree));
+  // Raw output can be piped to `git apply`; a terminal gets escaped control characters instead.
+  const terminal = rt.isInteractive ?? Boolean(process.stdout.isTTY);
+  rt.stdout.write(terminal ? patch.split('\n').map(terminalSafe).join('\n') : patch);
+  return 0;
+}
+
+/** Removes clean checkouts of finished tasks and their merged runner branches, after confirmation. */
+function handleCleanup(args: readonly string[], db: WorkDb, rt: CliRuntime): number {
+  const { values } = parseArgs({
+    args: [...args],
+    options: { yes: { type: 'boolean', default: false }, json: { type: 'boolean', default: false } },
+  });
+  const plan = planCleanup(db);
+  const lines = plan.map(describeCleanupItem);
+  const removable = plan.some((item) => item.removeWorktree);
+  if (!removable) {
+    writeOut(rt, plan, Boolean(values.json), [...lines, 'Nothing to clean up.'].join('\n'));
+    return 0;
+  }
+  if (!values.json) rt.stdout.write(`${lines.join('\n')}\n`);
+  if (!values.yes) {
+    const interactive = rt.isInteractive ?? Boolean(process.stdin.isTTY && process.stdout.isTTY);
+    if (!interactive) {
+      rt.stdout.write('Nothing removed. Review the list above and rerun with --yes to remove it.\n');
+      return 1;
+    }
+    if (!(rt.confirm ?? ((q: string) => confirmOnTerminal(rt, q)))('Remove these checkouts and branches? [y/N] ')) {
+      rt.stdout.write('Nothing removed.\n');
+      return 1;
+    }
+  }
+  applyCleanup(db, plan);
+  if (values.json) rt.stdout.write(`${JSON.stringify(plan, null, 2)}\n`);
+  else rt.stdout.write('Cleanup finished.\n');
+  return 0;
+}
+
 function handleApprove(rest: readonly string[], db: WorkDb, rt: CliRuntime): number {
   const { positionals, values } = parseArgs({
     args: [...rest], allowPositionals: true, options: { yes: { type: 'boolean', default: false } },
@@ -361,6 +413,7 @@ function handleTask(args: readonly string[], db: WorkDb, rt: CliRuntime): number
     return 0;
   }
   if (sub === 'approve') return handleApprove(rest, db, rt);
+  if (sub === 'diff') return handleTaskDiff(rest, db, rt);
   if (sub === 'reject') {
     const id = Number(rest[0]);
     if (!Number.isInteger(id)) throw new Error('Usage: task reject <id> [reason]');
@@ -420,7 +473,10 @@ function handleDispatch(args: readonly string[], db: WorkDb, { cfg, rt }: Projec
     return 0;
   }
 
-  const executed = executeDispatchPlan(db, plan, { orchestrator: values.orchestrator, stateDir: defaultStateDir(), now });
+  const executed = executeDispatchPlan(db, plan, {
+    orchestrator: values.orchestrator, stateDir: defaultStateDir(), now, lang: cfg.lang,
+    ...(cfg.agyModel === undefined ? {} : { agyModel: cfg.agyModel }),
+  });
   const text =
     executed.length === 0
       ? `No tasks dispatched (mode: ${budget.mode}).`
@@ -458,6 +514,7 @@ function handleBoard(args: readonly string[], db: WorkDb, cfg: LocalConfig, rt: 
     generatedAt: now,
     timeZone: cfg.timeZone,
     links: cfg.boardLinks,
+    lang: cfg.lang,
   });
   writePrivateState(values.output, html);
   rt.stdout.write(`Board: ${values.output}\n`);
@@ -490,6 +547,8 @@ export function runCli(argv: readonly string[], rt: CliRuntime): number {
         return handleSync(argv.slice(1), db, rt);
       case 'board':
         return handleBoard(argv.slice(1), db, cfg, rt);
+      case 'cleanup':
+        return handleCleanup(argv.slice(1), db, rt);
       default:
         rt.stderr.write(`Unknown command: ${cmd}\n`);
         return 2;

@@ -13,7 +13,13 @@ const FORBIDDEN_PATTERNS = [
   { label: 'AWS access key', regex: /\bAKIA[0-9A-Z]{16}\b/ },
   { label: 'hardcoded /root/ path', regex: /\/root\// },
   { label: 'hardcoded home directory path', regex: /\/(?:home|Users)\/[^\s/]+\// },
-  { label: 'personal gmail address', regex: /[a-zA-Z0-9._%+-]+@gmail\.com/i },
+  {
+    label: 'personal gmail address',
+    regex: /[a-zA-Z0-9._%+-]+@gmail\.com/i,
+    // Bundled packages' licenses require keeping their copyright lines. The notices are generated from
+    // node_modules and a test fails if they are edited, so only those lines are exempt.
+    allow: (rel, line) => rel === 'THIRD_PARTY_NOTICES.md' && line.startsWith('Copyright '),
+  },
 ];
 
 const IGNORE_FILES = new Set(['pnpm-lock.yaml', 'scripts/privacy-audit.mjs']);
@@ -41,7 +47,7 @@ for (const rel of listCandidateFiles()) {
   const lines = content.split('\n');
   lines.forEach((line, idx) => {
     for (const rule of FORBIDDEN_PATTERNS) {
-      if (rule.regex.test(line)) {
+      if (rule.regex.test(line) && !rule.allow?.(rel, line)) {
         violations.push(`${rel}:${idx + 1}: matched ${rule.label}`);
       }
     }

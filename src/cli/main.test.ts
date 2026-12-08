@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -141,7 +141,10 @@ describe('tabane-work CLI', () => {
 
     const htmlPath = join(dir, 'work.html');
     exec(['board', '-o', htmlPath]);
-    expect(readFileSync(htmlPath, 'utf-8')).toContain('フォーカス中');
+    expect(readFileSync(htmlPath, 'utf-8')).toContain('Focused until');
+    writeFileSync(join(dir, 'config.json'), JSON.stringify({ lang: 'ja' }));
+    exec(['board', '-o', htmlPath]);
+    expect(readFileSync(htmlPath, 'utf-8')).toMatch(/<html lang="ja">[\s\S]*フォーカス中/);
 
     expect(exec(['project', 'unfocus', 'demo']).code).toBe(0);
     expect(JSON.parse(exec(['project', 'list', '--json']).out)).toMatchObject([{ focusedUntil: null }]);
@@ -264,6 +267,68 @@ describe('tabane-work CLI', () => {
     expect(res.code).toBe(0);
     expect(res.out).toContain('Reviewer finding');
     expect(JSON.parse(exec(['task', 'list', '--json']).out)[0].status).toBe('ready');
+  });
+
+  function implementationInReview() {
+    const repo = join(dir, 'repo');
+    const git = (...args: string[]) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf-8' }).trim();
+    execFileSync('git', ['init', '-q', '-b', 'main', repo]);
+    writeFileSync(join(repo, 'tracked'), 'original\n');
+    git('add', 'tracked');
+    git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-q', '-m', 'Initial');
+    const base = git('rev-parse', 'HEAD');
+    const worktree = join(dir, 'checkout');
+    git('worktree', 'add', '-q', '--detach', worktree, base);
+    writeFileSync(join(worktree, 'tracked'), 'changed\x1b[2J\n');
+    exec(['project', 'add', '--id', 'demo', '--repo', repo]);
+    exec(['task', 'add', '--project', 'demo', '--title', 'Change tracked']);
+    const db = new WorkDb(dbPath);
+    try {
+      const id = db.listTasks()[0]!.id;
+      db.markTaskRunning(id, {
+        worker: 'codex', orchestrator: 'test', pardevRun: 'run', pardevTask: `t${id}`, branch: 'pardev/run/t1',
+        worktreePath: worktree, baseCommit: base,
+      });
+      db.markTaskFinished(id, {
+        status: 'review', resultSummary: 'Done', verificationSummary: 'Verified', exitCode: 0, diffStat: '1 files changed',
+      });
+      return { id, worktree, base };
+    } finally {
+      db.close();
+    }
+  }
+
+  it('prints the diff of a task through the trusted worktree checks', () => {
+    const { id, worktree } = implementationInReview();
+    const piped = exec(['task', 'diff', String(id)]);
+    expect(piped.code).toBe(0);
+    expect(piped.out).toContain('-original\n+changed\x1b[2J\n');
+    const terminal = exec(['task', 'diff', String(id)], { isInteractive: true });
+    expect(terminal.out).toContain('+changed\\x1b[2J');
+
+    rmSync(join(worktree, '.git'));
+    mkdirSync(join(worktree, '.git'));
+    expect(() => exec(['task', 'diff', String(id)])).toThrow(/regular file/);
+  });
+
+  it('removes finished checkouts only after confirmation or --yes', () => {
+    const { id, worktree } = implementationInReview();
+    writeFileSync(join(worktree, 'tracked'), 'original\n');
+    exec(['task', 'done', String(id)]);
+
+    const piped = exec(['cleanup']);
+    expect(piped.code).toBe(1);
+    expect(piped.out).toContain(`remove checkout of task #${id}`);
+    expect(piped.out).toContain('--yes');
+    expect(existsSync(worktree)).toBe(true);
+
+    const declined = exec(['cleanup'], { isInteractive: true, confirm: () => false });
+    expect(declined.code).toBe(1);
+    expect(existsSync(worktree)).toBe(true);
+
+    expect(exec(['cleanup', '--yes']).code).toBe(0);
+    expect(existsSync(worktree)).toBe(false);
+    expect(exec(['cleanup']).out).toContain('Nothing to clean up.');
   });
 
   it('should show the reviewer and escaped review notes on the board', () => {

@@ -58,13 +58,26 @@ During sync, verification requires an explicit `project add --test` or manifest 
 It can execute code the worker modified, outside the worker sandbox and with your user's privileges. Enable it only for trusted repositories.
 On upgrade, previously imported standard test commands are cleared because they may have been inferred. Reimport a manifest with an explicit `test_command` to restore verification.
 Review the worktree and tests before integrating changes. Merge, push and deployment are maintainer actions.
+`tabane-work task diff <id>` prints a task's changes without following the worker-controlled `.git` in its checkout.
+`tabane-work cleanup` lists clean checkouts of finished tasks and their runner branches, and removes them after confirmation (`--yes` without a terminal).
+It keeps checkouts with changes and branches that are not merged into the default branch.
 You can opt into a compatible external `pardev` executable with `PARDEV_BIN`.
 With `edit_worktree: deny` or `edit_worktree: approval`, implementation and scan tasks use the built-in runner's read-only mode.
 The autonomy fields `local_commit`, `push_branch`, `open_pr`, `merge_pr`, `deploy`, `run_migration`, `delete_external_resource` and `send_external_message` are reserved. The orchestrator itself never performs those actions. Provider permissions govern what workers can do.
 
 ## Configuration and state
 
-Use the [example config](examples/config.example.json) in `~/.config/tabane-work/config.json`.
+Use the [example config](examples/config.example.json) in `~/.config/tabane-work/config.json`. All keys are optional.
+
+- `protectedPaths`: paths that are never registered as repositories, in addition to system paths.
+- `defaultDisabledProjects`: project IDs that `project import` registers as paused.
+- `manifestsDir`: the default directory for `project import`.
+- `timeZone`: the IANA time zone for quiet hours and board times. The system time zone is the default.
+- `lang`: `"en"` (default) or `"ja"`, the language of the board and of the instructions sent to workers.
+- `agyModel`: the model passed to agy with `--model`. Without it, agy uses its own default.
+- `workerAccounts`: the account of each provider that the local worker is signed into.
+- `boardOutputPath` and `boardLinks`: where `board` writes the HTML, and up to six relative or HTTPS links in its header.
+
 `TABANE_WORK_CONFIG` and `TABANE_WORK_STATE_DIR` override the default paths.
 Set `TABANE_CORE_BIN` or `TABANE_CORE_SCRIPT` if `tabane` is installed outside `PATH`.
 The default state directory is `~/.local/state/tabane`. An external legacy runner can use `PARDEV_HOME`.

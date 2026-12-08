@@ -670,7 +670,7 @@ it.each([
     const [rework] = executeDispatchPlan(db, planDispatch(db, roomyBudget(), { now: NOW }), options);
     expect(rework?.worker).toBe('codex');
     const reworkPrompt = readFileSync(join(stateDir, 'prompts', rework!.pardevRun, `${rework!.pardevTask}.md`), 'utf-8');
-    expect(reworkPrompt).toMatch(/## 依頼内容\nOriginal request\n\n## クロスレビューの指摘/);
+    expect(reworkPrompt).toMatch(/## Request\nOriginal request\n\n## Cross-review findings/);
     expect(reworkPrompt).toContain('Add boundary test');
     expect(readFileSync(join(rework!.worktreePath, 'tracked'), 'utf-8')).toBe('changed\n');
     expect(readFileSync(join(rework!.worktreePath, 'new file'), 'utf-8')).toBe('new\n');
@@ -745,6 +745,7 @@ it('should launch the planned auto-scan worker and harvest its proposals', () =>
     orchestrator: 'timer', pardevBin: fake, pardevHome: dir, stateDir: dir, now: NOW,
   });
   expect(scan?.worker).toBe(plan.autoScanWorkers?.demo);
+  expect(db.getTask(scan!.taskId)?.title).toBe('Improvement scan and task proposals (demo)');
   expect(db.getProject('demo')?.lastScannedAt).toBe(NOW.toISOString());
 
   const meta = join(dir, scan!.pardevRun, scan!.pardevTask);
@@ -1089,5 +1090,31 @@ it('enforces project concurrency when two dispatchers planned scans of the same 
     runner.mockRestore();
     vi.unstubAllEnvs();
     other.close();
+  }
+});
+
+it.each([
+  [undefined, []],
+  ['Fixture Model', ['--model', 'Fixture Model']],
+] as const)('passes the configured agy model (%s) to read-only reviews', (agyModel, expected) => {
+  const { task } = prepareReviewFixture('codex');
+  const { cli, fake } = fakePardev();
+  try {
+    vi.stubEnv('PATH', `${dir}:${process.env.PATH}`);
+    vi.stubEnv('AGY_DELEGATE_MODEL', undefined);
+    const budget = roomyBudget();
+    const limited = { ...budget, workers: { ...budget.workers, claude: { ...budget.workers.claude, blocked: true } } };
+    vi.stubEnv('PARDEV_AGY', cli);
+    executeDispatchPlan(db, planDispatch(db, limited, { now: NOW }), {
+      orchestrator: 'test', pardevBin: fake, pardevHome: dir, stateDir: join(dir, 'state'), now: NOW,
+      ...(agyModel === undefined ? {} : { agyModel }),
+    });
+    const recorded = db.getTask(task.id)!;
+    expect(recorded.reviewWorker).toBe('agy');
+    const args = readFileSync(join(dir, recorded.reviewPardevRun!, recorded.reviewPardevTask!, 'args'), 'utf-8').split('\n');
+    if (expected.length === 0) expect(args).not.toContain('--model');
+    else expect(args.slice(args.indexOf('--model'), args.indexOf('--model') + 2)).toEqual(expected);
+  } finally {
+    vi.unstubAllEnvs();
   }
 });

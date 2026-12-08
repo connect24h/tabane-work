@@ -18,13 +18,23 @@ const boardLinkSchema = z.object({
 
 export type BoardLink = Readonly<z.infer<typeof boardLinkSchema>>;
 
+export const LANGS = ['en', 'ja'] as const;
+export type Lang = (typeof LANGS)[number];
+
+const DEFAULT_BOARD_LINK_LABELS: Readonly<Record<Lang, string>> = {
+  en: '← Usage dashboard (tabane)',
+  ja: '← 使用量ダッシュボード (tabane)',
+};
+
 const localConfigSchema = z.object({
   protectedPaths: z.array(z.string().min(1)).default([]),
   defaultDisabledProjects: z.array(z.string().min(1)).default([]),
   manifestsDir: z.string().min(1).optional(),
   timeZone: z.string().min(1).optional(),
   boardOutputPath: z.string().min(1).optional(),
-  boardLinks: z.array(boardLinkSchema).max(6).default(() => [{ label: '← 使用量ダッシュボード (tabane)', href: './' }]),
+  boardLinks: z.array(boardLinkSchema).max(6).optional(),
+  lang: z.enum(LANGS).default('en'),
+  agyModel: z.string().trim().min(1).max(100).optional(),
   workerAccounts: z.partialRecord(z.enum(WORKER_NAMES), z.string().regex(/^[a-z0-9][a-z0-9-]{0,31}$/)).optional(),
 });
 
@@ -35,6 +45,10 @@ export interface LocalConfig {
   readonly timeZone: string;
   readonly boardOutputPath: string;
   readonly boardLinks: readonly BoardLink[];
+  /** Language of the board and of the instructions sent to workers. */
+  readonly lang: Lang;
+  /** Model passed to agy workers and reviewers; agy's own default applies when unset. */
+  readonly agyModel?: string;
   readonly workerAccounts?: Readonly<Partial<Record<WorkerName, string>>>;
 }
 
@@ -86,7 +100,9 @@ export function loadLocalConfig(
     manifestsDir: parsed.manifestsDir ?? null,
     timeZone: parsed.timeZone ?? fallbackTz,
     boardOutputPath: parsed.boardOutputPath ?? fallbackBoard,
-    boardLinks: parsed.boardLinks,
+    boardLinks: parsed.boardLinks ?? [{ label: DEFAULT_BOARD_LINK_LABELS[parsed.lang], href: './' }],
+    lang: parsed.lang,
+    ...(parsed.agyModel === undefined ? {} : { agyModel: parsed.agyModel }),
     ...(parsed.workerAccounts === undefined ? {} : { workerAccounts: parsed.workerAccounts }),
   };
 }

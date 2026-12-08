@@ -224,3 +224,33 @@ export function readWorktreeDiffStat(tree: TrustedWorktree, base: string): strin
   const count = new Set([...changed.split('\0').filter(Boolean), ...untrackedPaths(tree)]).size;
   return count === 0 ? '' : `${count} files changed`;
 }
+
+/** True when the checkout has tracked changes against its HEAD or untracked files. */
+export function worktreeHasChanges(tree: TrustedWorktree): boolean {
+  const head = worktreeGit(tree, ['rev-parse', '--verify', '--end-of-options', 'HEAD^{commit}']).trim();
+  return readWorktreeDiffStat(tree, head) !== '';
+}
+
+/** Removes a checkout whose cleanliness was already checked, so git does not run inside it. */
+export function removeWorktree(repo: string, tree: TrustedWorktree): void {
+  git(repo, ['worktree', 'remove', '--force', '--', tree.path]);
+}
+
+export function branchExists(repo: string, branch: string): boolean {
+  return spawnSync('git', [...SAFE_GIT_ARGS, '-C', repo, 'show-ref', '--verify', '--quiet', `refs/heads/${branch}`], {
+    env: gitEnvironment(), timeout: 30_000,
+  }).status === 0;
+}
+
+/** True when every commit of the branch is already contained in the target ref. */
+export function branchMergedInto(repo: string, branch: string, target: string): boolean {
+  const result = spawnSync('git', [
+    ...SAFE_GIT_ARGS, '-C', repo, 'merge-base', '--is-ancestor', '--end-of-options', `refs/heads/${branch}`, target,
+  ], { env: gitEnvironment(), timeout: 30_000 });
+  if (result.status === 0 || result.status === 1) return result.status === 0;
+  throw new Error(`git merge-base failed (${result.status})`);
+}
+
+export function deleteBranch(repo: string, branch: string): void {
+  git(repo, ['branch', '-D', '--', branch]);
+}
