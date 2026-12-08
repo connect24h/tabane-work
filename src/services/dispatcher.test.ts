@@ -659,6 +659,18 @@ it.each([
   }
 });
 
+it('records a clear launch failure when the external runner cannot be resolved', () => {
+  prepareRepo();
+  const task = addTask('demo');
+  const plan = planDispatch(db, roomyBudget(), { now: NOW });
+  expect(executeDispatchPlan(db, plan, {
+    orchestrator: 'test', pardevBin: 'missing-fixture-runner', pardevHome: dir, stateDir: dir, now: NOW,
+  })).toEqual([]);
+  expect(db.getTask(task.id)).toMatchObject({
+    status: 'failed', verificationSummary: 'Executable not found: missing-fixture-runner',
+  });
+});
+
 it('should launch the planned auto-scan worker and harvest its proposals', () => {
   prepareRepo();
   const { fake } = fakePardev();

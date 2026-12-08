@@ -9,6 +9,7 @@ import { buildAutoScanPrompt, buildCrossReviewPrompt, buildTaskPrompt } from './
 import type { DispatchPlan, PlannedAssignment } from './dispatcher.ts';
 import { implementationBase, latestReviewBase, readMetadata, readWorktreePatch } from './pardev-worktree.ts';
 import { LOCAL_REVIEW_PATCH, startLocalWorker } from './local-runner.ts';
+import { ExecutableNotFoundError, resolveExecutable } from './executable.ts';
 
 export interface ExecutedTask {
   readonly taskId: number;
@@ -87,8 +88,8 @@ type ImplementationInput = LauncherInput & { readonly prompt?: string };
 function tryLaunchImplementation(db: WorkDb, item: ImplementationInput, ctx: LaunchContext): ExecutedTask | null {
   try {
     return launchImplementation(db, item, ctx);
-  } catch {
-    db.markTaskLaunchFailed(item.task.id, ctx.now);
+  } catch (error) {
+    db.markTaskLaunchFailed(item.task.id, ctx.now, error instanceof ExecutableNotFoundError ? error.message : undefined);
     return null;
   }
 }
@@ -195,7 +196,7 @@ function startPardev(item: LauncherInput, ctx: LaunchContext, start: PardevStart
       ...(start.reviewPatch === undefined ? {} : { reviewPatch: start.reviewPatch }),
     });
   } else {
-    execFileSync(ctx.pardevBin, ['add', project.repoPath, ctx.runId, slug, worker, promptPath, base], {
+    execFileSync(resolveExecutable(ctx.pardevBin), ['add', project.repoPath, ctx.runId, slug, worker, promptPath, base], {
       env, encoding: 'utf-8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 30_000,
     });
   }
@@ -221,14 +222,15 @@ function reviewEnvironment(item: PlannedAssignment, ctx: LaunchContext, slug: st
   };
   delete env.PARDEV_AGY_YOLO;
   if (item.worker === 'codex') {
-    env.TABANE_REVIEW_BIN = env.PARDEV_CODEX ?? join(homedir(), '.local/bin/codex');
+    env.TABANE_REVIEW_BIN = resolveExecutable(env.PARDEV_CODEX ?? 'codex');
     env.PARDEV_CODEX_ARGS = '--ask-for-approval never';
     env.PARDEV_CODEX = writeArtifact(ctx, `${slug}-codex`, CODEX_REVIEW, 0o700);
   } else if (item.worker === 'claude') {
-    env.TABANE_REVIEW_BIN = env.PARDEV_CLAUDE ?? join(homedir(), '.local/bin/claude');
+    env.TABANE_REVIEW_BIN = resolveExecutable(env.PARDEV_CLAUDE ?? 'claude');
     env.PARDEV_CLAUDE_ARGS = '--restricted --permission-mode dontAsk --tools Read,Grep,Glob';
     env.PARDEV_CLAUDE = writeArtifact(ctx, `${slug}-claude`, CLAUDE_REVIEW, 0o700);
   } else {
+    env.TABANE_REVIEW_BIN = resolveExecutable(env.PARDEV_AGY ?? 'agy');
     env.PARDEV_AGY = writeArtifact(ctx, `${slug}-agy`, AGY_REVIEW, 0o700);
   }
   return env;
@@ -257,7 +259,7 @@ const CLAUDE_REVIEW = [
 const AGY_REVIEW = [
   '#!/usr/bin/env bash',
   'set -eu',
-  'exec agy --mode plan --sandbox --disable-slash-commands --add-dir "$TABANE_REVIEW_SOURCE"' +
+  'exec "$TABANE_REVIEW_BIN" --mode plan --sandbox --disable-slash-commands --add-dir "$TABANE_REVIEW_SOURCE"' +
     ' --add-dir "$TABANE_REVIEW_ARTIFACTS" --model "${AGY_DELEGATE_MODEL:-Gemini 4 Neon (High)}"' +
     ' --print-timeout "${AGY_PRINT_TIMEOUT:-60m}" --print "$1"',
 ].join('\n');

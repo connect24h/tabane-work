@@ -1,9 +1,9 @@
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { expect, it } from 'vitest';
-import { localWorkerArgs, startLocalWorker } from './local-runner.ts';
+import { expect, it, vi } from 'vitest';
+import { handleLocalWorker, localWorkerArgs, startLocalWorker } from './local-runner.ts';
 
 it.each([
   ['codex', '--sandbox', 'read-only', 'workspace-write'],
@@ -38,6 +38,35 @@ it('removes the new worktree and branch when a prepared patch cannot be used', (
     expect(git('worktree', 'list', '--porcelain').match(/^worktree /gm)).toHaveLength(1);
     expect(git('branch', '--list', branch)).toBe('');
   } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it('looks up provider CLIs only in absolute PATH directories', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tabane-work-runner-'));
+  const worktree = join(dir, 'worktree-checkout');
+  const absoluteBin = join(dir, 'bin');
+  const promptPath = join(dir, 'prompt.md');
+  try {
+    mkdirSync(worktree);
+    mkdirSync(absoluteBin);
+    mkdirSync(join(worktree, 'relative-bin'));
+    writeFileSync(promptPath, 'fixture task');
+    writeFileSync(join(dir, 'job.json'), JSON.stringify({ worker: 'codex', worktree, promptPath, readOnly: true }));
+    writeFileSync(join(worktree, 'codex'), '#!/bin/sh\nprintf cwd', { mode: 0o700 });
+    writeFileSync(join(worktree, 'relative-bin', 'codex'), '#!/bin/sh\nprintf relative', { mode: 0o700 });
+    writeFileSync(join(absoluteBin, 'codex'), '#!/bin/sh\nprintf absolute', { mode: 0o700 });
+
+    vi.stubEnv('PATH', `:relative-bin:${absoluteBin}`);
+    handleLocalWorker(['__tabane-work-run', dir]);
+    expect(readFileSync(join(dir, 'result.md'), 'utf-8')).toBe('absolute');
+
+    vi.stubEnv('PATH', ':relative-bin');
+    handleLocalWorker(['__tabane-work-run', dir]);
+    expect(readFileSync(join(dir, 'exit'), 'utf-8')).toBe('1');
+    expect(readFileSync(join(dir, 'result.md'), 'utf-8')).toContain('Executable not found: codex');
+  } finally {
+    vi.unstubAllEnvs();
     rmSync(dir, { recursive: true, force: true });
   }
 });

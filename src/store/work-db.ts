@@ -587,10 +587,10 @@ export class WorkDb {
     return this.getTask(id)!;
   }
 
-  markTaskLaunchFailed(id: number, now: Date): void {
+  markTaskLaunchFailed(id: number, now: Date, summary = 'worker could not start'): void {
     const at = now.toISOString();
-    this.db.prepare(`UPDATE tasks SET status = 'failed', verification_summary = 'worker could not start',
-      finished_at = ?, updated_at = ? WHERE id = ? AND status = 'ready'`).run(at, at, id);
+    this.db.prepare(`UPDATE tasks SET status = 'failed', verification_summary = ?,
+      finished_at = ?, updated_at = ? WHERE id = ? AND status = 'ready'`).run(summary, at, at, id);
   }
 
   markReviewRunning(

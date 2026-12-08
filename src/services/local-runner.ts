@@ -3,6 +3,7 @@ import { constants, copyFileSync, mkdirSync, readFileSync, realpathSync, writeFi
 import { isAbsolute, join, resolve } from 'node:path';
 import { z } from 'zod';
 import { WORKER_NAMES, type WorkerName } from '../domain/budget.ts';
+import { ExecutableNotFoundError, resolveExecutable } from './executable.ts';
 
 const START_TIMEOUT_MS = 30_000;
 const WORKER_TIMEOUT_MS = 60 * 60 * 1_000;
@@ -117,7 +118,7 @@ export function handleLocalWorker(argv: readonly string[]): boolean {
     if (job.worktree !== resolve(metadata, 'worktree-checkout') || !isAbsolute(job.promptPath)) {
       throw new Error('Invalid worker job paths.');
     }
-    const result = spawnSync(job.worker, [...localWorkerArgs(job.worker, job.readOnly)], {
+    const result = spawnSync(resolveExecutable(job.worker), [...localWorkerArgs(job.worker, job.readOnly)], {
       cwd: job.worktree,
       input: readFileSync(job.promptPath),
       encoding: 'utf-8',
@@ -127,8 +128,8 @@ export function handleLocalWorker(argv: readonly string[]): boolean {
     });
     const output = result.error ? 'Worker unavailable, timed out or exceeded the output limit.' : result.stdout;
     finish(metadata, result.status ?? 1, output);
-  } catch {
-    finish(metadata, 1, 'Could not run local worker.');
+  } catch (error) {
+    finish(metadata, 1, error instanceof ExecutableNotFoundError ? error.message : 'Could not run local worker.');
   }
   return true;
 }
