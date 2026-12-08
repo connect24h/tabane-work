@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { devNull, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -879,4 +879,65 @@ it.each([
 
   expect(syncRunningTasks(db, { pardevHome: dir, now: NOW })).toEqual([{ taskId: task.id, status: 'failed' }]);
   expect(db.getTask(task.id)?.verificationSummary).toMatch(/worktree/);
+});
+
+describe('worker-writable run metadata', () => {
+  it('diffs against the base recorded at dispatch, not a rewritten base file', () => {
+    const base = prepareRepo();
+    const worktree = join(dir, 'implementation-checkout');
+    fixtureGit('worktree', 'add', '--detach', worktree, base);
+    const task = addTask('demo');
+    db.markTaskRunning(task.id, {
+      worker: 'codex', orchestrator: 'test', pardevRun: 'implementation', pardevTask: `t${task.id}`,
+      branch: 'pardev/implementation/task', worktreePath: worktree, baseCommit: base,
+    }, NOW);
+    const meta = join(dir, 'implementation', `t${task.id}`);
+    mkdirSync(meta, { recursive: true });
+    writeFileSync(join(meta, 'state'), 'done');
+    writeFileSync(join(meta, 'exit'), '0');
+    const outside = join(dir, 'written-outside');
+    writeFileSync(join(worktree, 'tracked'), 'changed by worker\n');
+    writeFileSync(join(meta, 'base'), `--output=${outside}`);
+
+    expect(syncRunningTasks(db, { pardevHome: dir, now: NOW })).toEqual([{ taskId: task.id, status: 'review' }]);
+    expect(existsSync(outside)).toBe(false);
+    expect(db.getTask(task.id)?.verificationSummary).toBe('verification skipped: no configured test command');
+  });
+
+  it('records the resolved base commit and a contained worktree at dispatch', () => {
+    const base = prepareRepo();
+    const task = addTask('demo');
+    const runner = vi.spyOn(localRunner, 'startLocalWorker').mockImplementation(() => {});
+    try {
+      vi.stubEnv('PARDEV_BIN', undefined);
+      const [started] = executeDispatchPlan(db, planDispatch(db, roomyBudget(), { now: NOW }), {
+        orchestrator: 'test', pardevHome: join(dir, 'runs'), stateDir: dir, now: NOW,
+      });
+      expect(runner).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ base }));
+      expect(db.getTask(task.id)).toMatchObject({
+        status: 'running', baseCommit: base,
+        worktreePath: join(realpathSync(join(dir, 'runs')), started!.pardevRun, started!.pardevTask, 'worktree-checkout'),
+      });
+    } finally {
+      runner.mockRestore();
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('refuses an external runner checkout outside the run directory', () => {
+    const base = prepareRepo();
+    const task = addTask('demo');
+    const fake = join(dir, 'pardev-outside');
+    writeFileSync(fake, [
+      '#!/usr/bin/env bash', 'set -eu', 'meta="$PARDEV_HOME/$3/$4"', 'mkdir -p "$meta"',
+      `git -C "$2" worktree add -q --detach ${JSON.stringify(join(dir, 'elsewhere'))} "$7"`,
+      `printf "%s" ${JSON.stringify(join(dir, 'elsewhere'))} > "$meta/worktree"`,
+    ].join('\n'), { mode: 0o700 });
+
+    expect(executeDispatchPlan(db, planDispatch(db, roomyBudget(), { now: NOW }), {
+      orchestrator: 'test', pardevBin: fake, pardevHome: join(dir, 'runs'), stateDir: dir, now: NOW,
+    })).toEqual([]);
+    expect(db.getTask(task.id)).toMatchObject({ status: 'failed', baseCommit: null });
+    expect(base).toMatch(/^[0-9a-f]{40}$/);
+  });
 });

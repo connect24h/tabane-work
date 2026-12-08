@@ -19,7 +19,9 @@ import {
 } from '../domain/budget.ts';
 import { assertPrivateDirectory } from '../store/private-state.ts';
 import type { ProjectRecord, TaskRecord, WorkDb } from '../store/work-db.ts';
-import { openTrustedWorktree, readMetadata, readWorktreeDiffStat, type TrustedWorktree } from './pardev-worktree.ts';
+import {
+  implementationBase, openTrustedWorktree, readMetadata, readWorktreeDiffStat, type TrustedWorktree,
+} from './pardev-worktree.ts';
 
 export { executeDispatchPlan, type ExecutedTask } from './pardev-dispatch.ts';
 
@@ -366,7 +368,7 @@ function syncFinishedTask(
   }
   if (tree) {
     try {
-      diffStat = readWorktreeDiffStat(tree, readMetadata(metaDir, 'base'));
+      diffStat = readWorktreeDiffStat(tree, implementationBase(project!, task, tree));
     } catch (error) {
       verifyPassed = false;
       verificationSummary = `could not inspect implementation diff: ${error instanceof Error ? error.message : error}`;

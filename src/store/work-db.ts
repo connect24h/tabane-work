@@ -76,6 +76,8 @@ export interface TaskRecord {
   readonly pardevTask: string | null;
   readonly branch: string | null;
   readonly worktreePath: string | null;
+  /** Commit the implementation started from, resolved by the orchestrator at dispatch. */
+  readonly baseCommit: string | null;
   readonly resultSummary: string | null;
   readonly verificationSummary: string | null;
   readonly reviewStatus: ReviewStatus;
@@ -111,6 +113,7 @@ export interface RunningMeta {
   readonly pardevTask: string;
   readonly branch: string;
   readonly worktreePath: string;
+  readonly baseCommit?: string | null;
 }
 
 export type TaskClaim = Pick<RunningMeta, 'worker' | 'orchestrator' | 'pardevRun' | 'pardevTask'>;
@@ -170,6 +173,7 @@ CREATE TABLE IF NOT EXISTS tasks (
   pardev_task TEXT,
   branch TEXT,
   worktree_path TEXT,
+  base_commit TEXT,
   result_summary TEXT,
   verification_summary TEXT,
   review_status TEXT NOT NULL DEFAULT 'pending',
@@ -212,6 +216,7 @@ const COLUMN_MIGRATIONS = [
     ['review_rounds', 'ALTER TABLE tasks ADD COLUMN review_rounds INTEGER NOT NULL DEFAULT 0'],
     ['review_pardev_run', 'ALTER TABLE tasks ADD COLUMN review_pardev_run TEXT'],
     ['review_pardev_task', 'ALTER TABLE tasks ADD COLUMN review_pardev_task TEXT'],
+    ['base_commit', 'ALTER TABLE tasks ADD COLUMN base_commit TEXT'],
   ]],
 ] as const;
 
@@ -304,6 +309,7 @@ function mapTask(row: Record<string, unknown>): TaskRecord {
     pardevTask: optStr(row.pardev_task),
     branch: optStr(row.branch),
     worktreePath: optStr(row.worktree_path),
+    baseCommit: optStr(row.base_commit),
     resultSummary: optStr(row.result_summary),
     verificationSummary: optStr(row.verification_summary),
     reviewStatus: str(row.review_status) as ReviewStatus,
@@ -566,7 +572,7 @@ export class WorkDb {
       .prepare(
         `UPDATE tasks SET
           status = 'running', assigned_worker = ?, orchestrator = ?,
-          pardev_run = ?, pardev_task = ?, branch = ?, worktree_path = ?,
+          pardev_run = ?, pardev_task = ?, branch = ?, worktree_path = ?, base_commit = ?,
           started_at = ?, updated_at = ?
         WHERE id = ? AND (status = 'ready' OR (status = 'running' AND pardev_run = ? AND pardev_task = ?))`,
       )
@@ -577,6 +583,7 @@ export class WorkDb {
         meta.pardevTask,
         meta.branch,
         meta.worktreePath,
+        meta.baseCommit ?? null,
         ts,
         ts,
         id,

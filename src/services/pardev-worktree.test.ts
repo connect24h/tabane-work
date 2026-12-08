@@ -21,8 +21,9 @@ it('disables configured filesystem monitors and hooks during worktree inspection
     writeFileSync(join(gitDir, 'gitdir'), `${join(worktree, '.git')}\n`);
     writeFileSync(join(gitDir, 'commondir'), '../..\n');
     const tree = { path: worktree, gitDir, commonDir, attrSource: '4b825dc642cb6eb9a060e54bf8d69288fbee4904' };
-    expect(readWorktreeDiffStat(tree)).toBe('');
-    expect(readWorktreePatch(tree, 'HEAD')).toBe('');
+    const base = '0123456789abcdef0123456789abcdef01234567';
+    expect(readWorktreeDiffStat(tree, base)).toBe('');
+    expect(readWorktreePatch(tree, base)).toBe('');
 
     expect(git.mock.calls).toHaveLength(4);
     for (const [command, args, options] of git.mock.calls) {

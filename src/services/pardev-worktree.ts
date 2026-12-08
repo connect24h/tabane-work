@@ -124,13 +124,15 @@ function runGit(
   return result.stdout;
 }
 
-export function implementationBase(
-  project: ProjectRecord, task: TaskRecord, tree: TrustedWorktree, pardevHome: string,
-): string {
-  const saved = task.pardevRun && task.pardevTask
-    ? readMetadata(join(pardevHome, task.pardevRun, task.pardevTask), 'base')
-    : '';
-  return gitObjectId.parse(saved || worktreeGit(tree, ['merge-base', 'HEAD', project.defaultBranch]).trim());
+/** Uses the base recorded at dispatch; worker-writable run metadata is never consulted. */
+export function implementationBase(project: ProjectRecord, task: TaskRecord, tree: TrustedWorktree): string {
+  return gitObjectId.parse(task.baseCommit
+    ?? worktreeGit(tree, ['merge-base', '--end-of-options', 'HEAD', project.defaultBranch]).trim());
+}
+
+/** Resolves the start commit before launch so the orchestrator, not the runner, owns it. */
+export function resolveBaseCommit(repo: string, ref: string): string {
+  return gitObjectId.parse(git(repo, ['rev-parse', '--verify', '--end-of-options', `${ref}^{commit}`]).trim());
 }
 
 export function latestReviewBase(project: ProjectRecord): string {
@@ -151,16 +153,18 @@ function untrackedPaths(tree: TrustedWorktree): readonly string[] {
 const sensitiveUntrackedName = /^(?:\.env|id_|credentials)|\.(?:pem|key)$/i;
 
 export function readWorktreePatch(tree: TrustedWorktree, base: string): string {
-  const tracked = worktreeGit(tree, ['diff', ...diffFlags, '--ignore-submodules=all', base, '--']);
+  const commit = gitObjectId.parse(base);
+  const tracked = worktreeGit(tree, ['diff', ...diffFlags, '--ignore-submodules=all', '--end-of-options', commit, '--']);
   const untracked = untrackedPaths(tree)
     .filter((file) => !file.split('/').some((name) => sensitiveUntrackedName.test(name)))
     .map((file) => worktreeGit(tree, ['diff', '--no-index', ...diffFlags, '--', devNull, file], 1));
   return [tracked, ...untracked].join('');
 }
 
-export function readWorktreeDiffStat(tree: TrustedWorktree, base?: string): string {
+export function readWorktreeDiffStat(tree: TrustedWorktree, base: string): string {
   const changed = worktreeGit(tree, [
-    'diff', '--no-ext-diff', '--no-textconv', '--ignore-submodules=all', '--name-only', '-z', base || 'HEAD', '--',
+    'diff', '--no-ext-diff', '--no-textconv', '--ignore-submodules=all', '--name-only', '-z',
+    '--end-of-options', gitObjectId.parse(base), '--',
   ]);
   const count = new Set([...changed.split('\0').filter(Boolean), ...untrackedPaths(tree)]).size;
   return count === 0 ? '' : `${count} files changed`;
