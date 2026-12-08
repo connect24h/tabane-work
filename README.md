@@ -49,6 +49,10 @@ tabane-work board
 The built-in runner launches provider CLIs in separate git worktrees.
 Missing or invalid quota data puts dispatch on hold. If a provider has multiple accounts, set
 `"workerAccounts": { "codex": "work" }` in local config to match the account signed into the local worker.
+Use `tabane-work task approve <id>` to approve worker proposals before dispatch.
+During sync, verification requires an explicit `project add --test` or manifest `test_command` and `run_tests: auto`.
+It can execute code the worker modified, outside the worker sandbox and with your user's privileges. Enable it only for trusted repositories.
+On upgrade, previously imported standard test commands are cleared because they may have been inferred. Reimport a manifest with an explicit `test_command` to restore verification.
 Review the worktree and tests before integrating changes. Merge, push and deployment are maintainer actions.
 You can opt into a compatible external `pardev` executable with `PARDEV_BIN`.
 

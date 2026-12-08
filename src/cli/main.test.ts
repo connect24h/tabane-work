@@ -1,7 +1,8 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TabaneStatusOutput } from '../domain/budget.ts';
 import { WorkDb } from '../store/work-db.ts';
@@ -106,6 +107,28 @@ describe('tabane-work CLI', () => {
     const html = readFileSync(htmlPath, 'utf-8');
     expect(html).toContain('href="../usage/">Usage</a>');
     expect(html).not.toContain('使用量ダッシュボード');
+  });
+
+  it('runs project import with explicit verification only, including after an upgrade', () => {
+    const repo = join(dir, 'repo');
+    const manifests = join(dir, 'manifests');
+    mkdirSync(repo);
+    mkdirSync(manifests);
+    writeFileSync(join(repo, 'package.json'), JSON.stringify({ scripts: { check: 'true', test: 'true' } }));
+    const manifest = join(manifests, 'demo.yml');
+    const yaml = `id: demo\nrepo_path: ${repo}\n`;
+    writeFileSync(manifest, yaml);
+    const imported = () => JSON.parse(exec(['project', 'import', '--dir', manifests, '--json']).out);
+    expect(imported()).toMatchObject([{ testCommand: null }]);
+
+    const legacy = new DatabaseSync(dbPath);
+    legacy.exec('PRAGMA user_version = 1');
+    legacy.prepare('UPDATE projects SET test_command = ? WHERE id = ?').run('pnpm check', 'demo');
+    legacy.close();
+    expect(JSON.parse(exec(['project', 'list', '--json']).out)).toMatchObject([{ testCommand: null }]);
+
+    writeFileSync(manifest, yaml + 'test_command: pnpm check\n');
+    expect(imported()).toMatchObject([{ testCommand: 'pnpm check' }]);
   });
 
   it('should focus by default for one hour, update the board, and clear focus', () => {

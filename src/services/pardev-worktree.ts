@@ -9,7 +9,7 @@ const diffFlags = ['--binary', '--no-ext-diff', '--no-textconv', '--src-prefix=a
 
 /** Ensures verification uses a separate checkout of the project's git repository. */
 export function assertProjectWorktree(repo: string, worktree: string): void {
-  const commonDir = (path: string) => realpathSync(git(path, ['rev-parse', '--path-format=absolute', '--git-common-dir']));
+  const commonDir = (path: string) => realpathSync(git(path, ['rev-parse', '--path-format=absolute', '--git-common-dir']).trim());
   if (realpathSync(repo) === realpathSync(worktree) || commonDir(repo) !== commonDir(worktree)) {
     throw new Error('Expected a separate worktree belonging to the registered project.');
   }

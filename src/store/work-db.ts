@@ -231,13 +231,18 @@ function migrateColumns(db: DatabaseSync): void {
 }
 
 function migrateData(db: DatabaseSync): void {
-  const version = db.prepare('PRAGMA user_version').get()?.user_version;
+  const version = Number(db.prepare('PRAGMA user_version').get()?.user_version);
   if (version === 0) {
     db.prepare(`UPDATE tasks SET status = 'proposed'
       WHERE status = 'ready' AND (created_by LIKE ? OR created_by IN (?, ?, ?, ?))
       AND NOT EXISTS (SELECT 1 FROM runs WHERE task_id = tasks.id)`)
       .run('auto-scan:%', 'agent', 'agy', 'claude', 'codex');
-    db.exec('PRAGMA user_version = 1');
+  }
+  if (version < 2) {
+    // Older imports stored no distinction between inferred and explicitly configured commands.
+    db.prepare('UPDATE projects SET test_command = NULL WHERE source_manifest IS NOT NULL AND test_command IN (?, ?, ?)')
+      .run('pnpm check', 'pnpm test', 'npm test');
+    db.exec('PRAGMA user_version = 2');
   }
 }
 

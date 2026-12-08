@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -538,6 +538,31 @@ function prepareRepo() {
   addProject('demo', dir);
   return base;
 }
+
+it.each([
+  ['auto', 'configured verification passed', true],
+  ['deny', 'verification skipped: run_tests is deny', false],
+  ['approval', 'verification skipped: run_tests is approval', false],
+] as const)('applies run_tests=%s to configured verification', (runTests, summary, ran) => {
+  const base = prepareRepo();
+  const worktree = join(dir, 'implementation-checkout');
+  fixtureGit('worktree', 'add', '--detach', worktree, base);
+  writeFileSync(join(worktree, 'tracked'), 'changed\n');
+  const project = db.getProject('demo')!;
+  db.upsertProject({
+    ...project, testCommand: 'printf verified > marker', autonomy: { ...project.autonomy, run_tests: runTests },
+  });
+  const task = startImplementation(worktree, 'codex');
+  const meta = join(dir, task.pardevRun!, task.pardevTask!);
+  mkdirSync(meta, { recursive: true });
+  writeFileSync(join(meta, 'state'), 'done');
+  writeFileSync(join(meta, 'exit'), '0');
+  writeFileSync(join(meta, 'base'), base);
+
+  syncRunningTasks(db, { pardevHome: dir, now: NOW });
+  expect(db.getTask(task.id)).toMatchObject({ status: 'review', verificationSummary: summary });
+  expect(existsSync(join(worktree, 'marker'))).toBe(ran);
+});
 
 function prepareReviewFixture(author: WorkerName) {
   const base = prepareRepo();

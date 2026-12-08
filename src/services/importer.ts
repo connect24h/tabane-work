@@ -8,19 +8,6 @@ export interface ImportOptions {
   readonly protectedPaths?: readonly string[];
 }
 
-function detectTestCommand(repoPath: string): string | null {
-  const pkgPath = join(repoPath, 'package.json');
-  if (!existsSync(pkgPath)) return null;
-  try {
-    const pkg = JSON.parse(readFileSync(pkgPath, 'utf-8')) as { scripts?: Record<string, string> };
-    if (pkg.scripts?.check) return 'pnpm check';
-    if (pkg.scripts?.test) return existsSync(join(repoPath, 'pnpm-lock.yaml')) ? 'pnpm test' : 'npm test';
-  } catch {
-    return null;
-  }
-  return null;
-}
-
 export function importPlatformManifests(
   db: WorkDb,
   manifestsDir: string,
@@ -47,7 +34,7 @@ export function importPlatformManifests(
       defaultBranch: manifest.defaultBranch,
       priority: existing?.priority ?? manifest.priority,
       concurrency: manifest.concurrency,
-      testCommand: existing?.testCommand ?? manifest.testCommand ?? detectTestCommand(manifest.repoPath),
+      testCommand: (existing?.repoPath === manifest.repoPath ? existing.testCommand : null) ?? manifest.testCommand,
       lintCommand: existing?.lintCommand ?? manifest.lintCommand,
       slackChannel: manifest.slackChannel,
       quietHours: manifest.quietHours,

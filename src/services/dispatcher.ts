@@ -359,22 +359,10 @@ function syncFinishedTask(
   if (verifyPassed && task.kind === 'propose') {
     const registered = registerProposals(db, task, fullResultText, now);
     verificationSummary = `registered ${registered} proposals from scan`;
-  } else if (verifyPassed && project?.testCommand && task.worktreePath && diffStat.length > 0) {
-    try {
-      const worktree = db.validateRepoPath(task.worktreePath);
-      assertProjectWorktree(db.validateRepoPath(project.repoPath), worktree);
-      const check = spawnSync('bash', ['-c', project.testCommand], {
-        cwd: worktree,
-        encoding: 'utf-8',
-        stdio: 'ignore',
-        timeout: 300_000,
-      });
-      verifyPassed = check.status === 0;
-      verificationSummary = verifyPassed ? 'configured verification passed' : 'configured verification failed';
-    } catch {
-      verifyPassed = false;
-      verificationSummary = 'could not verify an approved worktree';
-    }
+  } else if (verifyPassed && project && task.worktreePath && diffStat.length > 0) {
+    const verification = verifyWorktree(db, project, task.worktreePath);
+    verifyPassed = verification.passed;
+    verificationSummary = verification.summary;
   }
 
   const nextStatus = !verifyPassed
@@ -390,6 +378,27 @@ function syncFinishedTask(
     diffStat,
   }, now);
   return { taskId: task.id, status: nextStatus, verificationSummary };
+}
+
+function verifyWorktree(db: WorkDb, project: ProjectRecord, worktreePath: string) {
+  if (project.autonomy.run_tests !== 'auto') {
+    return { passed: true, summary: `verification skipped: run_tests is ${project.autonomy.run_tests}` };
+  }
+  if (!project.testCommand) return { passed: true, summary: 'verification skipped: no configured test command' };
+  try {
+    const worktree = db.validateRepoPath(worktreePath);
+    assertProjectWorktree(db.validateRepoPath(project.repoPath), worktree);
+    const check = spawnSync('bash', ['-c', project.testCommand], {
+      cwd: worktree,
+      encoding: 'utf-8',
+      stdio: 'ignore',
+      timeout: 300_000,
+    });
+    return { passed: check.status === 0, summary: check.status === 0
+      ? 'configured verification passed' : 'configured verification failed' };
+  } catch {
+    return { passed: false, summary: 'could not verify an approved worktree' };
+  }
 }
 
 function registerProposals(db: WorkDb, sourceTask: TaskRecord, output: string, now: Date): number {

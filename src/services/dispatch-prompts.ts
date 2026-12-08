@@ -5,7 +5,9 @@ export function buildTaskPrompt(project: ProjectRecord, task: TaskRecord): strin
   if (project.testCommand) verifyLines.push(`- テスト: \`${project.testCommand}\``);
   if (project.lintCommand) verifyLines.push(`- Lint: \`${project.lintCommand}\``);
   const verifySection =
-    verifyLines.length > 0 ? verifyLines.join('\n') : '- リポジトリの標準テスト・型チェックを実行すること';
+    project.autonomy.run_tests !== 'auto'
+      ? '- テスト・Lint・型チェックを実行しないこと。'
+      : verifyLines.length > 0 ? verifyLines.join('\n') : '- リポジトリの標準テスト・型チェックを実行すること';
 
   return [
     `# タスク #${task.id}: ${task.title}`,
