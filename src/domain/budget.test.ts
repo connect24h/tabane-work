@@ -88,6 +88,11 @@ it('holds an unbound multi-account worker and evaluates only the confirmed local
 
 describe('evaluateBudget', () => {
   it.each<{ scenario: string; invalid: Partial<TabaneWindow> }>([
+    { scenario: 'malformed', invalid: { observedAt: 'invalid' } },
+    { scenario: 'an impossible calendar date', invalid: { resetsAt: '2027-02-29T02:36:00.000Z' } },
+    { scenario: 'in the future', invalid: { observedAt: '2026-12-05T02:36:00.001Z' } },
+    { scenario: 'older than six hours', invalid: { observedAt: '2026-12-04T20:35:59.999Z' } },
+    { scenario: 'with a malformed reset time', invalid: { resetsAt: '2026-12-09' } },
     { scenario: 'marked stale', invalid: { stale: true } },
     { scenario: 'at stale level', invalid: { level: 'stale' } },
     { scenario: 'missing a usage percentage', invalid: { usedPercent: null } },

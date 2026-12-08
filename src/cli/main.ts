@@ -84,8 +84,8 @@ function handleBudget(args: readonly string[], { cfg, rt }: ProjectCliContext): 
     },
     allowPositionals: true,
   });
-  const now = (rt.now ?? (() => new Date()))();
   const status = bindWorkerAccounts((rt.readStatus ?? readTabaneStatus)(), cfg.workerAccounts);
+  const now = (rt.now ?? (() => new Date()))();
   const budget = evaluateBudget(status, now);
   const kind = asEnum(values.kind, TASK_KINDS, 'implement');
   const recommended = selectWorker(budget, kind, asOptWorker(values.preferred));
@@ -338,8 +338,8 @@ function handleDispatch(args: readonly string[], db: WorkDb, { cfg, rt }: Projec
       json: { type: 'boolean', default: false },
     },
   });
-  const now = (rt.now ?? (() => new Date()))();
   const status = bindWorkerAccounts((rt.readStatus ?? readTabaneStatus)(), cfg.workerAccounts);
+  const now = (rt.now ?? (() => new Date()))();
   const budget: BudgetSummary = evaluateBudget(status, now);
   const plan = planDispatch(db, budget, {
     now,

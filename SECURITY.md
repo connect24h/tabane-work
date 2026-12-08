@@ -15,7 +15,8 @@ The board contains paths and task data. Serve it only behind access control.
 
 The built-in runner uses isolated git worktrees and enables supported provider sandbox or restricted modes.
 Read-only roles use read-only tool modes. Worktrees isolate Git changes. OS and provider permissions determine access outside the worktree.
-Provider quotas must be valid and current to start work. Review changes locally before merging or pushing.
+Dispatch requires a valid quota observation. Live and cached observations cannot be in the future or more than six hours old. Invalid timestamps and windows at or past their reset time provide no budget.
+Review changes locally before merging or pushing.
 An external runner selected with `PARDEV_BIN` is trusted local code and needs its own security review.
 
 ## Development

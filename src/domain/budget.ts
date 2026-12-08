@@ -131,8 +131,21 @@ function computeConcurrency(slack: number, urgent: boolean, policy: BudgetPolicy
   return 1;
 }
 
+const QUOTA_FRESHNESS_MS = 6 * 60 * 60 * 1_000;
+const quotaTimestampSchema = z.iso.datetime({ offset: true });
+
+function parseQuotaTimestamp(value: string): number {
+  return quotaTimestampSchema.safeParse(value).success ? Date.parse(value) : Number.NaN;
+}
+
+export function hasFreshQuotaTimestamps(window: TabaneWindow, now: number): boolean {
+  const age = now - parseQuotaTimestamp(window.observedAt);
+  return age >= 0 && age <= QUOTA_FRESHNESS_MS &&
+    (window.resetsAt === null || Number.isFinite(parseQuotaTimestamp(window.resetsAt)));
+}
+
 export function isActiveQuotaWindow(window: TabaneWindow, now: number): window is TabaneWindow & { usedPercent: number } {
-  return window.usedPercent !== null && !window.stale && window.level !== 'stale' && window.level !== 'reset' &&
+  return hasFreshQuotaTimestamps(window, now) && window.usedPercent !== null && !window.stale && window.level !== 'stale' && window.level !== 'reset' &&
     (window.resetsAt === null || Date.parse(window.resetsAt) > now);
 }
 
