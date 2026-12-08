@@ -141,7 +141,10 @@ describe('tabane-work CLI', () => {
 
     const htmlPath = join(dir, 'work.html');
     exec(['board', '-o', htmlPath]);
-    expect(readFileSync(htmlPath, 'utf-8')).toContain('フォーカス中');
+    expect(readFileSync(htmlPath, 'utf-8')).toContain('Focused until');
+    writeFileSync(join(dir, 'config.json'), JSON.stringify({ lang: 'ja' }));
+    exec(['board', '-o', htmlPath]);
+    expect(readFileSync(htmlPath, 'utf-8')).toMatch(/<html lang="ja">[\s\S]*フォーカス中/);
 
     expect(exec(['project', 'unfocus', 'demo']).code).toBe(0);
     expect(JSON.parse(exec(['project', 'list', '--json']).out)).toMatchObject([{ focusedUntil: null }]);

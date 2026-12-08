@@ -23,7 +23,7 @@ describe('loadLocalConfig', () => {
     expect(cfg.protectedPaths).toEqual(['/tmp/a', '/tmp/b']);
     expect(cfg.defaultDisabledProjects).toEqual([]);
     expect(cfg.manifestsDir).toBeNull();
-    expect(cfg.boardLinks).toEqual([{ label: '← 使用量ダッシュボード (tabane)', href: './' }]);
+    expect(cfg.boardLinks).toEqual([{ label: '← Usage dashboard (tabane)', href: './' }]);
   });
 
   it('should merge file config and environment protected paths without duplicates', () => {
@@ -43,7 +43,7 @@ describe('loadLocalConfig', () => {
     expect(cfg.defaultDisabledProjects).toEqual(['legacy']);
     expect(cfg.manifestsDir).toBe('/tmp/manifests');
     expect(cfg.timeZone).toBe('UTC');
-    expect(cfg.boardLinks).toEqual([{ label: '← 使用量ダッシュボード (tabane)', href: './' }]);
+    expect(cfg.boardLinks).toEqual([{ label: '← Usage dashboard (tabane)', href: './' }]);
   });
 
   it('accepts paths and HTTPS links in their configured order', () => {
@@ -91,5 +91,20 @@ describe('loadLocalConfig', () => {
     expect(() => loadLocalConfig(file, {})).toThrow(
       `Invalid timeZone "Mars/Olympus" in ${file}: expected an IANA time zone such as "Asia/Tokyo"`,
     );
+  });
+
+  it('should default to English and accept Japanese for the interface language', () => {
+    const file = join(dir, 'config.json');
+    const missing = loadLocalConfig(join(dir, 'missing.json'), {});
+    expect(missing.lang).toBe('en');
+    expect(missing.boardLinks).toEqual([{ label: '← Usage dashboard (tabane)', href: './' }]);
+
+    writeFileSync(file, JSON.stringify({ lang: 'ja' }));
+    const ja = loadLocalConfig(file, {});
+    expect(ja.lang).toBe('ja');
+    expect(ja.boardLinks).toEqual([{ label: '← 使用量ダッシュボード (tabane)', href: './' }]);
+
+    writeFileSync(file, JSON.stringify({ lang: 'fr' }));
+    expect(() => loadLocalConfig(file, {})).toThrow();
   });
 });

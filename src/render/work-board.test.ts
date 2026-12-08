@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { DEFAULT_AUTONOMY } from '../domain/autonomy.ts';
 import { evaluateBudget, type TabaneWindow } from '../domain/budget.ts';
 import { renderWorkBoard, type BoardInput } from './work-board.ts';
 
@@ -49,7 +50,7 @@ describe('renderWorkBoard', () => {
       { ...weekly, source: 'codex', accountLabel: 'single' },
     ];
     const budget = evaluateBudget({ windows, failures: [], warning: false }, generatedAt);
-    const html = renderWorkBoard(board({ budget }));
+    const html = renderWorkBoard(board({ budget, lang: 'ja' }));
 
     expect(html).toContain('2アカウント · 選択: work &lt;tag&gt;');
     expect(html).toContain('1アカウント · 選択: single');
@@ -101,7 +102,7 @@ describe('renderWorkBoard', () => {
       { ...task, id: 4, status: 'rejected', title: 'Rejected task' },
       { ...task, id: 5, status: 'review', reviewStatus: 'needs_fix', reviewWorker: 'claude', reviewNotes: 'Fix <it>' },
       ...done,
-    ] }));
+    ], lang: 'ja' }));
 
     const lanes = [...html.matchAll(/<section class="lane lane-([a-z]+)"[\s\S]*?<span class="count">(\d+)<\/span>/g)];
     expect(lanes.map(([, status, count]) => `${status}:${count}`)).toEqual([
@@ -128,5 +129,54 @@ describe('renderWorkBoard', () => {
     expect(html).toMatch(/:root \{[^}]*--bg:#f3f4f6;[^}]*--surface:#ffffff;/);
     expect(html).toMatch(/@media \(prefers-color-scheme: dark\) \{ :root \{[^}]*--bg:#09090b;[^}]*color-scheme:dark;/);
     expect(html).toContain('--series-6:');
+  });
+
+  describe('language', () => {
+    const cjk = /[\u3040-\u30ff\u4e00-\u9fff]/u;
+    const task = {
+      id: 1, projectId: 'demo', title: 'Title', description: 'Request body', kind: 'implement', category: 'docs',
+      risk: 'low', priority: 80, status: 'proposed', preferredWorker: null, assignedWorker: null, orchestrator: null,
+      pardevRun: null, pardevTask: null, branch: null, worktreePath: null, baseCommit: null, resultSummary: null,
+      verificationSummary: null, reviewStatus: 'pending', reviewWorker: null, reviewNotes: null, reviewRounds: 0,
+      reviewPardevRun: null, reviewPardevTask: null, createdBy: 'manual', createdAt: '2026-12-05T00:36:00.000Z',
+      updatedAt: generatedAt.toISOString(), startedAt: null, finishedAt: null,
+    } as const;
+    const project = {
+      id: 'demo', repoPath: '/srv/demo', defaultBranch: 'main', priority: 50, concurrency: 1, testCommand: null,
+      lintCommand: null, slackChannel: null, quietHours: null, autonomy: DEFAULT_AUTONOMY, enabled: true,
+      sourceManifest: null, lastScannedAt: null, focusedUntil: '2026-12-05T04:00:00.000Z',
+      createdAt: generatedAt.toISOString(), updatedAt: generatedAt.toISOString(),
+    } as const;
+    const weekly: TabaneWindow = {
+      source: 'claude', window: '7d', resetsAt: null, observedAt: generatedAt.toISOString(),
+      level: 'ok', usedPercent: 24, elapsed: 0.5, projectedPercent: 48, unusedPercent: 52, stale: false,
+    };
+    const fiveHour: TabaneWindow = { ...weekly, source: 'agy', window: '5h', resetsAt: '2026-12-05T04:00:00.000Z' };
+    const full = (lang?: 'en' | 'ja') => renderWorkBoard(board({
+      budget: evaluateBudget({ windows: [{ ...weekly, accountLabel: 'work' }, { ...weekly, accountLabel: 'other' }, fiveHour], failures: [], warning: false }, generatedAt),
+      projects: [project],
+      tasks: [
+        task,
+        { ...task, id: 2, status: 'running', assignedWorker: 'codex', startedAt: '2026-12-05T02:00:00.000Z' },
+        { ...task, id: 3, status: 'review', reviewStatus: 'needs_fix', reviewWorker: 'claude' },
+      ],
+      links: [{ label: 'Usage', href: './' }],
+      ...(lang === undefined ? {} : { lang }),
+    }));
+
+    it('renders the board in English by default', () => {
+      const html = full();
+      expect(html).toContain('<html lang="en">');
+      expect(html).toContain('Awaiting approval');
+      expect(html).toContain('Tasks');
+      expect(html.match(cjk)?.[0]).toBeUndefined();
+    });
+
+    it('renders the board in Japanese when configured', () => {
+      const html = full('ja');
+      expect(html).toContain('<html lang="ja">');
+      expect(html).toContain('承認待ち');
+      expect(html).toContain('フォーカス中');
+    });
   });
 });

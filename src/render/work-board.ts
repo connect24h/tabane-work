@@ -1,5 +1,5 @@
 // Design tokens copied from tabane docs/design-tokens.md (tabane commit f9e9fe3); keep names and values in sync.
-import type { BoardLink } from '../config/local-config.ts';
+import type { BoardLink, Lang } from '../config/local-config.ts';
 import type { BudgetSummary, WorkerBudget } from '../domain/budget.ts';
 import type { ProjectRecord, TaskRecord } from '../store/work-db.ts';
 
@@ -10,7 +10,143 @@ export interface BoardInput {
   readonly generatedAt: Date;
   readonly timeZone: string;
   readonly links: readonly BoardLink[];
+  /** Interface language, `en` by default. */
+  readonly lang?: Lang;
 }
+
+interface Lane {
+  readonly status: TaskRecord['status'];
+  readonly label: string;
+  readonly since: string;
+  readonly limit?: number;
+}
+
+interface BoardMessages {
+  readonly locale: string;
+  readonly title: string;
+  readonly generated: (at: string) => string;
+  readonly mode: string;
+  readonly totalConcurrency: string;
+  readonly navigation: string;
+  readonly elapsed: (minutes: number) => string;
+  readonly unobserved: string;
+  readonly stopped: string;
+  readonly noCapacity: string;
+  readonly concurrency: (count: number) => string;
+  readonly accounts: (count: number, selected: string | null) => string;
+  readonly fiveHourWindow: string;
+  readonly fiveHour: (used: number | null, minutesLeft: string, urgent: boolean) => string;
+  readonly windowLeft: (shortOnly: boolean) => string;
+  readonly usage: (used: string, shortOnly: boolean, target: number) => string;
+  readonly focusedUntil: (at: string) => string;
+  readonly enabled: string;
+  readonly paused: string;
+  readonly priority: string;
+  readonly lanes: readonly Lane[];
+  readonly review: Readonly<Record<string, string>>;
+  readonly empty: string;
+  readonly more: (count: number) => string;
+  readonly pacingHeading: string;
+  readonly tasksHeading: string;
+  readonly lanesRegion: string;
+  readonly tableSummary: (count: number) => string;
+  readonly tableRegion: string;
+  readonly taskHeaders: readonly string[];
+  readonly noActiveTasks: string;
+  readonly projectsHeading: string;
+  readonly projectHeaders: readonly string[];
+  readonly noProjects: string;
+}
+
+/** Board columns follow `lanes` in workflow order; rejected tasks stay off the board as before. */
+const MESSAGES: Readonly<Record<Lang, BoardMessages>> = {
+  en: {
+    locale: 'en-US',
+    title: 'tabane-work · Projects and tasks',
+    generated: (at) => `Generated ${at}`,
+    mode: 'Mode',
+    totalConcurrency: 'Recommended concurrency',
+    navigation: 'Dashboards',
+    elapsed: (minutes) => minutes < 60 ? `${minutes}m` : minutes < 48 * 60 ? `${Math.floor(minutes / 60)}h` : `${Math.floor(minutes / 1440)}d`,
+    unobserved: 'Not observed',
+    stopped: 'Stopped',
+    noCapacity: 'No capacity',
+    concurrency: (count) => `Concurrency ${count}`,
+    accounts: (count, selected) => `${count} ${count === 1 ? 'account' : 'accounts'}${selected === null ? '' : ` · selected: ${selected}`}`,
+    fiveHourWindow: '5-hour window',
+    fiveHour: (used, left, urgent) => `5-hour window${used === null ? '' : ` used ${used}%`} · ${left} min left${urgent ? ' · use first' : ''}`,
+    windowLeft: (shortOnly) => `${shortOnly ? '5-hour' : '7-day'} window remaining`,
+    usage: (used, shortOnly, target) => `Used ${used} · ${shortOnly ? '7-day ' : ''}target ${target}%`,
+    focusedUntil: (at) => `Focused until ${at}`,
+    enabled: 'Enabled',
+    paused: 'Paused',
+    priority: 'Priority',
+    lanes: [
+      { status: 'proposed', label: 'Awaiting approval', since: 'Proposed' },
+      { status: 'ready', label: 'Ready', since: 'Waiting' },
+      { status: 'running', label: 'Running', since: 'Running' },
+      { status: 'review', label: 'Review', since: 'Finished' },
+      { status: 'done', label: 'Done', since: 'Done', limit: 6 },
+      { status: 'failed', label: 'Failed', since: 'Finished' },
+    ],
+    review: { pending: 'Not reviewed', running: 'Reviewing', passed: 'Reviewed', needs_fix: 'Needs fix' },
+    empty: 'None',
+    more: (count) => `${count} more`,
+    pacingHeading: 'Pacing toward the 95% target',
+    tasksHeading: 'Tasks',
+    lanesRegion: 'Tasks by status',
+    tableSummary: (count) => `Show active, review and proposed tasks as a table (${count})`,
+    tableRegion: 'Task table',
+    taskHeaders: ['ID', 'Project', 'Status', 'Title', 'Category / risk', 'Worker', 'Cross-review', 'Next step'],
+    noActiveTasks: 'No ready or proposed tasks',
+    projectsHeading: 'Projects',
+    projectHeaders: ['Project', 'Status', 'Priority', 'Concurrency', 'Running', 'Ready', 'Review', 'Proposed'],
+    noProjects: 'No projects registered',
+  },
+  ja: {
+    locale: 'ja-JP',
+    title: 'tabane-work · プロジェクトとタスク管理',
+    generated: (at) => `${at} 生成`,
+    mode: 'モード',
+    totalConcurrency: '推奨並列計',
+    navigation: 'ダッシュボード',
+    elapsed: (minutes) => minutes < 60 ? `${minutes}分` : minutes < 48 * 60 ? `${Math.floor(minutes / 60)}時間` : `${Math.floor(minutes / 1440)}日`,
+    unobserved: '未観測',
+    stopped: '停止',
+    noCapacity: '余力なし',
+    concurrency: (count) => `並列 ${count}`,
+    accounts: (count, selected) => `${count}アカウント${selected === null ? '' : ` · 選択: ${selected}`}`,
+    fiveHourWindow: '5時間枠',
+    fiveHour: (used, left, urgent) => `5時間枠${used === null ? '' : ` 使用 ${used}%`} · 残り ${left}分${urgent ? ' · 優先消化' : ''}`,
+    windowLeft: (shortOnly) => `${shortOnly ? '5時間枠' : '7日枠'}の残り`,
+    usage: (used, shortOnly, target) => `使用 ${used} · ${shortOnly ? '7日' : ''}目標 ${target}%`,
+    focusedUntil: (at) => `フォーカス中 · ${at} まで`,
+    enabled: '有効',
+    paused: '一時停止',
+    priority: '優先度',
+    lanes: [
+      { status: 'proposed', label: '承認待ち', since: '提案から' },
+      { status: 'ready', label: '待ち', since: '待ち' },
+      { status: 'running', label: '実行中', since: '実行' },
+      { status: 'review', label: 'レビュー', since: '終了から' },
+      { status: 'done', label: '完了', since: '完了から', limit: 6 },
+      { status: 'failed', label: '失敗', since: '終了から' },
+    ],
+    review: { pending: 'レビュー前', running: 'レビュー中', passed: 'レビュー済み', needs_fix: '要修正' },
+    empty: 'なし',
+    more: (count) => `ほか ${count}件`,
+    pacingHeading: '95% 目標ペーシング状況',
+    tasksHeading: 'タスク',
+    lanesRegion: '状態ごとのタスク',
+    tableSummary: (count) => `アクティブ・レビュー待ち・提案タスクを表で見る (${count})`,
+    tableRegion: 'タスクの表',
+    taskHeaders: ['ID', 'プロジェクト', '状態', 'タイトル', '分類 / リスク', 'Worker', 'クロスレビュー', '次の操作'],
+    noActiveTasks: '待機中・提案中のタスクはありません',
+    projectsHeading: 'プロジェクト一覧',
+    projectHeaders: ['プロジェクト', '状態', '優先度', '並列', '実行中', '待機', 'レビュー', '提案'],
+    noProjects: 'プロジェクト未登録',
+  },
+};
 
 const BOARD_TOKENS = {
   light: {
@@ -133,8 +269,8 @@ function escapeHtml(text: string): string {
     .replaceAll("'", '&#39;');
 }
 
-function formatTime(date: Date, timeZone: string): string {
-  return new Intl.DateTimeFormat('ja-JP', {
+function formatTime(date: Date, timeZone: string, t: BoardMessages): string {
+  return new Intl.DateTimeFormat(t.locale, {
     timeZone,
     month: 'numeric',
     day: 'numeric',
@@ -145,18 +281,15 @@ function formatTime(date: Date, timeZone: string): string {
   }).format(date);
 }
 
-function elapsedLabel(from: string, now: Date): string {
+function elapsedLabel(from: string, now: Date, t: BoardMessages): string {
   const minutes = Math.max(0, Math.round((now.getTime() - new Date(from).getTime()) / 60000));
-  if (!Number.isFinite(minutes)) return '—';
-  if (minutes < 60) return `${minutes}分`;
-  if (minutes < 48 * 60) return `${Math.floor(minutes / 60)}時間`;
-  return `${Math.floor(minutes / 1440)}日`;
+  return Number.isFinite(minutes) ? t.elapsed(minutes) : '—';
 }
 
-function renderBoardLinks(links: readonly BoardLink[]): string {
+function renderBoardLinks(links: readonly BoardLink[], t: BoardMessages): string {
   if (links.length === 0) return '';
   const anchors = links.map(({ href, label }) => `<a class="pill" href="${escapeHtml(href)}">${escapeHtml(label)}</a>`);
-  return `<nav aria-label="ダッシュボード">${anchors.join('')}</nav>`;
+  return `<nav aria-label="${escapeHtml(t.navigation)}">${anchors.join('')}</nav>`;
 }
 
 function workerName(name: string): string {
@@ -164,7 +297,7 @@ function workerName(name: string): string {
   return `${color ? `<i class="cli-chip" style="background:${color}" aria-hidden="true"></i>` : ''}${escapeHtml(name)}`;
 }
 
-function renderWorkerCard(w: WorkerBudget): string {
+function renderWorkerCard(w: WorkerBudget, t: BoardMessages): string {
   const usage = w.usedPercent ?? w.fiveHourUsedPercent;
   const shortOnly = w.usedPercent === null && w.fiveHourUsedPercent !== null;
   const pct = Math.min(100, Math.max(0, usage ?? 0));
@@ -172,38 +305,38 @@ function renderWorkerCard(w: WorkerBudget): string {
   const remaining = usage === null ? '—' : `${Number((100 - pct).toFixed(1))}%`;
   const targetPct = Math.min(100, Math.max(0, w.targetPercent));
   const statusClass = !w.available ? 'off' : w.blocked ? 'bad' : w.slack >= 20 ? 'good' : 'warn';
-  const status = !w.available ? '未観測' : w.blocked ? '停止' :
-    w.recommendedConcurrency === 0 ? '余力なし' : `並列 ${w.recommendedConcurrency}`;
+  const status = !w.available ? t.unobserved : w.blocked ? t.stopped :
+    w.recommendedConcurrency === 0 ? t.noCapacity : t.concurrency(w.recommendedConcurrency);
   const account = w.accountCount > 1 || w.activeAccountLabel !== null
-    ? `<div class="account">${w.accountCount}アカウント${w.activeAccountLabel === null ? '' : ` · 選択: ${escapeHtml(w.activeAccountLabel)}`}</div>`
+    ? `<div class="account">${escapeHtml(t.accounts(w.accountCount, w.activeAccountLabel))}</div>`
     : '';
   const targetMark = shortOnly ? '' : `<div class="mark" style="left:${targetPct}%"></div>`;
   const fiveHour =
     w.fiveHourUsedPercent === null || (shortOnly && w.fiveHourMinutesLeft === null)
       ? ''
-      : `<div class="inset">5時間枠${shortOnly ? '' : ` 使用 ${w.fiveHourUsedPercent}%`} · 残り ${w.fiveHourMinutesLeft ?? '?'}分${w.fiveHourUrgency ? ' · 優先消化' : ''}</div>`;
+      : `<div class="inset">${t.fiveHour(shortOnly ? null : w.fiveHourUsedPercent, String(w.fiveHourMinutesLeft ?? '?'), w.fiveHourUrgency)}</div>`;
 
   return `<article class="card worker">
     <div class="row"><h3>${workerName(w.worker)}</h3><span class="badge ${statusClass}">${status}</span></div>
     ${account}
-    <div class="window">${shortOnly ? '5時間枠' : '7日枠'}の残り</div>
-    <div class="quota"><strong class="remaining">${remaining}</strong><span class="usage">使用 ${used} · ${shortOnly ? '7日' : ''}目標 ${w.targetPercent}%</span></div>
+    <div class="window">${t.windowLeft(shortOnly)}</div>
+    <div class="quota"><strong class="remaining">${remaining}</strong><span class="usage">${t.usage(used, shortOnly, w.targetPercent)}</span></div>
     <div class="bar" aria-hidden="true"><div class="fill ${statusClass}" style="width:${pct}%"></div>${targetMark}</div>
     <div class="meta">${escapeHtml(w.reason)}</div>
     ${fiveHour}
   </article>`;
 }
 
-function renderProjectRow(project: ProjectRecord, input: BoardInput): string {
+function renderProjectRow(project: ProjectRecord, input: BoardInput, t: BoardMessages): string {
   const mine = input.tasks.filter((t) => t.projectId === project.id);
   const count = (status: string): number => mine.filter((t) => t.status === status).length;
   const focused = project.focusedUntil ? new Date(project.focusedUntil) : null;
   const focusLabel = focused && focused > input.generatedAt
-    ? `<div class="sub">フォーカス中 · ${escapeHtml(formatTime(focused, input.timeZone))} まで</div>`
+    ? `<div class="sub">${escapeHtml(t.focusedUntil(formatTime(focused, input.timeZone, t)))}</div>`
     : '';
   return `<tr>
     <td><strong>${escapeHtml(project.id)}</strong><div class="sub">${escapeHtml(project.repoPath)}</div></td>
-    <td><span class="badge ${project.enabled ? 'on' : 'off'}">${project.enabled ? '有効' : '一時停止'}</span>${focusLabel}</td>
+    <td><span class="badge ${project.enabled ? 'on' : 'off'}">${project.enabled ? t.enabled : t.paused}</span>${focusLabel}</td>
     <td class="nowrap n">${project.priority}</td>
     <td class="nowrap n">${project.concurrency}</td>
     <td class="nowrap n">${count('running')}</td>
@@ -242,24 +375,6 @@ function renderTaskRow(task: TaskRecord): string {
   </tr>`;
 }
 
-interface Lane {
-  readonly status: TaskRecord['status'];
-  readonly label: string;
-  readonly since: string;
-  readonly limit?: number;
-}
-/** Board columns in workflow order; rejected tasks stay off the board as before. */
-const LANES: readonly Lane[] = [
-  { status: 'proposed', label: '承認待ち', since: '提案から' },
-  { status: 'ready', label: '待ち', since: '待ち' },
-  { status: 'running', label: '実行中', since: '実行' },
-  { status: 'review', label: 'レビュー', since: '終了から' },
-  { status: 'done', label: '完了', since: '完了から', limit: 6 },
-  { status: 'failed', label: '失敗', since: '終了から' },
-];
-const REVIEW_LABELS: Readonly<Record<string, string>> = {
-  pending: 'レビュー前', running: 'レビュー中', passed: 'レビュー済み', needs_fix: '要修正',
-};
 const REVIEW_CLASS: Readonly<Record<string, string>> = { running: 'run', passed: 'good', needs_fix: 'warn' };
 
 function taskTimestamp(task: TaskRecord): string {
@@ -268,27 +383,27 @@ function taskTimestamp(task: TaskRecord): string {
   return task.createdAt;
 }
 
-function renderTaskCard(task: TaskRecord, lane: Lane, input: BoardInput): string {
+function renderTaskCard(task: TaskRecord, lane: Lane, input: BoardInput, t: BoardMessages): string {
   const at = taskTimestamp(task);
   const cmd = nextCommand(task);
   const worker = task.assignedWorker ?? task.preferredWorker;
   const review = task.status === 'review' || task.reviewWorker
-    ? `<div class="review"><span class="badge ${REVIEW_CLASS[task.reviewStatus] ?? ''}">${escapeHtml(REVIEW_LABELS[task.reviewStatus] ?? task.reviewStatus)}</span>${task.reviewWorker ? `<span class="sub">${escapeHtml(task.reviewWorker)}</span>` : ''}</div>
+    ? `<div class="review"><span class="badge ${REVIEW_CLASS[task.reviewStatus] ?? ''}">${escapeHtml(t.review[task.reviewStatus] ?? task.reviewStatus)}</span>${task.reviewWorker ? `<span class="sub">${escapeHtml(task.reviewWorker)}</span>` : ''}</div>
       ${task.reviewNotes ? `<div class="review-notes sub">${escapeHtml(task.reviewNotes)}</div>` : ''}`
     : '';
   return `<li><article class="task" aria-labelledby="task-${task.id}">
-    <div class="task-top"><span class="task-id">#${task.id}</span><span class="prio${task.priority >= 70 ? ' hi' : ''}" title="優先度">P${task.priority}</span></div>
+    <div class="task-top"><span class="task-id">#${task.id}</span><span class="prio${task.priority >= 70 ? ' hi' : ''}" title="${escapeHtml(t.priority)}">P${task.priority}</span></div>
     <h4 id="task-${task.id}">${escapeHtml(task.title)}</h4>
     <div class="task-meta"><span class="repo">${escapeHtml(task.projectId)}</span><span>${escapeHtml(task.category)} / ${escapeHtml(task.risk)}</span></div>
     ${approvalRequest(task)}
     ${review}
     ${task.verificationSummary ? `<div class="verify sub">${escapeHtml(task.verificationSummary)}</div>` : ''}
     ${cmd ? `<code>${escapeHtml(cmd)}</code>` : ''}
-    <div class="task-foot"><span class="worker-name">${worker ? workerName(worker) : 'auto'}</span><time datetime="${escapeHtml(at)}" title="${escapeHtml(formatTime(new Date(at), input.timeZone))}">${lane.since} ${elapsedLabel(at, input.generatedAt)}</time></div>
+    <div class="task-foot"><span class="worker-name">${worker ? workerName(worker) : 'auto'}</span><time datetime="${escapeHtml(at)}" title="${escapeHtml(formatTime(new Date(at), input.timeZone, t))}">${lane.since} ${elapsedLabel(at, input.generatedAt, t)}</time></div>
   </article></li>`;
 }
 
-function renderLane(lane: Lane, input: BoardInput): string {
+function renderLane(lane: Lane, input: BoardInput, t: BoardMessages): string {
   const all = input.tasks
     .filter((t) => t.status === lane.status)
     .toSorted((a, b) =>
@@ -299,8 +414,8 @@ function renderLane(lane: Lane, input: BoardInput): string {
   const more = all.length - shown.length;
   return `<section class="lane lane-${lane.status}" aria-labelledby="lane-${lane.status}">
     <h3 id="lane-${lane.status}"><i class="dot" aria-hidden="true"></i>${lane.label}<span class="count">${all.length}</span></h3>
-    ${shown.length > 0 ? `<ol class="cards">${shown.map((t) => renderTaskCard(t, lane, input)).join('')}</ol>` : '<p class="empty">なし</p>'}
-    ${more > 0 ? `<p class="more sub">ほか ${more}件</p>` : ''}
+    ${shown.length > 0 ? `<ol class="cards">${shown.map((task) => renderTaskCard(task, lane, input, t)).join('')}</ol>` : `<p class="empty">${t.empty}</p>`}
+    ${more > 0 ? `<p class="more sub">${t.more(more)}</p>` : ''}
   </section>`;
 }
 
@@ -359,7 +474,7 @@ const BOARD_STYLE = `<style>
   .badge:is(.on,.good,.warn,.bad,.run)::before { content:""; width:6px; height:6px; border-radius:50%; background:var(--state); }
   .badge.off { color:var(--faint); }
   .board-scroll { max-width:100%; overflow-x:auto; padding-bottom:var(--space-2); scroll-snap-type:x proximity; }
-  .kanban { display:grid; grid-template-columns:repeat(${LANES.length},minmax(192px,1fr)); gap:12px; align-items:start; }
+  .kanban { display:grid; grid-template-columns:repeat(${MESSAGES.en.lanes.length},minmax(192px,1fr)); gap:12px; align-items:start; }
   .lane { min-width:0; background:var(--control-track); border-radius:var(--radius-lg); padding:12px var(--space-2) var(--space-2); scroll-snap-align:start; }
   .lane h3 { padding:0 var(--space-1) 12px; font-size:var(--text-md); }
   .lane .dot { width:8px; height:8px; border-radius:50%; background:var(--lane, var(--faint)); flex:none; }
@@ -402,7 +517,7 @@ const BOARD_STYLE = `<style>
     .header-inner,main { padding-inline:var(--space-3); }
     nav { flex-wrap:nowrap; overflow-x:auto; padding:3px; margin:-3px; }
     nav .pill { flex:none; }
-    .kanban { grid-template-columns:repeat(${LANES.length},minmax(min(80vw,300px),1fr)); }
+    .kanban { grid-template-columns:repeat(${MESSAGES.en.lanes.length},minmax(min(80vw,300px),1fr)); }
     .card { padding:var(--space-3); }
   }
 </style>`;
@@ -411,16 +526,18 @@ const BOARD_STYLE = `<style>
 const BRAND_MARK = `<svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3.5c2 5 2 12 0 17" fill="none" stroke="#d97757" stroke-width="2" stroke-linecap="round"/><path d="M12 3v18" fill="none" stroke="#10a37f" stroke-width="2" stroke-linecap="round"/><path d="M17 3.5c-2 5-2 12 0 17" fill="none" stroke="#3b82f6" stroke-width="2" stroke-linecap="round"/><rect x="5" y="10.4" width="14" height="3.2" rx="1.6" fill="currentColor"/></svg>`;
 
 export function renderWorkBoard(input: BoardInput): string {
+  const lang = input.lang ?? 'en';
+  const t = MESSAGES[lang];
   const workers = [input.budget.workers.claude, input.budget.workers.codex, input.budget.workers.agy];
   const activeTasks = input.tasks.filter((t) => t.status !== 'done' && t.status !== 'rejected');
 
   return `<!doctype html>
-<html lang="ja">
+<html lang="${lang}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
-<title>tabane-work · プロジェクトとタスク管理</title>
+<title>${escapeHtml(t.title)}</title>
 ${BOARD_STYLE}
 </head>
 <body>
@@ -428,40 +545,40 @@ ${BOARD_STYLE}
   <div class="header-inner">
     <div class="brand">
       <h1>${BRAND_MARK}<span>tabane-work</span></h1>
-      <div class="stats"><span>${escapeHtml(formatTime(input.generatedAt, input.timeZone))} 生成</span><span>モード: <strong>${escapeHtml(input.budget.mode)}</strong></span><span>推奨並列計: <strong>${input.budget.totalConcurrency}</strong></span></div>
+      <div class="stats"><span>${escapeHtml(t.generated(formatTime(input.generatedAt, input.timeZone, t)))}</span><span>${t.mode}: <strong>${escapeHtml(input.budget.mode)}</strong></span><span>${t.totalConcurrency}: <strong>${input.budget.totalConcurrency}</strong></span></div>
     </div>
-    ${renderBoardLinks(input.links)}
+    ${renderBoardLinks(input.links, t)}
   </div>
 </header>
 
 <main>
   <section aria-labelledby="pacing-heading">
-    <h2 id="pacing-heading">95% 目標ペーシング状況</h2>
-    <div class="grid">${workers.map(renderWorkerCard).join('')}</div>
+    <h2 id="pacing-heading">${t.pacingHeading}</h2>
+    <div class="grid">${workers.map((worker) => renderWorkerCard(worker, t)).join('')}</div>
   </section>
 
   <section aria-labelledby="tasks-heading">
-    <h2 id="tasks-heading">タスク <span class="count">${activeTasks.length}</span></h2>
-    <div class="board-scroll" role="region" aria-label="状態ごとのタスク" tabindex="0">
-      <div class="kanban">${LANES.map((lane) => renderLane(lane, input)).join('')}</div>
+    <h2 id="tasks-heading">${t.tasksHeading} <span class="count">${activeTasks.length}</span></h2>
+    <div class="board-scroll" role="region" aria-label="${t.lanesRegion}" tabindex="0">
+      <div class="kanban">${t.lanes.map((lane) => renderLane(lane, input, t)).join('')}</div>
     </div>
     <details class="table-view">
-      <summary>アクティブ・レビュー待ち・提案タスクを表で見る (${activeTasks.length})</summary>
-      <div class="scroll-x" role="region" aria-label="タスクの表" tabindex="0">
+      <summary>${t.tableSummary(activeTasks.length)}</summary>
+      <div class="scroll-x" role="region" aria-label="${t.tableRegion}" tabindex="0">
       <table>
-      <thead><tr><th>ID</th><th>プロジェクト</th><th>状態</th><th>タイトル</th><th>分類 / リスク</th><th>Worker</th><th>クロスレビュー</th><th>次の操作</th></tr></thead>
-      <tbody>${activeTasks.length > 0 ? activeTasks.map(renderTaskRow).join('') : '<tr><td colspan="8" class="meta">待機中・提案中のタスクはありません</td></tr>'}</tbody>
+      <thead><tr>${t.taskHeaders.map((header) => `<th>${header}</th>`).join('')}</tr></thead>
+      <tbody>${activeTasks.length > 0 ? activeTasks.map(renderTaskRow).join('') : `<tr><td colspan="8" class="meta">${t.noActiveTasks}</td></tr>`}</tbody>
       </table>
       </div>
     </details>
   </section>
 
   <section aria-labelledby="projects-heading">
-    <h2 id="projects-heading">プロジェクト一覧 <span class="count">${input.projects.length}</span></h2>
+    <h2 id="projects-heading">${t.projectsHeading} <span class="count">${input.projects.length}</span></h2>
     <div class="scroll-x" role="region" aria-labelledby="projects-heading" tabindex="0">
       <table>
-      <thead><tr><th>プロジェクト</th><th>状態</th><th class="n">優先度</th><th class="n">並列</th><th class="n">実行中</th><th class="n">待機</th><th class="n">レビュー</th><th class="n">提案</th></tr></thead>
-      <tbody>${input.projects.length > 0 ? input.projects.map((p) => renderProjectRow(p, input)).join('') : '<tr><td colspan="8" class="meta">プロジェクト未登録</td></tr>'}</tbody>
+      <thead><tr>${t.projectHeaders.map((header, i) => `<th${i >= 2 ? ' class="n"' : ''}>${header}</th>`).join('')}</tr></thead>
+      <tbody>${input.projects.length > 0 ? input.projects.map((p) => renderProjectRow(p, input, t)).join('') : `<tr><td colspan="8" class="meta">${t.noProjects}</td></tr>`}</tbody>
       </table>
     </div>
   </section>

@@ -458,6 +458,7 @@ function handleBoard(args: readonly string[], db: WorkDb, cfg: LocalConfig, rt: 
     generatedAt: now,
     timeZone: cfg.timeZone,
     links: cfg.boardLinks,
+    lang: cfg.lang,
   });
   writePrivateState(values.output, html);
   rt.stdout.write(`Board: ${values.output}\n`);
