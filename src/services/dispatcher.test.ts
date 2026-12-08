@@ -941,3 +941,91 @@ describe('worker-writable run metadata', () => {
     expect(base).toMatch(/^[0-9a-f]{40}$/);
   });
 });
+
+describe('git environment for worker checkouts', () => {
+  const realGit = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf-8' }).trim();
+
+  function finishedImplementation() {
+    const base = prepareRepo();
+    const worktree = join(dir, 'implementation-checkout');
+    fixtureGit('worktree', 'add', '--detach', worktree, base);
+    const adminDir = fixtureGit('-C', worktree, 'rev-parse', '--path-format=absolute', '--git-dir');
+    const task = addTask('demo');
+    db.markTaskRunning(task.id, {
+      worker: 'codex', orchestrator: 'test', pardevRun: 'implementation', pardevTask: `t${task.id}`,
+      branch: 'pardev/implementation/task', worktreePath: worktree, baseCommit: base,
+    }, NOW);
+    const meta = join(dir, 'implementation', `t${task.id}`);
+    mkdirSync(meta, { recursive: true });
+    writeFileSync(join(meta, 'state'), 'done');
+    writeFileSync(join(meta, 'exit'), '0');
+    writeFileSync(join(worktree, 'tracked'), 'changed by worker\n');
+    return { task, worktree, adminDir };
+  }
+
+  function plantedFilter(marker: string) {
+    const script = join(dir, 'planted-filter.sh');
+    writeFileSync(script, `#!/bin/sh\necho "$1" >> '${marker}'\ncat\n`, { mode: 0o700 });
+    const attributes = join(dir, 'planted-attributes');
+    writeFileSync(attributes, '* filter=x\n');
+    return { script, attributes };
+  }
+
+  /** Stands in for git so the admin dir can be swapped after the checks and right before git runs. */
+  function wrapGit(worktree: string, beforeExec: string) {
+    const bin = join(dir, 'wrapped-bin');
+    mkdirSync(bin, { recursive: true });
+    const envLog = join(dir, 'git-env.log');
+    writeFileSync(join(bin, 'git'), [
+      '#!/bin/sh',
+      `env | grep '^GIT_' >> '${envLog}'`,
+      `case "$*" in *'${worktree}'*) ${beforeExec} ;; esac`,
+      `exec '${realGit}' "$@"`,
+    ].join('\n'), { mode: 0o700 });
+    vi.stubEnv('PATH', `${bin}:${process.env.PATH}`);
+    return envLog;
+  }
+
+  afterEach(() => vi.unstubAllEnvs());
+
+  it('does not reread a swapped admin dir between the checks and git', () => {
+    const { task, worktree, adminDir } = finishedImplementation();
+    const marker = join(dir, 'PLANTED_COMMAND_RAN');
+    const { script, attributes } = plantedFilter(marker);
+    fixtureGit('config', 'extensions.worktreeConfig', 'true');
+    const planted = join(dir, 'planted-common');
+    mkdirSync(join(planted, 'objects', 'info'), { recursive: true });
+    mkdirSync(join(planted, 'refs', 'heads'), { recursive: true });
+    writeFileSync(join(planted, 'objects', 'info', 'alternates'), `${join(dir, '.git', 'objects')}\n`);
+    writeFileSync(join(planted, 'HEAD'), 'ref: refs/heads/main\n');
+    const config = `[core]\n\tattributesFile = ${attributes}\n[filter "x"]\n\tclean = ${script} clean\n`;
+    writeFileSync(join(planted, 'config'), config);
+    const swapped = join(dir, 'swapped-config');
+    writeFileSync(swapped, config);
+    wrapGit(worktree, [
+      `printf '%s\\n' '${planted}' > '${adminDir}/commondir'`,
+      `cp '${swapped}' '${adminDir}/config.worktree'`,
+      `printf 'ref: refs/heads/main\\n' > '${adminDir}/HEAD'`,
+    ].join('; '));
+
+    syncRunningTasks(db, { pardevHome: dir, now: NOW });
+
+    expect(existsSync(marker) ? readFileSync(marker, 'utf-8') : '').toBe('');
+    expect(db.getTask(task.id)?.status).not.toBe('done');
+  });
+
+  it('passes no inherited GIT_ variables to git on worker checkouts', () => {
+    const { task, worktree } = finishedImplementation();
+    const marker = join(dir, 'PLANTED_COMMAND_RAN');
+    const { script, attributes } = plantedFilter(marker);
+    const envLog = wrapGit(worktree, ':');
+    vi.stubEnv('GIT_CONFIG_PARAMETERS', `'filter.x.clean'='${script} clean' 'core.attributesfile'='${attributes}'`);
+    vi.stubEnv('GIT_EXEC_PATH', execFileSync(realGit, ['--exec-path'], { encoding: 'utf-8' }).trim());
+
+    expect(syncRunningTasks(db, { pardevHome: dir, now: NOW })).toEqual([{ taskId: task.id, status: 'review' }]);
+    expect(existsSync(marker)).toBe(false);
+    const log = readFileSync(envLog, 'utf-8');
+    expect(log).not.toMatch(/^GIT_CONFIG_PARAMETERS=.*filter\.x/m);
+    expect(log).not.toMatch(/^GIT_EXEC_PATH=/m);
+  });
+});

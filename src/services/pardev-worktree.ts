@@ -1,6 +1,9 @@
 import { spawnSync } from 'node:child_process';
-import { lstatSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
-import { devNull } from 'node:os';
+import {
+  closeSync, constants, fstatSync, lstatSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { devNull, tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { z } from 'zod';
 import type { ProjectRecord, TaskRecord } from '../store/work-db.ts';
@@ -102,19 +105,66 @@ export function readMetadata(dir: string, name: string): string {
 }
 
 function git(cwd: string, args: readonly string[], expectedStatus = 0): string {
-  return runGit(['-C', cwd], args, expectedStatus);
+  return runGit(['-C', cwd], args, expectedStatus, gitEnvironment());
 }
 
+/** Only the variables tabane-work sets itself reach git; inherited GIT_* values could add config or helpers. */
+function gitEnvironment(extra: Readonly<Record<string, string>> = {}): NodeJS.ProcessEnv {
+  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.toUpperCase().startsWith('GIT_')));
+  return { ...env, ...extra };
+}
+
+// The per-checkout files git needs for diff and listing. Everything else in the admin dir stays unread.
+const SNAPSHOT_FILES = [['HEAD', true], ['index', false]] as const;
+const headSchema = z.string().regex(/^(?:ref: refs\/[^\s]+|[0-9a-f]{40}|[0-9a-f]{64})\n?$/);
+
+/**
+ * The admin dir lives in the project repository but may still be swapped after the checks. Git therefore reads a
+ * private snapshot of the files it needs, and the common dir that tabane-work resolved from the project itself.
+ */
 function worktreeGit(tree: TrustedWorktree, args: readonly string[], expectedStatus = 0): string {
   assertTrustedWorktree(tree);
-  const location = ['-C', tree.path, `--git-dir=${tree.gitDir}`, `--work-tree=${tree.path}`];
-  if (tree.attrSource) location.push(`--attr-source=${tree.attrSource}`);
-  const env = { ...process.env, GIT_COMMON_DIR: tree.commonDir, GIT_CONFIG_NOSYSTEM: '1' };
-  return runGit(location, args, expectedStatus, env);
+  const snapshot = mkdtempSync(join(tmpdir(), 'tabane-work-git-'));
+  try {
+    for (const [name, required] of SNAPSHOT_FILES) {
+      const content = readOwnRegularFile(join(tree.gitDir, name), required);
+      if (content === null) continue;
+      if (name === 'HEAD') headSchema.parse(content.toString('utf-8'));
+      writeFileSync(join(snapshot, name), content, { flag: 'wx', mode: 0o600 });
+    }
+    // Git resolves shared refs through this file even when GIT_COMMON_DIR is set. It holds our own value.
+    writeFileSync(join(snapshot, 'commondir'), `${tree.commonDir}\n`, { flag: 'wx', mode: 0o600 });
+    const location = ['-C', tree.path, `--git-dir=${snapshot}`, `--work-tree=${tree.path}`];
+    if (tree.attrSource) location.push(`--attr-source=${tree.attrSource}`);
+    const env = gitEnvironment({
+      GIT_DIR: snapshot, GIT_COMMON_DIR: tree.commonDir, GIT_WORK_TREE: tree.path, GIT_CONFIG_NOSYSTEM: '1',
+    });
+    // Index refreshes, if any, land in the discarded snapshot and are never written back.
+    return runGit(location, args, expectedStatus, env);
+  } finally {
+    rmSync(snapshot, { recursive: true, force: true });
+  }
+}
+
+/** Reads a file once without following a symlink, so the checked file is the one copied. */
+function readOwnRegularFile(path: string, required: boolean): Buffer | null {
+  let fd: number;
+  try {
+    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  } catch (error) {
+    if (!required && error instanceof Error && 'code' in error && error.code === 'ENOENT') return null;
+    throw new Error(`Worktree git file ${basename(path)} must be a regular file.`, { cause: error });
+  }
+  try {
+    if (!fstatSync(fd).isFile()) throw new Error(`Worktree git file ${basename(path)} must be a regular file.`);
+    return readFileSync(fd);
+  } finally {
+    closeSync(fd);
+  }
 }
 
 function runGit(
-  location: readonly string[], args: readonly string[], expectedStatus: number, env: NodeJS.ProcessEnv = process.env,
+  location: readonly string[], args: readonly string[], expectedStatus: number, env: NodeJS.ProcessEnv,
 ): string {
   const result = spawnSync('git', [...SAFE_GIT_ARGS, '--no-optional-locks', '-c', 'core.quotePath=true', ...location, ...args], {
     encoding: 'utf-8', maxBuffer: 32 * 1024 * 1024, timeout: 30_000, env,

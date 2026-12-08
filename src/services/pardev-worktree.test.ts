@@ -20,6 +20,7 @@ it('disables configured filesystem monitors and hooks during worktree inspection
     writeFileSync(join(worktree, '.git'), `gitdir: ${gitDir}\n`);
     writeFileSync(join(gitDir, 'gitdir'), `${join(worktree, '.git')}\n`);
     writeFileSync(join(gitDir, 'commondir'), '../..\n');
+    writeFileSync(join(gitDir, 'HEAD'), 'ref: refs/heads/main\n');
     const tree = { path: worktree, gitDir, commonDir, attrSource: '4b825dc642cb6eb9a060e54bf8d69288fbee4904' };
     const base = '0123456789abcdef0123456789abcdef01234567';
     expect(readWorktreeDiffStat(tree, base)).toBe('');
@@ -31,11 +32,12 @@ it('disables configured filesystem monitors and hooks during worktree inspection
       expect(args?.slice(0, 4)).toEqual(['-c', 'core.fsmonitor=false', '-c', `core.hooksPath=${devNull}`]);
       expect(args).toContain(worktree);
       // The checkout's own .git is worker-controlled, so git must not discover it.
-      expect(args).toEqual(expect.arrayContaining([
-        `--git-dir=${gitDir}`, `--work-tree=${worktree}`, `--attr-source=${tree.attrSource}`,
-      ]));
+      // Git reads a private snapshot of the admin dir, never the admin dir itself.
+      const snapshot = args?.find((arg) => arg.startsWith('--git-dir='))?.slice('--git-dir='.length);
+      expect(snapshot).toMatch(/tabane-work-git-/);
+      expect(args).toEqual(expect.arrayContaining([`--work-tree=${worktree}`, `--attr-source=${tree.attrSource}`]));
       if (args?.includes('diff')) expect(args).toEqual(expect.arrayContaining(['--no-ext-diff', '--no-textconv']));
-      expect(options?.env).toMatchObject({ GIT_COMMON_DIR: commonDir, GIT_CONFIG_NOSYSTEM: '1' });
+      expect(options?.env).toMatchObject({ GIT_DIR: snapshot, GIT_COMMON_DIR: commonDir, GIT_CONFIG_NOSYSTEM: '1' });
     }
   } finally {
     rmSync(root, { recursive: true, force: true });
