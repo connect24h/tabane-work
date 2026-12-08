@@ -4,6 +4,8 @@ tabane-work tracks software projects, tasks and runs in a local SQLite database.
 Pair it with [tabane](https://github.com/connect24h/tabane) to schedule work around fresh Claude, Codex and Gemini CLI quotas.
 Project management, task management and the HTML board run with Node.js alone.
 
+![tabane-work board: quota pacing for Claude, Codex and agy, and tasks in status lanes (fictitious data)](docs/images/board.png)
+
 ## Install
 
 The project supports Linux and macOS with Node.js 22.13 or later (23.4 or later on Node.js 23), where `node:sqlite` needs no flag.

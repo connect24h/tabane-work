@@ -4,6 +4,8 @@ tabane-workは、プロジェクトとタスク、実行履歴をローカルの
 [tabane](https://github.com/connect24h/tabane)と組み合わせると、Claude、Codex、Geminiの残量に応じてワーカーを割り当てられます。
 プロジェクト管理、タスク管理、HTMLボードはNode.jsだけで動きます。
 
+![tabane-workのボード：Claude、Codex、agyの残量のペースと、状態ごとの列に並んだタスク（架空のデータ）](docs/images/board.png)
+
 ## インストール
 
 LinuxまたはmacOSで、Node.js 22.13以降（23系は23.4以降。`node:sqlite` をフラグなしで使える版）、pnpm 10、npmを使います。
