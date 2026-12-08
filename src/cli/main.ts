@@ -28,7 +28,7 @@ import {
   planDispatch,
   syncRunningTasks,
 } from '../services/dispatcher.ts';
-import { applyCleanup, planCleanup } from '../services/cleanup.ts';
+import { applyCleanup, describeCleanupItem, planCleanup } from '../services/cleanup.ts';
 import { importPlatformManifests } from '../services/importer.ts';
 import { detectInteractiveWorkers, isRepoRecentlyActive } from '../services/interactive.ts';
 import { implementationBase, openTrustedWorktree, readWorktreePatch } from '../services/pardev-worktree.ts';
@@ -287,12 +287,7 @@ function handleCleanup(args: readonly string[], db: WorkDb, rt: CliRuntime): num
     options: { yes: { type: 'boolean', default: false }, json: { type: 'boolean', default: false } },
   });
   const plan = planCleanup(db);
-  const lines = plan.map((item) => {
-    const what = `${item.kind === 'review' ? 'review checkout' : 'checkout'} of task #${item.taskId}`;
-    const action = item.removeWorktree ? `remove ${what}: ${terminalSafe(item.worktree)}` : `keep ${what}: ${terminalSafe(item.worktree)}`;
-    const branch = item.branch === null ? [] : [`  ${item.deleteBranch ? 'delete' : 'keep'} branch ${terminalSafe(item.branch)}`];
-    return [action, ...branch, ...(item.reason ? [`  (${item.reason})`] : [])].join('\n');
-  });
+  const lines = plan.map(describeCleanupItem);
   const removable = plan.some((item) => item.removeWorktree);
   if (!removable) {
     writeOut(rt, plan, Boolean(values.json), [...lines, 'Nothing to clean up.'].join('\n'));

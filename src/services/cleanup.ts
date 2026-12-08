@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { terminalSafe } from '../render/terminal-text.ts';
 import type { ProjectRecord, TaskRecord, WorkDb } from '../store/work-db.ts';
 import {
   branchExists, branchMergedInto, deleteBranch, openTrustedWorktree, removeWorktree, worktreeHasChanges,
@@ -92,4 +93,13 @@ export function applyCleanup(db: WorkDb, items: readonly CleanupItem[]): void {
       deleteBranch(repo, item.branch);
     }
   }
+}
+
+/** One plan entry for a terminal; every value from git, the worker or the config is escaped. */
+export function describeCleanupItem(item: CleanupItem): string {
+  const what = `${item.kind === 'review' ? 'review checkout' : 'checkout'} of task #${item.taskId}`;
+  const action = `${item.removeWorktree ? 'remove' : 'keep'} ${what}: ${terminalSafe(item.worktree)}`;
+  const branch = item.branch === null ? [] : [`  ${item.deleteBranch ? 'delete' : 'keep'} branch ${terminalSafe(item.branch)}`];
+  // The reason can carry git's stderr, so it is as untrusted as the path and the branch name.
+  return [action, ...branch, ...(item.reason ? [`  (${terminalSafe(item.reason)})`] : [])].join('\n');
 }

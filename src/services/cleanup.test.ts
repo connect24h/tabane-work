@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { DEFAULT_AUTONOMY } from '../domain/autonomy.ts';
 import { WorkDb } from '../store/work-db.ts';
-import { applyCleanup, planCleanup } from './cleanup.ts';
+import { applyCleanup, describeCleanupItem, planCleanup } from './cleanup.ts';
 
 let dir: string;
 let repo: string;
@@ -113,4 +113,20 @@ it('removes the built-in runner review checkout of a finished task', () => {
   applyCleanup(db, plan);
   expect(existsSync(review)).toBe(false);
   expect(branches()).toEqual(['main']);
+});
+
+it('escapes control characters from worker- and git-supplied values in the human-readable plan', () => {
+  const esc = String.fromCharCode(0x1b);
+  const bel = String.fromCharCode(0x07);
+  const red = `${esc}[31m`;
+  const link = `${esc}]8;;https://example.invalid${bel}click${esc}]8;;${bel}`;
+  const text = describeCleanupItem({
+    taskId: 9, kind: 'implementation', worktree: `/srv/${red}checkout`, branch: `pardev/${link}`,
+    removeWorktree: false, deleteBranch: false, reason: `not a trusted checkout: fatal: ${red}bad${link}\nforged line`,
+  });
+  expect(text).not.toContain(esc);
+  expect(text).not.toContain(bel);
+  expect(text).toContain('\\x1b[31m');
+  expect(text).toContain('keep checkout of task #9');
+  expect(text.split('\n')).toHaveLength(3);
 });
