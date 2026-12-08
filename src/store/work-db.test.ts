@@ -1,8 +1,8 @@
-import { mkdtempSync, rmSync, statSync, symlinkSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_AUTONOMY } from '../domain/autonomy.ts';
 import { WorkDb } from './work-db.ts';
 
@@ -26,6 +26,25 @@ describe('WorkDb', () => {
     const link = join(dir, 'linked.db');
     symlinkSync(path, link);
     expect(() => new WorkDb(link)).toThrow();
+  });
+
+  it.skipIf(process.getuid === undefined)('requires an owned database parent with safe permissions', () => {
+    const parent = join(dir, 'database');
+    mkdirSync(parent);
+    const path = join(parent, 'work.db');
+    for (const mode of [0o770, 0o707]) {
+      chmodSync(parent, mode);
+      expect(() => new WorkDb(path)).toThrow(/sticky bit/);
+    }
+    chmodSync(parent, 0o1777);
+    const uid = process.getuid!();
+    const owner = vi.spyOn(process, 'getuid').mockReturnValue(uid + 1);
+    try {
+      expect(() => new WorkDb(path)).toThrow(/owned by the current user/);
+    } finally {
+      owner.mockRestore();
+    }
+    new WorkDb(path).close();
   });
 
   it('should upsert and list projects while rejecting protected paths', () => {

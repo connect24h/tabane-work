@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -676,6 +676,26 @@ it.each(['deny', 'approval'] as const)('uses a read-only built-in worker for edi
   } finally {
     runner.mockRestore();
   }
+});
+
+it.skipIf(process.getuid === undefined)('rejects writable state roots before launching or syncing', () => {
+  prepareRepo();
+  const runRoot = join(dir, 'runs');
+  const stateDir = join(dir, 'state');
+  mkdirSync(runRoot);
+  chmodSync(runRoot, 0o777);
+  addTask('demo');
+  const plan = planDispatch(db, roomyBudget(), { now: NOW });
+  const options = { orchestrator: 'test', pardevHome: runRoot, stateDir, now: NOW };
+
+  expect(() => executeDispatchPlan(db, plan, options)).toThrow(/sticky bit/);
+  expect(() => syncRunningTasks(db, { pardevHome: runRoot, now: NOW })).toThrow(/sticky bit/);
+  expect(existsSync(join(stateDir, 'prompts'))).toBe(false);
+
+  chmodSync(runRoot, 0o700);
+  mkdirSync(stateDir, { recursive: true });
+  chmodSync(stateDir, 0o770);
+  expect(() => executeDispatchPlan(db, plan, options)).toThrow(/sticky bit/);
 });
 
 it('records a clear launch failure when the external runner cannot be resolved', () => {

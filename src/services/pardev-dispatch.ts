@@ -1,9 +1,11 @@
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { selectWorker, type BudgetSummary, type WorkerName } from '../domain/budget.ts';
+import { defaultStateDir } from '../config/local-config.ts';
+import { ensurePrivateDirectory } from '../store/private-state.ts';
 import type { WorkDb } from '../store/work-db.ts';
 import { buildAutoScanPrompt, buildCrossReviewPrompt, buildTaskPrompt } from './dispatch-prompts.ts';
 import type { DispatchPlan, PlannedAssignment } from './dispatcher.ts';
@@ -42,15 +44,19 @@ interface LaunchContext {
 export function executeDispatchPlan(db: WorkDb, plan: DispatchPlan, options: DispatchOptions): readonly ExecutedTask[] {
   const now = options.now ?? new Date();
   const runId = `tw-${now.toISOString().replace(/[-:]/g, '').slice(0, 15)}-${randomUUID().slice(0, 8)}`;
+  const stateDir = resolve(options.stateDir ?? defaultStateDir());
   const ctx: LaunchContext = {
     orchestrator: options.orchestrator,
     pardevBin: options.pardevBin ?? process.env.PARDEV_BIN,
-    pardevHome: options.pardevHome ?? process.env.PARDEV_HOME ?? join(homedir(), '.local/state/pardev'),
-    artifactDir: join(options.stateDir ?? join(homedir(), '.local/state/tabane'), 'prompts', runId),
+    pardevHome: resolve(options.pardevHome ?? process.env.PARDEV_HOME ?? join(homedir(), '.local/state/pardev')),
+    artifactDir: join(stateDir, 'prompts', runId),
     runId, now,
   };
   if (plan.reviewAssignments.length + plan.assignments.length + plan.autoScanProjects.length === 0) return [];
-  mkdirSync(ctx.artifactDir, { recursive: true, mode: 0o700 });
+  ensurePrivateDirectory(ctx.pardevHome);
+  ensurePrivateDirectory(stateDir);
+  ensurePrivateDirectory(join(stateDir, 'prompts'));
+  ensurePrivateDirectory(ctx.artifactDir);
   const started: ExecutedTask[] = [];
 
   for (const item of plan.reviewAssignments) {
@@ -191,7 +197,6 @@ function startPardev(item: LauncherInput, ctx: LaunchContext, start: PardevStart
   if (ctx.pardevBin === undefined) {
     const script = process.argv[1];
     if (script === undefined) throw new Error('Run tabane-work from its installed CLI to launch local workers.');
-    mkdirSync(join(ctx.pardevHome, ctx.runId), { recursive: true, mode: 0o700 });
     startLocalWorker(script, {
       repo: project.repoPath, base, branch: `pardev/${ctx.runId}/${slug}`, worker, promptPath, metadata,
       worktree: join(metadata, 'worktree-checkout'),

@@ -1,11 +1,27 @@
 import { constants } from 'node:fs';
-import { closeSync, fchmodSync, fstatSync, mkdirSync, mkdtempSync, openSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, fchmodSync, fstatSync, mkdirSync, mkdtempSync, openSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+
+export function assertPrivateDirectory(path: string): void {
+  const info = statSync(path);
+  const uid = process.getuid?.();
+  if (!info.isDirectory()) throw new Error('Expected a state directory.');
+  if (uid === undefined) return;
+  if (info.uid !== uid) throw new Error('State directory must be owned by the current user.');
+  if ((info.mode & 0o022) !== 0 && (info.mode & 0o1000) === 0) {
+    throw new Error('Group- or world-writable state directories require the sticky bit.');
+  }
+}
+
+export function ensurePrivateDirectory(path: string): void {
+  mkdirSync(path, { recursive: true, mode: 0o700 });
+  assertPrivateDirectory(path);
+}
 
 /** Opens or creates an owned, private file for SQLite before it can create its WAL. */
 export function ensurePrivateDatabase(path: string): void {
   if (path === ':memory:') return;
-  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  ensurePrivateDirectory(dirname(path));
   const fd = openSync(path, constants.O_RDWR | constants.O_CREAT | constants.O_NOFOLLOW | constants.O_NONBLOCK, 0o600);
   try {
     const info = fstatSync(fd);
@@ -22,7 +38,7 @@ export function ensurePrivateDatabase(path: string): void {
 /** Publishes private state atomically without following a symlink at the destination. */
 export function writePrivateState(path: string, value: string): void {
   const dir = dirname(path);
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  ensurePrivateDirectory(dir);
   const temporary = mkdtempSync(join(dir, '.tabane-work-'));
   try {
     const file = join(temporary, 'data');

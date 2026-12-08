@@ -17,6 +17,7 @@ import {
   type BudgetSummary,
   type WorkerName,
 } from '../domain/budget.ts';
+import { assertPrivateDirectory } from '../store/private-state.ts';
 import type { ProjectRecord, TaskRecord, WorkDb } from '../store/work-db.ts';
 import { assertProjectWorktree, readMetadata, readWorktreeDiffStat } from './pardev-worktree.ts';
 
@@ -254,6 +255,7 @@ export function syncRunningTasks(
 ): readonly SyncedTaskResult[] {
   const now = options.now ?? new Date();
   const home = options.pardevHome ?? process.env.PARDEV_HOME ?? join(homedir(), '.local/state/pardev');
+  if (existsSync(home)) assertPrivateDirectory(home);
   const results: SyncedTaskResult[] = [];
   for (const task of db.listTasks({ status: 'running' })) {
     if (!task.pardevRun || !task.pardevTask) continue;

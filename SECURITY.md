@@ -8,6 +8,7 @@ Include the version, platform and a synthetic description. Keep real keys, accou
 Use tabane-work with repositories, project manifests and local configuration that you trust.
 Configure verification only for trusted repositories. During sync, an explicit test command with `run_tests: auto` runs outside the worker sandbox with your user's privileges and can execute code the worker modified.
 Run the tool as an unprivileged user and keep its SQLite database, prompts and rendered HTML in an owner-controlled directory.
+On POSIX, the state roots and database parent must be owned by the current user and require the sticky bit if group- or world-writable.
 The board contains paths and task data. Serve it only behind access control.
 
 ## Worker permissions

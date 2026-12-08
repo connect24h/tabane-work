@@ -1,9 +1,10 @@
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { constants, copyFileSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
-import { isAbsolute, join, resolve } from 'node:path';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { z } from 'zod';
 import { WORKER_NAMES, type WorkerName } from '../domain/budget.ts';
 import { ExecutableNotFoundError, resolveExecutable } from './executable.ts';
+import { assertPrivateDirectory, ensurePrivateDirectory } from '../store/private-state.ts';
 import { SAFE_GIT_ARGS } from './git-safety.ts';
 
 const START_TIMEOUT_MS = 30_000;
@@ -52,6 +53,7 @@ export function startLocalWorker(script: string, launch: LocalLaunch): void {
   if (!entry.endsWith('.mjs')) throw new Error('Build or install tabane-work before starting local workers.');
   const { branch, metadata, patchPath, repo, worktree, worker, promptPath, readOnly, reviewPatch } = launch;
   const base = git(repo, ['rev-parse', '--verify', '--end-of-options', `${launch.base}^{commit}`]);
+  ensurePrivateDirectory(dirname(metadata));
   mkdirSync(metadata, { mode: 0o700 });
   git(repo, ['worktree', 'add', '-b', branch, '--', worktree, base]);
   try {
@@ -114,6 +116,7 @@ export function handleLocalWorker(argv: readonly string[]): boolean {
   if (argv[0] !== PRIVATE_WORKER_COMMAND) return false;
   const metadata = argv[1];
   if (argv.length !== 2 || metadata === undefined || !isAbsolute(metadata)) throw new Error('Invalid worker job.');
+  assertPrivateDirectory(metadata);
   try {
     const job = workerJobSchema.parse(JSON.parse(readFileSync(join(metadata, 'job.json'), 'utf-8')));
     if (job.worktree !== resolve(metadata, 'worktree-checkout') || !isAbsolute(job.promptPath)) {

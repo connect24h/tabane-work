@@ -1,10 +1,10 @@
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { debuglog } from 'node:util';
 import { defaultStateDir } from '../config/local-config.ts';
 import { isActiveQuotaWindow, tabaneStatusSchema, type TabaneStatusOutput, type TabaneWindow } from '../domain/budget.ts';
-import { writePrivateState } from '../store/private-state.ts';
+import { assertPrivateDirectory, writePrivateState } from '../store/private-state.ts';
 
 export interface StatusReaderOptions {
   readonly nodeBin?: string;
@@ -34,6 +34,7 @@ function isCacheable(window: TabaneWindow, now: number): boolean {
 
 function readCache(cachePath: string): TabaneWindow[] {
   try {
+    assertPrivateDirectory(dirname(cachePath));
     return tabaneStatusSchema.shape.windows.parse(JSON.parse(readFileSync(cachePath, 'utf-8')));
   } catch {
     debug('Status cache is unavailable or invalid');
