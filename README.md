@@ -6,7 +6,7 @@ Project management, task management and the HTML board run with Node.js alone.
 
 ## Install
 
-The project supports Linux and macOS with Node.js 22.13 or later.
+The project supports Linux and macOS with Node.js 22.13 or later (23.4 or later on Node.js 23), where `node:sqlite` needs no flag.
 To build from Git, install pnpm 10 and npm, then run:
 
 ```sh

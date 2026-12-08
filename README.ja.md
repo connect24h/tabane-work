@@ -6,7 +6,7 @@ tabane-workは、プロジェクトとタスク、実行履歴をローカルの
 
 ## インストール
 
-LinuxまたはmacOSで、Node.js 22.13以降、pnpm 10、npmを使います。
+LinuxまたはmacOSで、Node.js 22.13以降（23系は23.4以降。`node:sqlite` をフラグなしで使える版）、pnpm 10、npmを使います。
 
 ```sh
 git clone https://github.com/connect24h/tabane-work.git
