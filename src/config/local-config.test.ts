@@ -84,4 +84,12 @@ describe('loadLocalConfig', () => {
     writeFileSync(file, JSON.stringify({ boardLinks: links }));
     expect(() => loadLocalConfig(file, {})).toThrow(/boardLinks/);
   });
+
+  it('should reject an unknown time zone with a readable error', () => {
+    const file = join(dir, 'config.json');
+    writeFileSync(file, JSON.stringify({ timeZone: 'Mars/Olympus' }));
+    expect(() => loadLocalConfig(file, {})).toThrow(
+      `Invalid timeZone "Mars/Olympus" in ${file}: expected an IANA time zone such as "Asia/Tokyo"`,
+    );
+  });
 });
