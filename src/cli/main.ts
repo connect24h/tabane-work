@@ -1,4 +1,5 @@
-import { readSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { existsSync, readSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { z } from 'zod';
@@ -31,6 +32,8 @@ import {
   syncRunningTasks,
 } from '../services/dispatcher.ts';
 import { applyCleanup, describeCleanupItem, planCleanup } from '../services/cleanup.ts';
+import { buildTaskPrompt } from '../services/dispatch-prompts.ts';
+import { SAFE_GIT_ARGS } from '../services/git-safety.ts';
 import { importPlatformManifests } from '../services/importer.ts';
 import { detectInteractiveWorkers, isRepoRecentlyActive } from '../services/interactive.ts';
 import { implementationBase, openTrustedWorktree, readWorktreePatch } from '../services/pardev-worktree.ts';
@@ -60,7 +63,7 @@ Workspace commands (tabane-work):
   project unfocus <id>                 Clear the focus period
   task list|add|propose|approve|reject|done  Manage backlog and auto-discovered proposals
   task diff <id>                        Print a task's changes through the trusted worktree checks
-  task approve <id> [--yes]             Show the full request, then confirm (--yes without a terminal)
+  task approve <id> [--yes]             Show the worker prompt, then confirm (--yes without a terminal)
   dispatch [--dry-run] [--allow-auto-scan] [--max N] [--orchestrator <cli>] [--json]
   sync [--json]                         Harvest finished pardev runs and run verification
   board [-o <path>]                     Render HTML project & task board
@@ -211,7 +214,7 @@ function handleProjectAdd(rest: readonly string[], db: WorkDb, rt: CliRuntime): 
   if (!values.id || !values.repo) throw new Error('Usage: project add --id <id> --repo <path>');
   const record = db.upsertProject({
     id: values.id,
-    repoPath: values.repo,
+    repoPath: assertGitWorkTree(db.validateRepoPath(values.repo)),
     defaultBranch: values.branch,
     priority: Number(values.priority),
     concurrency: Number(values.concurrency),
@@ -225,6 +228,21 @@ function handleProjectAdd(rest: readonly string[], db: WorkDb, rt: CliRuntime): 
   });
   writeOut(rt, record, Boolean(values.json), `Saved project ${record.id} (${record.repoPath})`);
   return 0;
+}
+
+/** A typo in --repo would otherwise register a project that every later dispatch skips silently. */
+function assertGitWorkTree(repoPath: string): string {
+  if (!existsSync(repoPath)) throw new Error(`Repository path does not exist: ${repoPath}`);
+  let inside = '';
+  try {
+    inside = execFileSync('git', [...SAFE_GIT_ARGS, '-C', repoPath, 'rev-parse', '--is-inside-work-tree'], {
+      encoding: 'utf-8', timeout: 5_000, stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim();
+  } catch {
+    // Not a directory, not inside a repository, or Git is missing.
+  }
+  if (inside !== 'true') throw new Error(`Repository path is not a Git work tree: ${repoPath}`);
+  return repoPath;
 }
 
 const focusMinutes = z.coerce.number().int().positive();
@@ -320,7 +338,14 @@ function handleCleanup(args: readonly string[], db: WorkDb, rt: CliRuntime): num
   return 0;
 }
 
-function handleApprove(rest: readonly string[], db: WorkDb, rt: CliRuntime): number {
+/** The prompt that dispatch builds for the task, framed so that no line of it can pass for tool output. */
+function workerPromptLines(task: TaskRecord, db: WorkDb, lang: LocalConfig['lang']): string[] {
+  const project = db.getProject(task.projectId);
+  if (!project) throw new Error(`Project not found: ${task.projectId}`);
+  return buildTaskPrompt(project, task, lang).split('\n').map((line) => `  | ${terminalSafe(line)}`);
+}
+
+function handleApprove(rest: readonly string[], db: WorkDb, { cfg, rt }: ProjectCliContext): number {
   const { positionals, values } = parseArgs({
     args: [...rest], allowPositionals: true, options: { yes: { type: 'boolean', default: false } },
   });
@@ -330,18 +355,18 @@ function handleApprove(rest: readonly string[], db: WorkDb, rt: CliRuntime): num
   if (!task) throw new Error(`Task not found: ${id}`);
   if (awaitsApproval(task)) {
     rt.stdout.write([
-      `Task #${task.id} (${terminalSafe(task.projectId)}): ${terminalSafe(task.title)}`,
-      ...approvalRequestLines(task),
+      `Task #${task.id} (${terminalSafe(task.projectId)}) sends this prompt to a worker on dispatch:`,
+      ...workerPromptLines(task, db, cfg.lang),
       '',
     ].join('\n'));
   }
   if (!values.yes) {
     const interactive = rt.isInteractive ?? Boolean(process.stdin.isTTY && process.stdout.isTTY);
     if (!interactive) {
-      rt.stdout.write('Not approved. Review the request above and rerun with --yes to approve it.\n');
+      rt.stdout.write('Not approved. Review the prompt above and rerun with --yes to approve it.\n');
       return 1;
     }
-    const question = 'Approve this request for a worker? [y/N] ';
+    const question = 'Approve this prompt for a worker? [y/N] ';
     if (!(rt.confirm ?? ((q: string) => confirmOnTerminal(rt, q)))(question)) {
       rt.stdout.write('Not approved.\n');
       return 1;
@@ -352,7 +377,7 @@ function handleApprove(rest: readonly string[], db: WorkDb, rt: CliRuntime): num
   return 0;
 }
 
-function handleTask(args: readonly string[], db: WorkDb, rt: CliRuntime): number {
+function handleTask(args: readonly string[], db: WorkDb, { cfg, rt }: ProjectCliContext): number {
   const sub = args[0] ?? 'list';
   const rest = args.slice(1);
   if (sub === 'list') {
@@ -421,7 +446,7 @@ function handleTask(args: readonly string[], db: WorkDb, rt: CliRuntime): number
     );
     return 0;
   }
-  if (sub === 'approve') return handleApprove(rest, db, rt);
+  if (sub === 'approve') return handleApprove(rest, db, { cfg, rt });
   if (sub === 'diff') return handleTaskDiff(rest, db, rt);
   if (sub === 'reject') {
     const id = Number(rest[0]);
@@ -532,13 +557,19 @@ function handleBoard(args: readonly string[], db: WorkDb, cfg: LocalConfig, rt: 
   return 0;
 }
 
+/** `--help` or `-h` anywhere before a `--` separator, so `<command> --help` works without parsing its options. */
+function wantsHelp(argv: readonly string[]): boolean {
+  const end = argv.indexOf('--');
+  return (end === -1 ? argv : argv.slice(0, end)).some((arg) => arg === '--help' || arg === '-h');
+}
+
 export function runCli(argv: readonly string[], rt: CliRuntime): number {
   const cmd = argv[0];
   if (cmd === '--version') {
     rt.stdout.write(`${typeof __TABANE_WORK_VERSION__ === 'undefined' ? 'dev' : __TABANE_WORK_VERSION__}\n`);
     return 0;
   }
-  if (!cmd || cmd === '-h' || cmd === '--help') {
+  if (!cmd || wantsHelp(argv)) {
     rt.stdout.write(HELP);
     return 0;
   }
@@ -551,7 +582,7 @@ export function runCli(argv: readonly string[], rt: CliRuntime): number {
       case 'project':
         return handleProject(argv.slice(1), db, { cfg, rt });
       case 'task':
-        return handleTask(argv.slice(1), db, rt);
+        return handleTask(argv.slice(1), db, { cfg, rt });
       case 'dispatch':
         return handleDispatch(argv.slice(1), db, { cfg, rt });
       case 'sync':

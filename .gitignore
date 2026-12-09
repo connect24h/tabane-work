@@ -10,5 +10,6 @@ coverage/
 *.db-shm
 *.db-wal
 *.sqlite
+*.tgz
 config.local.json
 secrets/

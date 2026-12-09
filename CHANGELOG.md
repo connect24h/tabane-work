@@ -29,8 +29,9 @@ dispatches coding CLIs (Codex, Claude Code, agy) to separate git worktrees withi
 
 ### Security
 
-- Proposals from workers, and rework requests, need human approval. `task approve` shows the full request
-  and the review findings, with terminal control characters escaped, and asks for confirmation.
+- Proposals from workers, and rework requests, need human approval. `task approve` shows the exact prompt
+  the worker will receive, including the review findings, with terminal control characters escaped, and asks
+  for confirmation.
 - Git runs on worktrees only through the registered admin directory. `commondir` and `gitdir` are checked
   before every call, and git runs on a private copy of `HEAD` and the index. Hooks, filesystem monitors,
   external diff drivers and inherited `GIT_*` variables are disabled.
@@ -55,3 +56,7 @@ dispatches coding CLIs (Codex, Claude Code, agy) to separate git worktrees withi
   commit recorded at dispatch.
 - Quiet hours use the configured time zone. Unknown time zones are rejected with a readable error.
 - Invalid or expired quota timestamps are rejected.
+- `project add` refuses a `--repo` that does not exist or is not a Git work tree.
+- `--help` and `-h` after any command print the usage text instead of failing.
+- Node.js's `ExperimentalWarning` for `node:sqlite` is no longer printed on every command.
+- The example config leaves `timeZone` unset, so the system time zone applies, as documented.
