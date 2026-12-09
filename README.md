@@ -76,9 +76,16 @@ Use the [example config](examples/config.example.json) in `~/.config/tabane-work
 - `lang`: `"en"` (default) or `"ja"`, the language of the board and of the instructions sent to workers.
 - `agyModel`: the model passed to agy with `--model`. Without it, agy uses its own default.
 - `workerAccounts`: the account of each provider that the local worker is signed into.
+- `pace`: how much automatic dispatch may use. `"normal"` (default) paces each weekly quota toward 95%.
+  `"turbo"` paces the same way but stops at 90% of each weekly quota, leaving 10%. The 5-hour limits stay the same.
+  `"conserve"` keeps `dispatch` from starting new tasks and automatic scans. Cross-reviews of finished
+  implementations still run, and `sync` and `board` work as usual.
 - `boardOutputPath` and `boardLinks`: where `board` writes the HTML, and up to six relative or HTTPS links in its header.
 
 `TABANE_WORK_CONFIG` and `TABANE_WORK_STATE_DIR` override the default paths.
+`TABANE_WORK_PACE` overrides `pace`. An unknown value stops the command with the list of allowed values.
+`budget` prints the active pace and its source (`default`, `config` or `env`), and `budget --json` and
+`dispatch --json` include them as `pace` and `paceSource`.
 Set `TABANE_CORE_BIN` or `TABANE_CORE_SCRIPT` if `tabane` is installed outside `PATH`.
 The default state directory is `~/.local/state/tabane`. An external legacy runner can use `PARDEV_HOME`.
 Keep the state, project manifests and HTML board private.
