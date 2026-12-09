@@ -435,6 +435,7 @@ function verifyWorktree(project: ProjectRecord, tree: TrustedWorktree) {
   try {
     const check = spawnSync('bash', ['-c', project.testCommand], {
       cwd: tree.path,
+      env: verificationEnvironment(),
       encoding: 'utf-8',
       stdio: 'ignore',
       timeout: 300_000,
@@ -444,6 +445,20 @@ function verifyWorktree(project: ProjectRecord, tree: TrustedWorktree) {
   } catch {
     return { passed: false, summary: 'could not verify an approved worktree' };
   }
+}
+
+const VERIFY_ENV_NAMES = new Set(['PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'LANG', 'TZ', 'TERM', 'TMPDIR', 'CI']);
+const envName = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+/**
+ * Verification runs code the worker may have modified, so it gets only basic locale and path variables, plus
+ * the names listed in TABANE_WORK_VERIFY_ENV_PASSTHROUGH. Tokens, NODE_OPTIONS and BASH_ENV stay behind.
+ */
+export function verificationEnvironment(source: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const extra = new Set((source.TABANE_WORK_VERIFY_ENV_PASSTHROUGH ?? '').split(',').map((name) => name.trim())
+    .filter((name) => envName.test(name)));
+  return Object.fromEntries(Object.entries(source).filter(([name, value]) => value !== undefined
+    && (VERIFY_ENV_NAMES.has(name) || name.startsWith('LC_') || extra.has(name))));
 }
 
 function registerProposals(db: WorkDb, sourceTask: TaskRecord, output: string, now: Date): number {

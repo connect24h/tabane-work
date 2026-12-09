@@ -7,6 +7,7 @@ Include the version, platform and a synthetic description. Keep real keys, accou
 
 Use tabane-work with repositories, project manifests and local configuration that you trust.
 Configure verification only for trusted repositories. During sync, an explicit test command with `run_tests: auto` runs outside the worker sandbox with your user's privileges and can execute code the worker modified.
+That command receives only `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `LANG`, `LC_*`, `TZ`, `TERM`, `TMPDIR` and `CI` from the environment. Names listed in `TABANE_WORK_VERIFY_ENV_PASSTHROUGH` are added. Pass only what the tests need, because the modified code can read every variable it receives.
 Run the tool as an unprivileged user and keep its SQLite database, prompts and rendered HTML in an owner-controlled directory.
 On POSIX, the state roots and database parent must be owned by the current user and require the sticky bit if group- or world-writable.
 Private state files such as the SQLite database, prompts, worker results and board are stored with mode `0600` and retained until you remove them.

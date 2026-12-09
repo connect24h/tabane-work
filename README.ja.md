@@ -56,6 +56,7 @@ tabane-work board
 端末でない時は表示だけして承認しません。内容を確かめてから `--yes` を付けて実行し直します。
 `sync` は `project add --test` またはマニフェストの `test_command` で明示したコマンドを、`run_tests: auto` の場合に実行します。
 検証はワーカーのサンドボックス外で利用者の権限を使い、ワーカーが変更したコードを実行することがあります。信頼できるリポジトリでのみ有効にしてください。
+検証のコマンドに渡す環境変数は `PATH`、`HOME`、`USER`、`LOGNAME`、`SHELL`、`LANG`、`LC_*`、`TZ`、`TERM`、`TMPDIR`、`CI` だけで、トークンや `NODE_OPTIONS` は渡しません。テストに必要な変数があれば、その名前だけを `TABANE_WORK_VERIFY_ENV_PASSTHROUGH` にカンマ区切りで指定します。
 更新時、過去に取り込んだ標準テストコマンドは自動検出された可能性があるため解除されます。検証を再開するには、`test_command` を明示したマニフェストを再取り込みしてください。
 取り込みは差分と検証結果を確認してから担当者が行います。merge、push、配備は担当者の操作です。
 `tabane-work task diff <id>` は、checkout の中のワーカーが書き換えられる `.git` を辿らずに、タスクの差分を表示します。
@@ -81,6 +82,7 @@ tabane-work board
 - `boardOutputPath` と `boardLinks`：`board` がHTMLを書き出す場所と、見出しに置く最大6件の相対パスまたはHTTPSのリンク。
 
 `TABANE_WORK_CONFIG` と `TABANE_WORK_STATE_DIR` で既定のパスを変えられます。
+`TABANE_WORK_VERIFY_ENV_PASSTHROUGH` には、検証のコマンドに追加で渡す環境変数（`NODE_OPTIONS` など）の名前を指定します。
 `tabane` を `PATH` の外に置いた場合は、`TABANE_CORE_BIN` または `TABANE_CORE_SCRIPT` を設定します。
 保存先の既定は `~/.local/state/tabane` です。外部の旧ランナーは `PARDEV_HOME` を使えます。
 保存先、プロジェクトのマニフェスト、HTMLのボードは本人だけが読める状態に保ちます。
