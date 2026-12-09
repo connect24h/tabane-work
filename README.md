@@ -20,7 +20,8 @@ npm install -g ./tabane-work.tgz
 tabane-work --version
 ```
 
-You can also run `./scripts/install.sh` from the checkout to install under `~/.local`.
+You can also run `./scripts/install.sh` from the checkout to install under `~/.local` (set `PREFIX` to change it).
+It also copies the example config to `~/.config/tabane-work/config.json` when no config exists there.
 Add the prefix's `bin` directory to `PATH`. The installed bundle works after the checkout is removed.
 Install [tabane from Git](https://github.com/connect24h/tabane#install) and confirm `tabane status --json` for quota-aware dispatch.
 
@@ -34,6 +35,7 @@ tabane-work task list
 tabane-work board
 ```
 
+`--repo` must be an existing Git work tree.
 Open the HTML path printed by `board`. The board includes project paths and task contents, and is written privately.
 
 ## Plan and dispatch
@@ -49,11 +51,14 @@ tabane-work board
 ```
 
 The built-in runner launches provider CLIs in separate git worktrees.
-Missing or invalid quota data puts dispatch on hold. If a provider has multiple accounts, set
+Missing or invalid quota data puts dispatch on hold, and `budget` exits with status 2 when every provider is blocked (mode `stop`).
+Dispatch also skips a repository with a commit or a changed uncommitted file in the last 15 minutes, so that it does not start work beside an interactive session.
+`project focus <id>` keeps a repository skipped for longer. If a provider has multiple accounts, set
 `"workerAccounts": { "codex": "work" }` in local config to match the account signed into the local worker.
 Use `tabane-work task approve <id>` to approve worker proposals before dispatch.
-It prints the full request a worker will receive, including review findings for rework, and asks for confirmation in a terminal.
-Without a terminal it only prints the request. Review it and rerun with `--yes` to approve.
+It prints the exact prompt that dispatch builds for the task from the current project settings, and asks for confirmation in a terminal.
+The prompt includes the project path, the allowed scope, the request, review findings for rework and the completion checks.
+Without a terminal it only prints the prompt. Review it and rerun with `--yes` to approve.
 During sync, verification requires an explicit `project add --test` or manifest `test_command` and `run_tests: auto`.
 It can execute code the worker modified, outside the worker sandbox and with your user's privileges. Enable it only for trusted repositories.
 The command receives only `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `LANG`, `LC_*`, `TZ`, `TERM`, `TMPDIR` and `CI` from the environment, so tokens and `NODE_OPTIONS` are not passed on. List further names in `TABANE_WORK_VERIFY_ENV_PASSTHROUGH` (comma-separated) only if the tests need them.
@@ -67,6 +72,23 @@ It keeps checkouts with changes and branches that are not merged into the defaul
 You can opt into a compatible external `pardev` executable with `PARDEV_BIN`.
 With `edit_worktree: deny` or `edit_worktree: approval`, implementation and scan tasks use the built-in runner's read-only mode.
 The autonomy fields `local_commit`, `push_branch`, `open_pr`, `merge_pr`, `deploy`, `run_migration`, `delete_external_resource` and `send_external_message` are reserved. The orchestrator itself never performs those actions. Provider permissions govern what workers can do.
+
+## Command options
+
+`tabane-work --help`, or `--help` after any command, prints the list of commands.
+
+| Command | Options |
+| --- | --- |
+| `project add` | `--id` and `--repo` (required), `--branch` (default `main`), `--priority` (default 50), `--concurrency` (default 1), `--test`, `--lint`, `--paused` |
+| `project import` | `--dir` (default `manifestsDir`), `--disable <id,...>` to register those projects paused |
+| `task add`, `task propose` | `--project` and `--title` (required), `--desc`, `--kind` (default `implement`), `--category` (default `feature`), `--risk` (`low`, `medium` (default) or `high`), `--priority` (default 50), `--worker` (`claude`, `codex`, `agy` or `auto`) |
+| `task list` | `--project`, `--status` (`proposed`, `ready`, `running`, `review`, `done`, `rejected` or `failed`) |
+| `budget` | `--kind` (default `implement`), `--preferred <worker>` to favour that worker in the recommendation |
+| `dispatch` | `--dry-run`, `--max <n>`, `--allow-auto-scan` to run read-only scans that propose tasks when no task starts and quota is spare, `--orchestrator <label>` |
+
+Kinds are `implement`, `research`, `verify`, `audit`, `design`, `review` and `propose`.
+Categories are `feature`, `bugfix`, `test`, `lint`, `typecheck`, `docs`, `refactor-safe`, `refactor`, `security`, `dependency`, `architecture` and `ops`.
+Most commands also accept `--json`.
 
 ## Configuration and state
 
@@ -85,16 +107,30 @@ Use the [example config](examples/config.example.json) in `~/.config/tabane-work
   implementations still run, and `sync` and `board` work as usual.
 - `boardOutputPath` and `boardLinks`: where `board` writes the HTML, and up to six relative or HTTPS links in its header.
 
-`TABANE_WORK_CONFIG` and `TABANE_WORK_STATE_DIR` override the default paths.
-`TABANE_WORK_PACE` overrides `pace`. An unknown value stops the command with the list of allowed values.
+Environment variables override these defaults:
+
+| Variable | Effect |
+| --- | --- |
+| `TABANE_WORK_CONFIG` | The config file. The default is `tabane-work/config.json` under `XDG_CONFIG_HOME` (`~/.config`). |
+| `TABANE_WORK_STATE_DIR` | The state directory. The default is `tabane` under `XDG_STATE_HOME` (`~/.local/state`). |
+| `TABANE_WORK_DB` | The SQLite database. The default is `work.db` in the state directory. |
+| `TABANE_WORK_PROTECTED_PATHS` | More protected paths, separated by `:`, added to `protectedPaths`. |
+| `TABANE_WORK_PACE` | Overrides `pace`. An unknown value stops the command with the list of allowed values. |
+| `TABANE_WORK_VERIFY_ENV_PASSTHROUGH` | Comma-separated names of extra variables, such as `NODE_OPTIONS`, that the verification command receives. |
+| `TABANE_ORCHESTRATOR` | The default of `dispatch --orchestrator`, a label recorded with each started task (`cli` if unset). |
+| `TABANE_CORE_BIN`, `TABANE_CORE_SCRIPT` | Where `tabane` is, if it is installed outside `PATH`. |
+| `PARDEV_HOME` | The runner's run directory. The default is `~/.local/state/pardev`. |
+| `PARDEV_BIN` | A compatible external `pardev` executable to use instead of the built-in runner. |
+
 `budget` prints the active pace and its source (`default`, `config` or `env`), and `budget --json` and
 `dispatch --json` include them as `pace` and `paceSource`.
-`TABANE_WORK_VERIFY_ENV_PASSTHROUGH` names extra environment variables, such as `NODE_OPTIONS`, that the verification command receives.
-Set `TABANE_CORE_BIN` or `TABANE_CORE_SCRIPT` if `tabane` is installed outside `PATH`.
-The default state directory is `~/.local/state/tabane`. An external legacy runner can use `PARDEV_HOME`.
-Keep the state, project manifests and HTML board private.
+The state directory holds the database, the default board and the prompts sent to workers.
+The built-in runner, like an external `pardev`, keeps run metadata, worker output and worktree checkouts under `PARDEV_HOME`.
+tabane-work creates both directories with mode 0700, and refuses either one if another user owns it or it is group- or world-writable without the sticky bit.
+Keep both directories, the project manifests and the HTML board private.
 
 The [systemd examples](examples/systemd/) are optional.
+They run `%h/.local/bin/tabane-work`, where `./scripts/install.sh` installs by default; change `ExecStart` for another location. The services look up `node`, `tabane` and the provider CLIs on the systemd user manager's `PATH`, not your shell's.
 Run the commands manually first and use a dedicated unprivileged account for background workers.
 
 ## Contributing
