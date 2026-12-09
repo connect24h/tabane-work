@@ -34,6 +34,10 @@ dispatches coding CLIs (Codex, Claude Code, agy) to separate git worktrees withi
   verification commands must be configured explicitly.
 - State directories that the current user does not own, or that others can write without the sticky bit,
   are refused. Exported patches omit sensitive untracked files.
+- New files are listed with the ignore rules of the base commit only, so a worker cannot hide files from the
+  patch, `task diff` or review by writing a `.gitignore` or `info/exclude`. A change that only adds files is
+  verified and reviewed instead of being marked done. Inspection fails closed past 1,000 new files, 16 MiB
+  of new content, or on a nested Git repository.
 
 ### Fixed
 

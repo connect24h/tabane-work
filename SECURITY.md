@@ -22,6 +22,8 @@ Dispatch requires a valid quota observation. Live and cached observations cannot
 An invalid live timestamp pauses scheduling for that provider. A valid cached observation can fill in for an absent provider.
 Review changes locally before merging or pushing.
 Cross-review findings are stored separately from the task description. Inspect them locally and approve the task before dispatching rework. Upgrades return queued review rework to the approval queue. Older descriptions may still contain previously appended findings.
+Patches, `task diff`, the diff stat and cleanup list new files using only the ignore rules committed in the task's base commit. The worker can edit the checkout's `.gitignore` files and `.git/info/exclude`, so those rules, and your `core.excludesFile`, are not applied. A change that only adds files is verified and reviewed like any other change.
+Inspection fails closed, and the task fails before verification runs, when new files number more than 1,000, total more than 16 MiB, or include a nested Git repository. Files in directories ignored at the base, such as `node_modules/`, are not shown, so keep verification from loading code from such directories.
 Cross-review can send a patch to another provider. Exported patches omit untracked files with names matching `.env*`, `*.pem`, `*.key`, `id_*` or `credentials*`. Tracked files and untracked files with other names can still expose secrets, so keep sensitive data out of review inputs.
 An external runner selected with `PARDEV_BIN` is trusted local code and needs its own security review.
 

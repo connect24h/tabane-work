@@ -571,6 +571,34 @@ it.each([
   expect(existsSync(join(worktree, 'marker'))).toBe(ran);
 });
 
+function finishedImplementation(testCommand: string, change: (worktree: string) => void) {
+  const base = prepareRepo();
+  const worktree = join(dir, 'implementation-checkout');
+  fixtureGit('worktree', 'add', '--detach', worktree, base);
+  fixtureGit('config', 'core.excludesFile', devNull);
+  change(worktree);
+  const project = db.getProject('demo')!;
+  db.upsertProject({ ...project, testCommand, autonomy: { ...project.autonomy, run_tests: 'auto' } });
+  const task = startImplementation(worktree, 'codex');
+  const meta = join(dir, task.pardevRun!, task.pardevTask!);
+  mkdirSync(meta, { recursive: true });
+  writeFileSync(join(meta, 'state'), 'done');
+  writeFileSync(join(meta, 'exit'), '0');
+  return { task, worktree };
+}
+
+it('verifies and sends to review a change of new files that a worker-written .gitignore hides', () => {
+  const { task } = finishedImplementation('printf verified > ../verify-marker', (worktree) => {
+    writeFileSync(join(worktree, '.gitignore'), '*\n');
+    writeFileSync(join(worktree, 'payload.sh'), 'echo hidden\n');
+  });
+
+  syncRunningTasks(db, { pardevHome: dir, now: NOW });
+  // Before the fix the change had an empty diff stat and went straight to done, unverified and unreviewed.
+  expect(db.getTask(task.id)).toMatchObject({ status: 'review', verificationSummary: 'configured verification passed' });
+  expect(readFileSync(join(dir, 'verify-marker'), 'utf-8')).toBe('verified');
+});
+
 function prepareReviewFixture(author: WorkerName) {
   const base = prepareRepo();
   const worktree = join(dir, 'author');

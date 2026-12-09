@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'nod
 import { devNull, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
-import { attrSourceSupported, readWorktreeDiffStat, readWorktreePatch } from './pardev-worktree.ts';
+import { attrSourceSupported, readWorktreeDiffStat, readWorktreePatch, rebaseIgnorePattern } from './pardev-worktree.ts';
 
 vi.mock('node:child_process', () => ({ spawnSync: vi.fn() }));
 
@@ -26,7 +26,8 @@ it('disables configured filesystem monitors and hooks during worktree inspection
     expect(readWorktreeDiffStat(tree, base)).toBe('');
     expect(readWorktreePatch(tree, base)).toBe('');
 
-    expect(git.mock.calls).toHaveLength(4);
+    // Each listing reads the base tree's ignore files (none here) before listing untracked files.
+    expect(git.mock.calls).toHaveLength(6);
     for (const [command, args, options] of git.mock.calls) {
       expect(command).toBe('git');
       expect(args?.slice(0, 4)).toEqual(['-c', 'core.fsmonitor=false', '-c', `core.hooksPath=${devNull}`]);
@@ -53,4 +54,23 @@ it.each([
   ['unexpected output', false],
 ])('uses --attr-source only where Git supports it: %s', (output, supported) => {
   expect(attrSourceSupported(output)).toBe(supported);
+});
+
+it.each([
+  ['', 'node_modules/', 'node_modules/'],
+  ['sub', 'out/', '/sub/**/out/'],
+  ['sub', '/local.txt', '/sub/local.txt'],
+  ['sub', 'a/b', '/sub/a/b'],
+  ['sub', '**/gen', '/sub/**/gen'],
+  ['sub', '!keep.log', '!/sub/**/keep.log'],
+  ['sub', 'out/  ', '/sub/**/out/'],
+  ['sub', 'name\\ ', '/sub/**/name\\ '],
+  ['sub', '\\#literal', '/sub/**/\\#literal'],
+  ['sub', 'x.txt\r', '/sub/**/x.txt'],
+  ['we[ir]d*?', 'gen.txt', '/we\\[ir\\]d\\*\\?/**/gen.txt'],
+  ['sub', '# comment', null],
+  ['sub', '   ', null],
+  ['sub', '!', null],
+])('rewrites %s/.gitignore line %j relative to the top level', (dir, line, expected) => {
+  expect(rebaseIgnorePattern(dir, line)).toBe(expected);
 });
