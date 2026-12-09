@@ -71,6 +71,7 @@ describe('tabane-work CLI', () => {
     dir = mkdtempSync(join(tmpdir(), 'tabane-work-cli-'));
     dbPath = join(dir, 'work.db');
     vi.stubEnv('TABANE_WORK_CONFIG', join(dir, 'config.json'));
+    vi.stubEnv('TABANE_WORK_PACE', '');
   });
 
   afterEach(() => {
@@ -99,6 +100,52 @@ describe('tabane-work CLI', () => {
     const parsed = JSON.parse(res.out) as { mode: string; recommended: { worker: string } };
     expect(parsed.mode).toBe('accelerate');
     expect(['claude', 'codex', 'agy']).toContain(parsed.recommended.worker);
+  });
+
+  it('shows the active pace and its source in budget output', () => {
+    const budget = () => JSON.parse(exec(['budget', '--json']).out) as { pace: string; paceSource: string };
+    expect(budget()).toMatchObject({ pace: 'normal', paceSource: 'default' });
+    expect(exec(['budget']).out.split('\n')[0]).toBe('pace: normal (default)');
+
+    writeFileSync(join(dir, 'config.json'), JSON.stringify({ pace: 'turbo' }));
+    expect(budget()).toMatchObject({ pace: 'turbo', paceSource: 'config' });
+    expect(exec(['budget']).out).toMatch(/^pace: turbo \(config\)\n[\s\S]*target:/);
+
+    vi.stubEnv('TABANE_WORK_PACE', 'conserve');
+    expect(budget()).toMatchObject({ pace: 'conserve', paceSource: 'env' });
+    expect(exec(['budget']).out.split('\n')[0]).toBe('pace: conserve (env): dispatch starts no new tasks');
+  });
+
+  it('rejects an unknown TABANE_WORK_PACE instead of ignoring it', () => {
+    vi.stubEnv('TABANE_WORK_PACE', 'fast');
+    for (const command of ['budget', 'dispatch', 'sync']) {
+      expect(() => exec([command])).toThrow('Invalid TABANE_WORK_PACE "fast": expected one of normal, turbo, conserve');
+    }
+  });
+
+  it('starts no new tasks under the conserve pace while sync and board keep working', () => {
+    vi.stubEnv('TABANE_WORK_STATE_DIR', join(dir, 'state'));
+    vi.stubEnv('TABANE_WORK_PACE', 'conserve');
+    exec(['project', 'add', '--id', 'demo', '--repo', join(dir, 'repo')]);
+    exec(['task', 'add', '--project', 'demo', '--title', 'Wait for the pace']);
+
+    const dry = JSON.parse(exec(['dispatch', '--dry-run', '--allow-auto-scan', '--json']).out);
+    expect(dry).toMatchObject({ pace: 'conserve', paceSource: 'env', plan: { assignments: [], autoScanProjects: [] } });
+    expect(dry.plan.skippedReasons).toContain('pace: conserve: new tasks and auto-scan are paused');
+    expect(exec(['dispatch', '--dry-run']).out).toMatch(/^mode: accelerate \(dry-run\) \| pace: conserve \(env\)\n/);
+
+    const run = exec(['dispatch']);
+    expect(run.code).toBe(0);
+    expect(run.out).toBe([
+      'No tasks dispatched (mode: accelerate, pace: conserve).',
+      'pace: conserve: new tasks and auto-scan are paused',
+      '',
+    ].join('\n'));
+    expect(JSON.parse(exec(['dispatch', '--json']).out)).toMatchObject({ pace: 'conserve', executed: [] });
+
+    expect(exec(['sync']).out).toBe('No running tasks.\n');
+    expect(exec(['board', '-o', join(dir, 'work.html')]).code).toBe(0);
+    expect(exec(['task', 'list', '--json']).out).toContain('"status": "ready"');
   });
 
   it('uses the locally configured navigation on the generated board', () => {

@@ -76,9 +76,16 @@ tabane-work board
 - `lang`：ボードとワーカーへの指示の言語。`"en"`（既定）または `"ja"`。
 - `agyModel`：agy に `--model` で渡すモデル。省略すると agy の既定のモデルを使います。
 - `workerAccounts`：ローカルのワーカーがログインしている、CLIごとのアカウント。
+- `pace`：自動の割り当てで使ってよい量。`"normal"`（既定）は週の枠ごとに95%を目安に配分します。
+  `"turbo"` は同じ配分で、週の枠ごとに90%で止め、10%を残します。5時間の枠の上限は変わりません。
+  `"conserve"` では `dispatch` が新しいタスクと自動スキャンを始めません。終わった実装のクロスレビューは続け、
+  `sync` と `board` はふだんどおり動きます。
 - `boardOutputPath` と `boardLinks`：`board` がHTMLを書き出す場所と、見出しに置く最大6件の相対パスまたはHTTPSのリンク。
 
 `TABANE_WORK_CONFIG` と `TABANE_WORK_STATE_DIR` で既定のパスを変えられます。
+`TABANE_WORK_PACE` は `pace` より優先します。許されない値の場合は、使える値を示してコマンドを止めます。
+`budget` は使っている pace とその出どころ（`default`、`config`、`env`）を表示します。`budget --json` と
+`dispatch --json` には `pace` と `paceSource` として含まれます。
 `tabane` を `PATH` の外に置いた場合は、`TABANE_CORE_BIN` または `TABANE_CORE_SCRIPT` を設定します。
 保存先の既定は `~/.local/state/tabane` です。外部の旧ランナーは `PARDEV_HOME` を使えます。
 保存先、プロジェクトのマニフェスト、HTMLのボードは本人だけが読める状態に保ちます。

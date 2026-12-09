@@ -14,6 +14,7 @@ import {
   TASK_KINDS,
   WORKER_NAMES,
   bindWorkerAccounts,
+  budgetPolicyForPace,
   evaluateBudget,
   selectWorker,
   type BudgetSummary,
@@ -23,6 +24,7 @@ import {
 import { renderWorkBoard } from '../render/work-board.ts';
 import { terminalSafe } from '../render/terminal-text.ts';
 import {
+  CONSERVE_PACE_REASON,
   executeDispatchPlan,
   expireStaleLaunches,
   planDispatch,
@@ -52,7 +54,7 @@ export interface CliRuntime {
 const HELP = `Usage: tabane-work <command> [options]
 
 Workspace commands (tabane-work):
-  budget [--kind <kind>] [--json]       Show 95% pacing budget and recommended worker
+  budget [--kind <kind>] [--json]       Show the pacing budget, active pace and recommended worker
   project list|add|import|enable|pause  Manage tracked repositories and autonomy rules
   project focus <id> [--minutes 60]     Pause work on a repository during an interactive session
   project unfocus <id>                 Clear the focus period
@@ -85,6 +87,10 @@ function writeOut(rt: CliRuntime, data: unknown, json: boolean, text: string): v
   rt.stdout.write(json ? `${JSON.stringify(data, null, 2)}\n` : `${text}\n`);
 }
 
+function evaluatePacedBudget(status: Parameters<typeof evaluateBudget>[0], now: Date, cfg: LocalConfig): BudgetSummary {
+  return evaluateBudget(status, now, budgetPolicyForPace(cfg.pace));
+}
+
 function handleBudget(args: readonly string[], { cfg, rt }: ProjectCliContext): number {
   const { values } = parseArgs({
     args: [...args],
@@ -97,12 +103,15 @@ function handleBudget(args: readonly string[], { cfg, rt }: ProjectCliContext): 
   });
   const status = bindWorkerAccounts((rt.readStatus ?? readTabaneStatus)(), cfg.workerAccounts);
   const now = (rt.now ?? (() => new Date()))();
-  const budget = evaluateBudget(status, now);
+  const budget = evaluatePacedBudget(status, now, cfg);
   const kind = asEnum(values.kind, TASK_KINDS, 'implement');
   const recommended = selectWorker(budget, kind, asOptWorker(values.preferred));
-  const payload = { ...budget, taskKind: kind, recommended, failures: status.failures };
+  const payload = {
+    ...budget, pace: cfg.pace, paceSource: cfg.paceSource, taskKind: kind, recommended, failures: status.failures,
+  };
 
   const lines = [
+    `pace: ${cfg.pace} (${cfg.paceSource})${cfg.pace === 'conserve' ? ': dispatch starts no new tasks' : ''}`,
     `mode: ${budget.mode} | totalSlack: ${budget.totalSlack}% | totalConcurrency: ${budget.totalConcurrency}`,
     ...WORKER_NAMES.map((name) => {
       const w = budget.workers[name];
@@ -448,9 +457,11 @@ function handleDispatch(args: readonly string[], db: WorkDb, { cfg, rt }: Projec
   const now = (rt.now ?? (() => new Date()))();
   // Claims left by a dispatcher that stopped before launching would otherwise hold project slots forever.
   if (!values['dry-run']) expireStaleLaunches(db, { now });
-  const budget: BudgetSummary = evaluateBudget(status, now);
+  const budget = evaluatePacedBudget(status, now, cfg);
+  const pace = { pace: cfg.pace, paceSource: cfg.paceSource };
   const plan = planDispatch(db, budget, {
     now,
+    pace: cfg.pace,
     timeZone: cfg.timeZone,
     ...(values.max === undefined ? {} : { maxDispatch: z.coerce.number().int().min(1).max(100).parse(values.max) }),
     allowAutoScan: Boolean(values['allow-auto-scan']),
@@ -462,14 +473,14 @@ function handleDispatch(args: readonly string[], db: WorkDb, { cfg, rt }: Projec
 
   if (values['dry-run']) {
     const text = [
-      `mode: ${budget.mode} (dry-run)`,
+      `mode: ${budget.mode} (dry-run) | pace: ${cfg.pace} (${cfg.paceSource})`,
       `assignments: ${plan.assignments.map((a) => `#${a.task.id}->${a.worker}`).join(', ') || 'none'}`,
       `reviews: ${plan.reviewAssignments.map((a) => `#${a.task.id}->${a.worker}`).join(', ') || 'none'}`,
       `autoScan: ${plan.autoScanProjects.join(', ') || 'none'}`,
       ...plan.skippedReasons,
       ...status.failures,
     ].join('\n');
-    writeOut(rt, { budget, plan, executed: [] }, Boolean(values.json), text);
+    writeOut(rt, { ...pace, budget, plan, executed: [] }, Boolean(values.json), text);
     return 0;
   }
 
@@ -477,13 +488,13 @@ function handleDispatch(args: readonly string[], db: WorkDb, { cfg, rt }: Projec
     orchestrator: values.orchestrator, stateDir: defaultStateDir(), now, lang: cfg.lang,
     ...(cfg.agyModel === undefined ? {} : { agyModel: cfg.agyModel }),
   });
-  const text =
-    executed.length === 0
-      ? `No tasks dispatched (mode: ${budget.mode}).`
-      : executed
-          .map((e) => `started #${e.taskId} (${e.projectId}) on ${e.worker} -> ${e.pardevRun}/${e.pardevTask}`)
-          .join('\n');
-  writeOut(rt, { budget, plan, executed }, Boolean(values.json), text);
+  const text = [
+    ...(executed.length === 0
+      ? [`No tasks dispatched (mode: ${budget.mode}, pace: ${cfg.pace}).`]
+      : executed.map((e) => `started #${e.taskId} (${e.projectId}) on ${e.worker} -> ${e.pardevRun}/${e.pardevTask}`)),
+    ...(cfg.pace === 'conserve' ? [CONSERVE_PACE_REASON] : []),
+  ].join('\n');
+  writeOut(rt, { ...pace, budget, plan, executed }, Boolean(values.json), text);
   return 0;
 }
 
@@ -506,7 +517,7 @@ function handleBoard(args: readonly string[], db: WorkDb, cfg: LocalConfig, rt: 
     },
   });
   const now = (rt.now ?? (() => new Date()))();
-  const budget = evaluateBudget((rt.readStatus ?? readTabaneStatus)(), now);
+  const budget = evaluatePacedBudget((rt.readStatus ?? readTabaneStatus)(), now, cfg);
   const html = renderWorkBoard({
     budget,
     projects: db.listProjects(),

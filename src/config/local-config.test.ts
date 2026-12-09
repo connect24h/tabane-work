@@ -107,4 +107,30 @@ describe('loadLocalConfig', () => {
     writeFileSync(file, JSON.stringify({ lang: 'fr' }));
     expect(() => loadLocalConfig(file, {})).toThrow();
   });
+
+  it('defaults the pace to normal and reads it from the config file', () => {
+    const file = join(dir, 'config.json');
+    expect(loadLocalConfig(join(dir, 'missing.json'), {})).toMatchObject({ pace: 'normal', paceSource: 'default' });
+
+    writeFileSync(file, JSON.stringify({ pace: 'turbo' }));
+    expect(loadLocalConfig(file, {})).toMatchObject({ pace: 'turbo', paceSource: 'config' });
+
+    writeFileSync(file, JSON.stringify({ pace: 'fast' }));
+    expect(() => loadLocalConfig(file, {})).toThrow(/pace/);
+  });
+
+  it('lets TABANE_WORK_PACE override the config file', () => {
+    const file = join(dir, 'config.json');
+    writeFileSync(file, JSON.stringify({ pace: 'turbo' }));
+    expect(loadLocalConfig(file, { TABANE_WORK_PACE: 'conserve' })).toMatchObject({ pace: 'conserve', paceSource: 'env' });
+    expect(loadLocalConfig(file, { TABANE_WORK_PACE: 'normal' })).toMatchObject({ pace: 'normal', paceSource: 'env' });
+    // An empty value means unset, like the other TABANE_WORK_* variables.
+    expect(loadLocalConfig(file, { TABANE_WORK_PACE: '' })).toMatchObject({ pace: 'turbo', paceSource: 'config' });
+  });
+
+  it.each(['fast', 'Turbo', ' conserve'])('rejects TABANE_WORK_PACE=%j and lists the allowed values', (value) => {
+    expect(() => loadLocalConfig(join(dir, 'missing.json'), { TABANE_WORK_PACE: value })).toThrow(
+      `Invalid TABANE_WORK_PACE "${value}": expected one of normal, turbo, conserve`,
+    );
+  });
 });

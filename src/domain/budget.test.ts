@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_BUDGET_POLICY,
+  PACES,
   bindWorkerAccounts,
+  budgetPolicyForPace,
   evaluateBudget,
   selectCrossReviewer,
   selectWorker,
@@ -421,4 +423,28 @@ it('should choose a cross-reviewer outside the author and unavailable workers', 
   }
   expect(selectWorker(budget, 'review', 'claude', new Set(['claude', 'codex']))?.worker).toBe('agy');
   expect(selectWorker(budget, 'review', null, new Set(['claude', 'codex', 'agy']))).toBeNull();
+});
+
+describe('budgetPolicyForPace', () => {
+  it('keeps the default policy for normal and conserve', () => {
+    expect(PACES).toEqual(['normal', 'turbo', 'conserve']);
+    expect(budgetPolicyForPace('normal')).toBe(DEFAULT_BUDGET_POLICY);
+    expect(budgetPolicyForPace('conserve')).toBe(DEFAULT_BUDGET_POLICY);
+  });
+
+  it('caps the weekly target and hard stop at 90% for turbo and leaves the rest unchanged', () => {
+    expect(budgetPolicyForPace('turbo')).toEqual({
+      ...DEFAULT_BUDGET_POLICY, weeklyTargetPercent: 90, weeklyHardStop: 90,
+    });
+  });
+
+  it('stops a worker at 90% weekly usage only under turbo', () => {
+    // Within the final day the target equals weeklyTargetPercent.
+    const status = sampleStatus({ windows: [claudeWindow({ usedPercent: 92, resetsAt: '2026-12-05T20:00:00.000Z' })] });
+    const normal = evaluateBudget(status, NOW, budgetPolicyForPace('normal')).workers.claude;
+    const turbo = evaluateBudget(status, NOW, budgetPolicyForPace('turbo')).workers.claude;
+
+    expect(normal).toMatchObject({ blocked: false, targetPercent: 95, slack: 3 });
+    expect(turbo).toMatchObject({ blocked: true, targetPercent: 90, reason: 'weekly usage 92% reached hard stop (90%)' });
+  });
 });

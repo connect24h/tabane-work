@@ -17,6 +17,10 @@ dispatches coding CLIs (Codex, Claude Code, agy) to separate git worktrees withi
   tabane's dashboard. The page runs no script.
 - `lang` setting (`en` by default, or `ja`) for the board, task names and the instructions sent to workers.
 - `agyModel` setting: the model is passed to agy only when it is set.
+- `pace` setting (`normal` by default, `turbo` or `conserve`), overridden by `TABANE_WORK_PACE`. `turbo` stops
+  at 90% of each weekly quota. `conserve` keeps `dispatch` from starting new tasks and automatic scans, while
+  cross-reviews of finished work, `sync` and `board` continue. `budget` and `dispatch --json` report the pace
+  and its source; an unknown `TABANE_WORK_PACE` value is an error.
 - `task diff` shows a finished task's changes without following its worktree's `.git` file.
 - `cleanup` removes the checkouts of finished tasks and their merged runner branches. It asks before
   deleting, or needs `--yes` when not run in a terminal. It keeps checkouts with changes and unmerged branches.

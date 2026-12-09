@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { z } from 'zod';
-import { WORKER_NAMES, type WorkerName } from '../domain/budget.ts';
+import { PACES, WORKER_NAMES, type Pace, type WorkerName } from '../domain/budget.ts';
 
 function isBoardHref(href: string): boolean {
   // Browsers interpret backslashes as slashes in HTTP(S) URLs.
@@ -36,7 +36,11 @@ const localConfigSchema = z.object({
   lang: z.enum(LANGS).default('en'),
   agyModel: z.string().trim().min(1).max(100).optional(),
   workerAccounts: z.partialRecord(z.enum(WORKER_NAMES), z.string().regex(/^[a-z0-9][a-z0-9-]{0,31}$/)).optional(),
+  pace: z.enum(PACES).optional(),
 });
+
+export const PACE_ENV = 'TABANE_WORK_PACE';
+export type PaceSource = 'default' | 'config' | 'env';
 
 export interface LocalConfig {
   readonly protectedPaths: readonly string[];
@@ -50,6 +54,9 @@ export interface LocalConfig {
   /** Model passed to agy workers and reviewers; agy's own default applies when unset. */
   readonly agyModel?: string;
   readonly workerAccounts?: Readonly<Partial<Record<WorkerName, string>>>;
+  /** Pace of automatic dispatch; TABANE_WORK_PACE overrides the config file. */
+  readonly pace: Pace;
+  readonly paceSource: PaceSource;
 }
 
 export function defaultConfigPath(env: NodeJS.ProcessEnv = process.env): string {
@@ -73,6 +80,18 @@ function envProtectedPaths(env: NodeJS.ProcessEnv): readonly string[] {
     .filter(Boolean);
 }
 
+function resolvePace(configured: Pace | undefined, env: NodeJS.ProcessEnv): { pace: Pace; paceSource: PaceSource } {
+  const raw = env[PACE_ENV];
+  // An empty value means unset, like the other TABANE_WORK_* variables.
+  if (raw) {
+    if (!(PACES as readonly string[]).includes(raw)) {
+      throw new Error(`Invalid ${PACE_ENV} "${raw}": expected one of ${PACES.join(', ')}`);
+    }
+    return { pace: raw as Pace, paceSource: 'env' };
+  }
+  return configured === undefined ? { pace: 'normal', paceSource: 'default' } : { pace: configured, paceSource: 'config' };
+}
+
 function isTimeZone(timeZone: string): boolean {
   try {
     new Intl.DateTimeFormat('en', { timeZone });
@@ -94,6 +113,7 @@ export function loadLocalConfig(
   if (parsed.timeZone !== undefined && !isTimeZone(parsed.timeZone)) {
     throw new Error(`Invalid timeZone "${parsed.timeZone}" in ${configPath}: expected an IANA time zone such as "Asia/Tokyo"`);
   }
+  const pace = resolvePace(parsed.pace, env);
   return {
     protectedPaths: [...new Set([...parsed.protectedPaths, ...fromEnv])],
     defaultDisabledProjects: parsed.defaultDisabledProjects,
@@ -104,5 +124,6 @@ export function loadLocalConfig(
     lang: parsed.lang,
     ...(parsed.agyModel === undefined ? {} : { agyModel: parsed.agyModel }),
     ...(parsed.workerAccounts === undefined ? {} : { workerAccounts: parsed.workerAccounts }),
+    ...pace,
   };
 }
