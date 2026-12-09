@@ -56,9 +56,12 @@ tabane-work board
 端末でない時は表示だけして承認しません。内容を確かめてから `--yes` を付けて実行し直します。
 `sync` は `project add --test` またはマニフェストの `test_command` で明示したコマンドを、`run_tests: auto` の場合に実行します。
 検証はワーカーのサンドボックス外で利用者の権限を使い、ワーカーが変更したコードを実行することがあります。信頼できるリポジトリでのみ有効にしてください。
+検証のコマンドに渡す環境変数は `PATH`、`HOME`、`USER`、`LOGNAME`、`SHELL`、`LANG`、`LC_*`、`TZ`、`TERM`、`TMPDIR`、`CI` だけで、トークンや `NODE_OPTIONS` は渡しません。テストに必要な変数があれば、その名前だけを `TABANE_WORK_VERIFY_ENV_PASSTHROUGH` にカンマ区切りで指定します。
 更新時、過去に取り込んだ標準テストコマンドは自動検出された可能性があるため解除されます。検証を再開するには、`test_command` を明示したマニフェストを再取り込みしてください。
 取り込みは差分と検証結果を確認してから担当者が行います。merge、push、配備は担当者の操作です。
 `tabane-work task diff <id>` は、checkout の中のワーカーが書き換えられる `.git` を辿らずに、タスクの差分を表示します。
+新しく作られたファイルは、checkout の `.gitignore` ではなく、タスクの起点のコミットに含まれる ignore の規則で判定します。ワーカーが `.gitignore` を書いてもファイルを隠せません。
+新しいファイルが1,000件を超える、合計が16 MiBを超える、または中に別のGitリポジトリがある場合、検証の前にタスクを失敗にします。生成物の ignore の規則は既定のブランチにコミットしてください。
 `tabane-work cleanup` は、終わったタスクの変更の残っていない checkout とランナーのブランチを一覧にし、確かめてから消します（端末でない時は `--yes`）。
 変更の残る checkout と、既定のブランチに取り込まれていないブランチは残します。
 互換性のある外部の `pardev` を使う場合は、`PARDEV_BIN` で指定します。
@@ -86,6 +89,7 @@ tabane-work board
 `TABANE_WORK_PACE` は `pace` より優先します。許されない値の場合は、使える値を示してコマンドを止めます。
 `budget` は使っている pace とその出どころ（`default`、`config`、`env`）を表示します。`budget --json` と
 `dispatch --json` には `pace` と `paceSource` として含まれます。
+`TABANE_WORK_VERIFY_ENV_PASSTHROUGH` には、検証のコマンドに追加で渡す環境変数（`NODE_OPTIONS` など）の名前を指定します。
 `tabane` を `PATH` の外に置いた場合は、`TABANE_CORE_BIN` または `TABANE_CORE_SCRIPT` を設定します。
 保存先の既定は `~/.local/state/tabane` です。外部の旧ランナーは `PARDEV_HOME` を使えます。
 保存先、プロジェクトのマニフェスト、HTMLのボードは本人だけが読める状態に保ちます。

@@ -56,9 +56,12 @@ It prints the full request a worker will receive, including review findings for 
 Without a terminal it only prints the request. Review it and rerun with `--yes` to approve.
 During sync, verification requires an explicit `project add --test` or manifest `test_command` and `run_tests: auto`.
 It can execute code the worker modified, outside the worker sandbox and with your user's privileges. Enable it only for trusted repositories.
+The command receives only `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `LANG`, `LC_*`, `TZ`, `TERM`, `TMPDIR` and `CI` from the environment, so tokens and `NODE_OPTIONS` are not passed on. List further names in `TABANE_WORK_VERIFY_ENV_PASSTHROUGH` (comma-separated) only if the tests need them.
 On upgrade, previously imported standard test commands are cleared because they may have been inferred. Reimport a manifest with an explicit `test_command` to restore verification.
 Review the worktree and tests before integrating changes. Merge, push and deployment are maintainer actions.
 `tabane-work task diff <id>` prints a task's changes without following the worker-controlled `.git` in its checkout.
+New files are found with the ignore rules committed in the task's base commit, not the checkout's own `.gitignore` files, so a worker cannot hide them.
+More than 1,000 new files, more than 16 MiB of new content, or a nested Git repository fails the task before verification. Commit ignore rules for generated output to the default branch.
 `tabane-work cleanup` lists clean checkouts of finished tasks and their runner branches, and removes them after confirmation (`--yes` without a terminal).
 It keeps checkouts with changes and branches that are not merged into the default branch.
 You can opt into a compatible external `pardev` executable with `PARDEV_BIN`.
@@ -86,6 +89,7 @@ Use the [example config](examples/config.example.json) in `~/.config/tabane-work
 `TABANE_WORK_PACE` overrides `pace`. An unknown value stops the command with the list of allowed values.
 `budget` prints the active pace and its source (`default`, `config` or `env`), and `budget --json` and
 `dispatch --json` include them as `pace` and `paceSource`.
+`TABANE_WORK_VERIFY_ENV_PASSTHROUGH` names extra environment variables, such as `NODE_OPTIONS`, that the verification command receives.
 Set `TABANE_CORE_BIN` or `TABANE_CORE_SCRIPT` if `tabane` is installed outside `PATH`.
 The default state directory is `~/.local/state/tabane`. An external legacy runner can use `PARDEV_HOME`.
 Keep the state, project manifests and HTML board private.
