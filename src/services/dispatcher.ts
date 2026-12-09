@@ -15,6 +15,7 @@ import {
   selectWorker,
   WORKER_NAMES,
   type BudgetSummary,
+  type Pace,
   type WorkerName,
 } from '../domain/budget.ts';
 import { assertPrivateDirectory } from '../store/private-state.ts';
@@ -48,7 +49,11 @@ export interface PlanDispatchOptions {
   readonly scanCooldownHours?: number;
   readonly interactiveWorkers?: ReadonlySet<WorkerName>;
   readonly activeRepoIds?: ReadonlySet<string>;
+  /** Under 'conserve', only cross-reviews of finished implementations are planned. */
+  readonly pace?: Pace;
 }
+
+export const CONSERVE_PACE_REASON = 'pace: conserve: new tasks and auto-scan are paused';
 
 const DEFAULT_SCAN_COOLDOWN_HOURS = 6;
 
@@ -88,6 +93,13 @@ export function planDispatch(db: WorkDb, budget: BudgetSummary, options: PlanDis
 
   const reviewAssignments = assignTasks(db.listTasks({ status: 'review' })
     .filter((task) => task.reviewStatus === 'pending'), state, maxDispatch);
+  if (options.pace === 'conserve') {
+    // Reviews finish work that already ran; new tasks and scans wait for another pace.
+    return {
+      assignments: [], reviewAssignments, autoScanProjects: [], autoScanWorkers: {},
+      skippedReasons: [CONSERVE_PACE_REASON, ...state.skippedReasons],
+    };
+  }
   const remaining = maxDispatch - reviewAssignments.length;
   const ready = db.listTasks({ status: 'ready' }).toSorted((a, b) => {
     const pa = state.projects.get(a.projectId)?.priority ?? 0;

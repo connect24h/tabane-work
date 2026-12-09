@@ -4,7 +4,7 @@ import { devNull, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_AUTONOMY } from '../domain/autonomy.ts';
-import { evaluateBudget, WORKER_NAMES, type TabaneStatusOutput, type WorkerName } from '../domain/budget.ts';
+import { budgetPolicyForPace, evaluateBudget, WORKER_NAMES, type TabaneStatusOutput, type WorkerName } from '../domain/budget.ts';
 import { WorkDb } from '../store/work-db.ts';
 import { executeDispatchPlan, expireStaleLaunches, planDispatch, parseProposalsFromOutput, parseReviewVerdict, syncRunningTasks } from './dispatcher.ts';
 
@@ -431,6 +431,52 @@ it('should schedule reviews on focused/active projects only with an existing wor
   expect(plan.reviewAssignments[0]?.task.id).toBe(ready.id);
   expect(plan.reviewAssignments[0]?.worker).not.toBe('claude');
   expect(plan.skippedReasons).toContainEqual(expect.stringMatching(new RegExp(`#${missing.id}.*worktree`)));
+});
+
+describe('pace', () => {
+  it.each([
+    { pace: 'normal', assigned: 1 },
+    { pace: 'turbo', assigned: 1 },
+    { pace: 'conserve', assigned: 0 },
+  ] as const)('$pace: reviews proceed and $assigned new task(s) start', ({ pace, assigned }) => {
+    addProject('demo');
+    const review = taskInReview();
+    addTask('demo');
+    const budget = evaluateBudget(ABUNDANT_STATUS, NOW, budgetPolicyForPace(pace));
+    const plan = planDispatch(db, budget, { now: NOW, allowAutoScan: true, pace });
+
+    expect(plan.reviewAssignments.map(({ task }) => task.id)).toEqual([review.id]);
+    expect(plan.assignments).toHaveLength(assigned);
+    const paused = expect.stringMatching(/^pace: conserve/);
+    if (pace === 'conserve') expect(plan.skippedReasons).toContainEqual(paused);
+    else expect(plan.skippedReasons).not.toContainEqual(paused);
+  });
+
+  it('conserve: plans no automatic scans even when they are allowed', () => {
+    addProject('demo');
+    expect(planDispatch(db, roomyBudget(), { now: NOW, allowAutoScan: true }).autoScanProjects).toEqual(['demo']);
+
+    const plan = planDispatch(db, roomyBudget(), { now: NOW, allowAutoScan: true, pace: 'conserve' });
+    expect(plan).toMatchObject({ assignments: [], reviewAssignments: [], autoScanProjects: [], autoScanWorkers: {} });
+    expect(plan.skippedReasons).toEqual(['pace: conserve: new tasks and auto-scan are paused']);
+  });
+
+  it('turbo: stops at 90% weekly usage where normal still dispatches', () => {
+    addProject('demo');
+    addTask('demo');
+    const nearCap: TabaneStatusOutput = {
+      ...ABUNDANT_STATUS,
+      windows: ABUNDANT_STATUS.windows.map((window) => window.window === '7d'
+        ? { ...window, usedPercent: 91, resetsAt: '2026-12-05T20:00:00.000Z' }
+        : window),
+    };
+    const normal = planDispatch(db, evaluateBudget(nearCap, NOW, budgetPolicyForPace('normal')), { now: NOW });
+    const turbo = planDispatch(db, evaluateBudget(nearCap, NOW, budgetPolicyForPace('turbo')), { now: NOW, pace: 'turbo' });
+
+    expect(normal.assignments.map(({ worker }) => worker)).toEqual(['codex']);
+    expect(turbo.assignments).toEqual([]);
+    expect(turbo.skippedReasons).toEqual(['all CLI workers reached hard stop threshold']);
+  });
 });
 
 it('should cap automatic scans at one per interactive worker', () => {
