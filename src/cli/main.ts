@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, readSync } from 'node:fs';
+import { existsSync, readFileSync, readSync, statSync } from 'node:fs';
+import type { Server } from 'node:http';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { z } from 'zod';
@@ -31,6 +32,7 @@ import {
   planDispatch,
   syncRunningTasks,
 } from '../services/dispatcher.ts';
+import { boardActionToken, createBoardActionsServer, loadBoardActionsSecret } from '../services/board-actions.ts';
 import { applyCleanup, describeCleanupItem, planCleanup } from '../services/cleanup.ts';
 import { buildTaskPrompt } from '../services/dispatch-prompts.ts';
 import { SAFE_GIT_ARGS } from '../services/git-safety.ts';
@@ -67,6 +69,7 @@ Workspace commands (tabane-work):
   dispatch [--dry-run] [--allow-auto-scan] [--max N] [--orchestrator <cli>] [--json]
   sync [--json]                         Harvest finished pardev runs and run verification
   board [-o <path>]                     Render HTML project & task board
+  serve [--port N]                      Serve the board's approve/reject buttons on 127.0.0.1 (needs boardActions)
   cleanup [--yes] [--json]              Remove clean checkouts of finished tasks and merged runner branches
 `;
 
@@ -534,15 +537,10 @@ function handleSync(args: readonly string[], db: WorkDb, rt: CliRuntime): number
   return 0;
 }
 
-function handleBoard(args: readonly string[], db: WorkDb, cfg: LocalConfig, rt: CliRuntime): number {
-  const { values } = parseArgs({
-    args: [...args],
-    options: {
-      output: { type: 'string', short: 'o', default: cfg.boardOutputPath },
-    },
-  });
+function writeBoard(db: WorkDb, cfg: LocalConfig, rt: CliRuntime, output: string): void {
   const now = (rt.now ?? (() => new Date()))();
   const budget = evaluatePacedBudget((rt.readStatus ?? readTabaneStatus)(), now, cfg);
+  const secret = cfg.boardActions ? loadBoardActionsSecret(defaultStateDir()) : null;
   const html = renderWorkBoard({
     budget,
     projects: db.listProjects(),
@@ -551,10 +549,63 @@ function handleBoard(args: readonly string[], db: WorkDb, cfg: LocalConfig, rt: 
     timeZone: cfg.timeZone,
     links: cfg.boardLinks,
     lang: cfg.lang,
+    actions: cfg.boardActions && secret
+      ? { url: cfg.boardActions.url, token: (taskId, action) => boardActionToken(secret, taskId, action) }
+      : null,
   });
-  writePrivateState(values.output, html);
+  writePrivateState(output, html);
+}
+
+function handleBoard(args: readonly string[], db: WorkDb, cfg: LocalConfig, rt: CliRuntime): number {
+  const { values } = parseArgs({
+    args: [...args],
+    options: {
+      output: { type: 'string', short: 'o', default: cfg.boardOutputPath },
+    },
+  });
+  writeBoard(db, cfg, rt, values.output);
   rt.stdout.write(`Board: ${values.output}\n`);
   return 0;
+}
+
+/**
+ * Starts the endpoint behind the board's approve and reject buttons. It listens on 127.0.0.1 only:
+ * a reverse proxy in front of it must authenticate the person before forwarding.
+ */
+export function startServe(args: readonly string[], rt: CliRuntime): Server {
+  const { values } = parseArgs({ args: [...args], options: { port: { type: 'string' } } });
+  const cfg = loadLocalConfig();
+  const actions = cfg.boardActions;
+  if (!actions) throw new Error('serve needs boardActions in the local config (url, origin, returnUrl).');
+  const port = values.port === undefined ? actions.port : z.coerce.number().int().min(1).max(65535).parse(values.port);
+  if (actions.proxyKeyFile !== undefined && (statSync(actions.proxyKeyFile).mode & 0o077) !== 0) {
+    throw new Error(`The proxy key file ${actions.proxyKeyFile} must not be readable by other users (mode 0600).`);
+  }
+  const proxyKey = actions.proxyKeyFile === undefined ? null : readFileSync(actions.proxyKeyFile, 'utf-8').trim();
+  if (proxyKey !== null && proxyKey.length < 32) throw new Error(`The proxy key in ${actions.proxyKeyFile} must be at least 32 characters.`);
+  const dbPath = rt.dbPath ?? defaultDbPath();
+  const openDb = () => new WorkDb(dbPath, cfg.protectedPaths);
+  const server = createBoardActionsServer({
+    openDb,
+    secret: loadBoardActionsSecret(defaultStateDir()),
+    allowedOrigin: actions.origin,
+    returnUrl: actions.returnUrl,
+    lang: cfg.lang,
+    proxyKey,
+    refresh: () => {
+      const db = openDb();
+      try {
+        writeBoard(db, cfg, rt, cfg.boardOutputPath);
+      } finally {
+        db.close();
+      }
+      const [command, ...commandArgs] = actions.publishCommand ?? [];
+      if (command) execFileSync(command, commandArgs, { timeout: 30_000, stdio: ['ignore', 'ignore', 'pipe'] });
+    },
+    log: (line) => rt.stderr.write(`${line}\n`),
+  });
+  server.listen(port, '127.0.0.1', () => rt.stdout.write(`tabane-work serve: listening on http://127.0.0.1:${port}\n`));
+  return server;
 }
 
 /** `--help` or `-h` anywhere before a `--` separator, so `<command> --help` works without parsing its options. */

@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import { request } from 'node:http';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -8,7 +9,7 @@ import type { TabaneStatusOutput } from '../domain/budget.ts';
 import { terminalSafe } from '../render/terminal-text.ts';
 import { buildTaskPrompt } from '../services/dispatch-prompts.ts';
 import { WorkDb } from '../store/work-db.ts';
-import { runCli, type CliRuntime } from './main.ts';
+import { runCli, startServe, type CliRuntime } from './main.ts';
 
 const MOCK_STATUS: TabaneStatusOutput = {
   windows: [
@@ -163,6 +164,58 @@ describe('tabane-work CLI', () => {
     const html = readFileSync(htmlPath, 'utf-8');
     expect(html).toContain('href="../usage/">Usage</a>');
     expect(html).not.toContain('使用量ダッシュボード');
+  });
+
+  it('approves a task from a board button, then rebuilds and publishes the board', async () => {
+    const stateDir = join(dir, 'state');
+    const marker = join(dir, 'published.txt');
+    vi.stubEnv('TABANE_WORK_STATE_DIR', stateDir);
+    writeFileSync(join(dir, 'config.json'), JSON.stringify({
+      boardActions: {
+        url: '/api', origin: 'http://127.0.0.1', returnUrl: '/work.html',
+        publishCommand: ['/bin/sh', '-c', 'echo published >> "$0"', marker],
+      },
+    }));
+    exec(['project', 'add', '--id', 'demo', '--repo', gitRepo()]);
+    exec(['task', 'propose', '--project', 'demo', '--title', 'Try the button']);
+    expect(exec(['board']).code).toBe(0);
+    const boardPath = join(stateDir, 'work.html');
+    const token = /action="\/api\/tasks\/1\/approve"><input type="hidden" name="token" value="([^"]+)"/.exec(readFileSync(boardPath, 'utf-8'))?.[1];
+    expect(token).toBeDefined();
+
+    const port = 20_000 + Math.floor(Math.random() * 40_000);
+    let err = '';
+    const server = startServe(['--port', String(port)], {
+      stdout: { write: () => {} }, stderr: { write: (s) => { err += s; } }, dbPath, readStatus: () => MOCK_STATUS,
+    });
+    try {
+      await new Promise<void>((resolve) => server.once('listening', resolve));
+      // fetch always sends Sec-Fetch-Mode: cors, so send the headers of a browser's form submission directly.
+      const reply = await new Promise<{ status: number; location: string | undefined }>((resolve, reject) => {
+        const req = request({
+          host: '127.0.0.1', port, path: '/tasks/1/approve', method: 'POST',
+          headers: { origin: 'http://127.0.0.1', 'content-type': 'application/x-www-form-urlencoded', 'sec-fetch-mode': 'navigate', 'sec-fetch-site': 'same-origin' },
+        }, (res) => {
+          res.resume();
+          res.on('end', () => resolve({ status: res.statusCode ?? 0, location: res.headers.location }));
+        });
+        req.on('error', reject);
+        req.end(new URLSearchParams({ token: token! }).toString());
+      });
+      expect(reply.status).toBe(303);
+      expect(reply.location).toBe('/work.html');
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+    expect(err).toContain('approve task #1');
+    expect(exec(['task', 'list', '--json']).out).toContain('"status": "ready"');
+    expect(readFileSync(marker, 'utf-8')).toBe('published\n');
+    expect(readFileSync(boardPath, 'utf-8')).not.toContain('/api/tasks/1/approve');
+  });
+
+  it('refuses to serve without board actions in the config', () => {
+    expect(() => startServe([], { stdout: { write: () => {} }, stderr: { write: () => {} }, dbPath }))
+      .toThrow(/boardActions/);
   });
 
   it('refuses to add a project whose repository is missing or not a Git work tree', () => {

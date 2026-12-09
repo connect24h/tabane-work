@@ -85,6 +85,25 @@ describe('loadLocalConfig', () => {
     expect(() => loadLocalConfig(file, {})).toThrow(/boardLinks/);
   });
 
+  it('leaves board actions off by default and reads them with a default port', () => {
+    const file = join(dir, 'config.json');
+    expect(loadLocalConfig(join(dir, 'missing.json'), {}).boardActions).toBeNull();
+    const boardActions = { url: '/tabane/work-api', origin: 'https://board.example', returnUrl: '/tabane/work.html' };
+    writeFileSync(file, JSON.stringify({ boardActions: { ...boardActions, publishCommand: ['/usr/bin/true'] } }));
+    expect(loadLocalConfig(file, {}).boardActions).toEqual({ ...boardActions, port: 8787, publishCommand: ['/usr/bin/true'] });
+  });
+
+  it.each([
+    { url: 'tabane/work-api' }, { url: '/tabane/work-api/' }, { url: '//evil/x' }, { url: '/a b' }, { url: 'https://x.example/api' },
+    { origin: 'http://board.example' }, { origin: 'https://board.example/' }, { origin: 'https://board.example/path' },
+    { returnUrl: 'javascript:void(0)' }, { port: 0 }, { port: 70000 }, { publishCommand: [] },
+  ])('rejects an invalid board action setting %j', (override) => {
+    const file = join(dir, 'config.json');
+    const base = { url: '/tabane/work-api', origin: 'https://board.example', returnUrl: '/tabane/work.html' };
+    writeFileSync(file, JSON.stringify({ boardActions: { ...base, ...override } }));
+    expect(() => loadLocalConfig(file, {})).toThrow(/boardActions/);
+  });
+
   it('should reject an unknown time zone with a readable error', () => {
     const file = join(dir, 'config.json');
     writeFileSync(file, JSON.stringify({ timeZone: 'Mars/Olympus' }));

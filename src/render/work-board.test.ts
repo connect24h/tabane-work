@@ -82,6 +82,33 @@ describe('renderWorkBoard', () => {
     expect(html).not.toContain('Ready request body');
   });
 
+  it('offers approve and reject forms on proposed cards only when board actions are configured', () => {
+    const task = {
+      id: 7, projectId: 'demo', title: 'Title', description: 'Request', kind: 'implement', category: 'docs', risk: 'low',
+      priority: 50, preferredWorker: null, assignedWorker: null, orchestrator: null, pardevRun: null, pardevTask: null,
+      branch: null, worktreePath: null, baseCommit: null, resultSummary: null, verificationSummary: null,
+      reviewStatus: 'pending', reviewWorker: null, reviewNotes: null, reviewRounds: 0, reviewPardevRun: null,
+      reviewPardevTask: null, createdBy: 'auto-scan:codex', createdAt: generatedAt.toISOString(),
+      updatedAt: generatedAt.toISOString(), startedAt: null, finishedAt: null,
+    } as const;
+    const tasks = [{ ...task, status: 'proposed' as const }, { ...task, id: 8, status: 'failed' as const }];
+    const actions = { url: '/tabane/work-api', token: (id: number, action: string) => `tok"<${action}-${id}>` };
+
+    const off = renderWorkBoard(board({ tasks }));
+    expect(off).not.toContain('<form');
+    expect(off).toContain("form-action 'none'");
+
+    const html = renderWorkBoard(board({ tasks, actions, lang: 'ja' }));
+    expect(html).toContain("form-action 'self'");
+    expect(html).not.toContain('<script');
+    expect(html).toContain('<form method="post" action="/tabane/work-api/tasks/7/approve"><input type="hidden" name="token" value="tok&quot;&lt;approve-7&gt;">');
+    expect(html).toContain('action="/tabane/work-api/tasks/7/reject"><input type="hidden" name="token" value="tok&quot;&lt;reject-7&gt;">');
+    expect(html).toContain('>実装する</button>');
+    expect(html).toContain('<input type="text" name="reason" maxlength="500" autocomplete="off">');
+    expect(html.match(/<form /g)).toHaveLength(2);
+    expect(html).not.toContain('/tasks/8/');
+  });
+
   it('groups tasks into read-only status lanes with escaped cards, elapsed time and a table fallback', () => {
     const task = {
       id: 1, projectId: 'demo', title: 'Title', description: '', kind: 'implement', category: 'docs', risk: 'low',

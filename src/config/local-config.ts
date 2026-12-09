@@ -18,6 +18,27 @@ const boardLinkSchema = z.object({
 
 export type BoardLink = Readonly<z.infer<typeof boardLinkSchema>>;
 
+/** The page and the action endpoint share one origin, so the endpoint is a plain path. */
+const actionPathSchema = z.string().max(200).regex(/^(?:\/[A-Za-z0-9._~-]+)+$/, 'Expected an absolute path such as /tabane/work-api');
+const originSchema = z.string().max(200).refine((value) => {
+  if (!URL.canParse(value)) return false;
+  const url = new URL(value);
+  return url.origin === value && (url.protocol === 'https:' || url.hostname === '127.0.0.1' || url.hostname === 'localhost');
+}, 'Expected an origin such as https://example.com');
+
+const boardActionsSchema = z.object({
+  url: actionPathSchema,
+  origin: originSchema,
+  returnUrl: z.string().min(1).max(256).refine(isBoardHref, 'Expected a relative path or HTTPS URL'),
+  // A port below 1024 keeps unprivileged local users from taking it over while the service is down.
+  port: z.number().int().min(1).max(65535).default(8787),
+  /** File holding the value the reverse proxy sends in X-Tabane-Work-Proxy-Key; requests without it are refused. */
+  proxyKeyFile: z.string().min(1).max(4096).optional(),
+  publishCommand: z.array(z.string().min(1).max(4096)).min(1).max(32).optional(),
+});
+
+export type BoardActionsConfig = Readonly<z.infer<typeof boardActionsSchema>>;
+
 export const LANGS = ['en', 'ja'] as const;
 export type Lang = (typeof LANGS)[number];
 
@@ -33,6 +54,7 @@ const localConfigSchema = z.object({
   timeZone: z.string().min(1).optional(),
   boardOutputPath: z.string().min(1).optional(),
   boardLinks: z.array(boardLinkSchema).max(6).optional(),
+  boardActions: boardActionsSchema.optional(),
   lang: z.enum(LANGS).default('en'),
   agyModel: z.string().trim().min(1).max(100).optional(),
   workerAccounts: z.partialRecord(z.enum(WORKER_NAMES), z.string().regex(/^[a-z0-9][a-z0-9-]{0,31}$/)).optional(),
@@ -49,6 +71,8 @@ export interface LocalConfig {
   readonly timeZone: string;
   readonly boardOutputPath: string;
   readonly boardLinks: readonly BoardLink[];
+  /** Approve and reject buttons on the board, served by `tabane-work serve`; null hides them. */
+  readonly boardActions: BoardActionsConfig | null;
   /** Language of the board and of the instructions sent to workers. */
   readonly lang: Lang;
   /** Model passed to agy workers and reviewers; agy's own default applies when unset. */
@@ -121,6 +145,7 @@ export function loadLocalConfig(
     timeZone: parsed.timeZone ?? fallbackTz,
     boardOutputPath: parsed.boardOutputPath ?? fallbackBoard,
     boardLinks: parsed.boardLinks ?? [{ label: DEFAULT_BOARD_LINK_LABELS[parsed.lang], href: './' }],
+    boardActions: parsed.boardActions ?? null,
     lang: parsed.lang,
     ...(parsed.agyModel === undefined ? {} : { agyModel: parsed.agyModel }),
     ...(parsed.workerAccounts === undefined ? {} : { workerAccounts: parsed.workerAccounts }),

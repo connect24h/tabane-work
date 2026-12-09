@@ -531,13 +531,15 @@ export class WorkDb {
     return mapTask(updated);
   }
 
-  rejectTask(id: number, reason: string, now: Date = new Date()): TaskRecord {
+  /** With `onlyFrom`, the task is rejected only if it is still in that status when the row is written. */
+  rejectTask(id: number, reason: string, now: Date = new Date(), onlyFrom?: TaskStatus): TaskRecord {
     const task = this.getTask(id);
     if (!task) throw new Error(`Task not found: ${id}`);
-    this.db
-      .prepare("UPDATE tasks SET status = 'rejected', result_summary = ?, updated_at = ? WHERE id = ?")
-      .run(reason, now.toISOString(), id);
-    return this.getTask(id)!;
+    const updated = this.db
+      .prepare("UPDATE tasks SET status = 'rejected', result_summary = ?, updated_at = ? WHERE id = ? AND status = ? RETURNING *")
+      .get(reason, now.toISOString(), id, onlyFrom ?? task.status);
+    if (!updated) throw new Error(`Task #${id} changed status before it could be rejected`);
+    return mapTask(updated);
   }
 
   markTaskDone(id: number, summary?: string, now: Date = new Date()): TaskRecord {
