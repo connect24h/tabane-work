@@ -109,6 +109,26 @@ describe('renderWorkBoard', () => {
     expect(html).not.toContain('/tasks/8/');
   });
 
+  it('offers the approve button for low-risk proposals only and points riskier ones to the CLI', () => {
+    const task = {
+      id: 7, projectId: 'demo', title: 'Title', description: 'Request', kind: 'implement', category: 'docs', risk: 'low',
+      priority: 50, preferredWorker: null, assignedWorker: null, orchestrator: null, pardevRun: null, pardevTask: null,
+      branch: null, worktreePath: null, baseCommit: null, resultSummary: null, verificationSummary: null,
+      reviewStatus: 'pending', reviewWorker: null, reviewNotes: null, reviewRounds: 0, reviewPardevRun: null,
+      reviewPardevTask: null, createdBy: 'auto-scan:codex', createdAt: generatedAt.toISOString(),
+      updatedAt: generatedAt.toISOString(), startedAt: null, finishedAt: null, status: 'proposed',
+    } as const;
+    const tasks = [task, { ...task, id: 8, risk: 'medium' as const }, { ...task, id: 9, risk: 'high' as const }];
+    const actions = { url: '/api', token: (id: number, action: string) => `${action}-${id}` };
+    const html = renderWorkBoard(board({ tasks, actions, lang: 'ja' }));
+
+    expect(html).toContain('action="/api/tasks/7/approve"');
+    expect(html).not.toContain('/tasks/8/approve');
+    expect(html).not.toContain('/tasks/9/approve');
+    for (const id of [7, 8, 9]) expect(html).toContain(`action="/api/tasks/${id}/reject"`);
+    expect(html.match(/中・高リスクの提案は/g)).toHaveLength(2);
+  });
+
   it('groups tasks into read-only status lanes with escaped cards, elapsed time and a table fallback', () => {
     const task = {
       id: 1, projectId: 'demo', title: 'Title', description: '', kind: 'implement', category: 'docs', risk: 'low',

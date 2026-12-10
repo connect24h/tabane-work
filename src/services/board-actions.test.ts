@@ -51,7 +51,7 @@ describe('board actions server', () => {
     return new WorkDb(dbPath);
   }
 
-  function seed(status: 'proposed' | 'ready' = 'proposed'): number {
+  function seed(status: 'proposed' | 'ready' = 'proposed', risk: 'low' | 'medium' | 'high' = 'low'): number {
     const db = openDb();
     try {
       db.upsertProject({
@@ -61,7 +61,7 @@ describe('board actions server', () => {
       });
       const task = db.createTask({
         projectId: 'demo', title: 'Fix it', description: 'details', kind: 'implement', category: 'bugfix',
-        risk: 'low', priority: 50, proposed: status === 'proposed', preferredWorker: null, createdBy: 'agent',
+        risk, priority: 50, proposed: status === 'proposed', preferredWorker: null, createdBy: 'agent',
       });
       return task.id;
     } finally {
@@ -126,6 +126,21 @@ describe('board actions server', () => {
     expect(reply.headers['cache-control']).toBe('no-store');
     expect(statusOf(id).status).toBe('ready');
     expect(refreshes).toBe(1);
+  });
+
+  it('refuses to approve a medium- or high-risk proposal but still rejects it', async () => {
+    for (const risk of ['medium', 'high'] as const) {
+      const id = seed('proposed', risk);
+      const reply = await send(server, `/tasks/${id}/approve`, form(id, 'approve'));
+      expect(reply.status).toBe(403);
+      expect(reply.body).toContain('tabane-work task approve');
+      expect(statusOf(id).status).toBe('proposed');
+
+      const rejected = await send(server, `/tasks/${id}/reject`, form(id, 'reject'));
+      expect(rejected.status).toBe(303);
+      expect(statusOf(id).status).toBe('rejected');
+    }
+    expect(refreshes).toBe(2);
   });
 
   it('rejects a proposed task with a cleaned, length-limited reason', async () => {

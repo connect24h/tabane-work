@@ -76,6 +76,7 @@ const MESSAGES = {
     tooLarge: 'The form is too large.',
     noTask: 'The task does not exist.',
     handled: 'The task no longer awaits approval. Someone may have handled it already.',
+    needsCli: 'Medium- and high-risk proposals are approved in a terminal: run tabane-work task approve <id> and read the full worker prompt first.',
     failed: 'The action failed. See the server log.',
     defaultReason: 'rejected on the board',
   },
@@ -88,6 +89,7 @@ const MESSAGES = {
     tooLarge: 'フォームが大きすぎます。',
     noTask: 'タスクがありません。',
     handled: 'このタスクはもう承認待ちではありません。ほかで処理された可能性があります。',
+    needsCli: '中・高リスクの提案は端末で承認してください。tabane-work task approve <id> で、作業役に渡す指示の全文を確かめてからです。',
     failed: '処理に失敗しました。サーバーのログを確認してください。',
     defaultReason: 'ボードで拒否',
   },
@@ -203,6 +205,7 @@ export function createBoardActionsServer(options: BoardActionsOptions): Server {
       const task = db.getTask(taskId);
       if (!task) throw new HttpError(404, 'noTask');
       if (task.status !== 'proposed') throw new HttpError(409, 'handled');
+      if (action === 'approve' && task.risk !== 'low') throw new HttpError(403, 'needsCli');
       if (action === 'approve') {
         db.approveTask(taskId, now);
       } else {

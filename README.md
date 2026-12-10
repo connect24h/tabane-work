@@ -106,6 +106,12 @@ Use the [example config](examples/config.example.json) in `~/.config/tabane-work
   `"conserve"` keeps `dispatch` from starting new tasks and automatic scans. Cross-reviews of finished
   implementations still run, and `sync` and `board` work as usual.
 - `boardOutputPath` and `boardLinks`: where `board` writes the HTML, and up to six relative or HTTPS links in its header.
+- `boardActions`: adds Reject buttons to proposed cards, and Implement buttons to low-risk ones, served by `tabane-work serve`
+  on 127.0.0.1 behind your authenticating reverse proxy. Medium- and high-risk proposals are approved with
+  `task approve`, which shows the full worker prompt first.
+- `autoApprove`: `true` approves every proposal of an enabled project at each `dispatch`, without that review. Off by default.
+- `workers`, `preferredWorker` and `interactiveCap`: the workers `dispatch` may use, the one it fills first, and
+  `false` to stop limiting a worker that is open in a terminal to one automatic task.
 
 Environment variables override these defaults:
 

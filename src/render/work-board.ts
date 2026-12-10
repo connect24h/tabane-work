@@ -69,6 +69,7 @@ interface BoardMessages {
   readonly reject: string;
   readonly rejectReason: string;
   readonly actionsLabel: (id: number) => string;
+  readonly approveInCli: string;
 }
 
 /** Board columns follow `lanes` in workflow order; rejected tasks stay off the board as before. */
@@ -119,6 +120,7 @@ const MESSAGES: Readonly<Record<Lang, BoardMessages>> = {
     reject: 'Reject',
     rejectReason: 'Reason (optional)',
     actionsLabel: (id) => `Decide on task #${id}`,
+    approveInCli: 'Approve medium- and high-risk proposals with the command above, after reading the full worker prompt.',
   },
   ja: {
     locale: 'ja-JP',
@@ -166,6 +168,7 @@ const MESSAGES: Readonly<Record<Lang, BoardMessages>> = {
     reject: '拒否する',
     rejectReason: '理由（任意）',
     actionsLabel: (id) => `タスク #${id} の判断`,
+    approveInCli: '中・高リスクの提案は、上のコマンドで作業役に渡す指示の全文を確かめてから承認してください。',
   },
 };
 
@@ -411,8 +414,12 @@ function renderTaskActions(task: TaskRecord, input: BoardInput, t: BoardMessages
   if (!input.actions || task.status !== 'proposed') return '';
   const action = (name: BoardAction) => escapeHtml(`${input.actions!.url}/tasks/${task.id}/${name}`);
   const token = (name: BoardAction) => `<input type="hidden" name="token" value="${escapeHtml(input.actions!.token(task.id, name))}">`;
+  // The button skips the CLI's full-prompt preview, so it is offered only where little can go wrong.
+  const approve = task.risk === 'low'
+    ? `<form method="post" action="${action('approve')}">${token('approve')}<button type="submit" class="btn primary">${escapeHtml(t.approve)}</button></form>`
+    : `<p class="sub">${escapeHtml(t.approveInCli)}</p>`;
   return `<div class="task-actions" role="group" aria-label="${escapeHtml(t.actionsLabel(task.id))}">
-      <form method="post" action="${action('approve')}">${token('approve')}<button type="submit" class="btn primary">${escapeHtml(t.approve)}</button></form>
+      ${approve}
       <details class="reject"><summary class="btn">${escapeHtml(t.reject)}</summary>
         <form method="post" action="${action('reject')}">${token('reject')}<label>${escapeHtml(t.rejectReason)}<input type="text" name="reason" maxlength="500" autocomplete="off"></label><button type="submit" class="btn danger">${escapeHtml(t.reject)}</button></form>
       </details>

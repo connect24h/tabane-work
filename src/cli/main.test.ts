@@ -191,7 +191,7 @@ describe('tabane-work CLI', () => {
       },
     }));
     exec(['project', 'add', '--id', 'demo', '--repo', gitRepo()]);
-    exec(['task', 'propose', '--project', 'demo', '--title', 'Try the button']);
+    exec(['task', 'propose', '--project', 'demo', '--title', 'Try the button', '--risk', 'low']);
     expect(exec(['board']).code).toBe(0);
     const boardPath = join(stateDir, 'work.html');
     const token = /action="\/api\/tasks\/1\/approve"><input type="hidden" name="token" value="([^"]+)"/.exec(readFileSync(boardPath, 'utf-8'))?.[1];
