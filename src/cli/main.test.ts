@@ -210,10 +210,10 @@ describe('tabane-work CLI', () => {
     const db = new WorkDb(dbPath);
     try {
       const id = db.listTasks()[0]!.id;
-      db.markTaskRunning(id, {
+      const running = db.markTaskRunning(id, {
         worker: 'codex', orchestrator: 'test', pardevRun: 'run', pardevTask: 't1', branch: 'main', worktreePath: dir,
       });
-      db.markTaskFinished(id, {
+      db.markTaskFinished(running, {
         status: 'review', resultSummary: 'Done', verificationSummary: 'Verified', exitCode: 0, diffStat: '1 file changed',
       });
       db.markReviewRunning(id, { worker: 'agy', pardevRun: 'run', pardevTask: 'r1-0' });
@@ -285,11 +285,11 @@ describe('tabane-work CLI', () => {
     const db = new WorkDb(dbPath);
     try {
       const id = db.listTasks()[0]!.id;
-      db.markTaskRunning(id, {
+      const running = db.markTaskRunning(id, {
         worker: 'codex', orchestrator: 'test', pardevRun: 'run', pardevTask: `t${id}`, branch: 'pardev/run/t1',
         worktreePath: worktree, baseCommit: base,
       });
-      db.markTaskFinished(id, {
+      db.markTaskFinished(running, {
         status: 'review', resultSummary: 'Done', verificationSummary: 'Verified', exitCode: 0, diffStat: '1 files changed',
       });
       return { id, worktree, base };
@@ -337,10 +337,10 @@ describe('tabane-work CLI', () => {
     const db = new WorkDb(dbPath);
     try {
       const id = db.listTasks()[0]!.id;
-      db.markTaskRunning(id, {
+      const running = db.markTaskRunning(id, {
         worker: 'codex', orchestrator: 'test', pardevRun: 'test', pardevTask: 't1', branch: 'main', worktreePath: dir,
       });
-      db.markTaskFinished(id, {
+      db.markTaskFinished(running, {
         status: 'review', resultSummary: 'Done', verificationSummary: 'Verified', exitCode: 0, diffStat: '1 file changed',
       });
       db.markReviewRunning(id, { worker: 'agy', pardevRun: 'test', pardevTask: 'r1-0' });
@@ -365,10 +365,10 @@ describe('tabane-work CLI', () => {
     const db = new WorkDb(dbPath);
     try {
       const { id } = db.listTasks()[0]!;
-      db.markTaskRunning(id, {
+      const running = db.markTaskRunning(id, {
         worker: 'codex', orchestrator: 'test', pardevRun: 'run', pardevTask: 'task', branch: 'main', worktreePath: dir,
       });
-      db.markTaskFinished(id, {
+      db.markTaskFinished(running, {
         status: 'review', resultSummary: 'Done', verificationSummary: 'Verified', exitCode: 0, diffStat: '1 file changed',
       });
       db.markReviewRunning(id, { worker: 'agy', pardevRun: 'run', pardevTask: 'review' });

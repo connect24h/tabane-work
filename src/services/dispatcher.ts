@@ -267,9 +267,10 @@ export function syncRunningTasks(
       results.push({ taskId: task.id, status: 'failed' });
       continue;
     }
-    results.push(meta.running
+    const result: SyncedTaskResult | null = meta.running
       ? { taskId: task.id, status: 'running' }
-      : syncFinishedTask(db, task, { ...meta, now }));
+      : syncFinishedTask(db, task, { ...meta, now });
+    if (result) results.push(result);
   }
 
   for (const task of db.listTasks({ status: 'review' })) {
@@ -373,7 +374,7 @@ function syncFinishedTask(
   db: WorkDb,
   task: TaskRecord,
   { metaDir, deadPid, now }: { readonly metaDir: string; readonly deadPid: number | null; readonly now: Date },
-): SyncedTaskResult {
+): SyncedTaskResult | null {
   const exitCode = deadPid === null ? Number(readMetadata(metaDir, 'exit') || '1') : 1;
   const fullResultText = readMetadata(metaDir, 'result.md');
   const project = db.getProject(task.projectId);
@@ -381,32 +382,23 @@ function syncFinishedTask(
   let verifyPassed = exitCode === 0;
   let diffStat = '';
   let tree: TrustedWorktree | null = null;
-  if (!task.worktreePath || !existsSync(task.worktreePath)) {
-    // Without the checkout, a successful exit cannot be inspected or verified.
-    verifyPassed = false;
-    if (deadPid === null && exitCode === 0) verificationSummary = 'implementation worktree is missing';
-  } else {
+  if (task.worktreePath && existsSync(task.worktreePath)) {
     try {
       if (!project) throw new Error(`project ${task.projectId} is missing`);
       tree = openTrustedWorktree(db.validateRepoPath(project.repoPath), db.validateRepoPath(task.worktreePath));
+      diffStat = readWorktreeDiffStat(tree, implementationBase(project, task, tree));
     } catch (error) {
       verifyPassed = false;
-      verificationSummary = `refused to inspect an untrusted worktree: ${error instanceof Error ? error.message : error}`;
+      const context = tree ? 'could not inspect implementation diff' : 'refused to inspect an untrusted worktree';
+      verificationSummary = `${context}: ${error instanceof Error ? error.message : error}`;
     }
-  }
-  if (tree) {
-    try {
-      diffStat = readWorktreeDiffStat(tree, implementationBase(project!, task, tree));
-    } catch (error) {
-      verifyPassed = false;
-      verificationSummary = `could not inspect implementation diff: ${error instanceof Error ? error.message : error}`;
-    }
+  } else {
+    // Without the checkout, a successful exit cannot be inspected or verified.
+    verifyPassed = false;
+    if (deadPid === null && exitCode === 0) verificationSummary = 'implementation worktree is missing';
   }
 
-  if (verifyPassed && task.kind === 'propose') {
-    const registered = registerProposals(db, task, fullResultText, now);
-    verificationSummary = `registered ${registered} proposals from scan`;
-  } else if (verifyPassed && project && tree && diffStat.length > 0) {
+  if (verifyPassed && task.kind !== 'propose' && project && tree && diffStat.length > 0) {
     const verification = verifyWorktree(project, tree);
     verifyPassed = verification.passed;
     verificationSummary = verification.summary;
@@ -417,14 +409,19 @@ function syncFinishedTask(
     : task.kind === 'propose' || diffStat.length === 0
       ? 'done'
       : 'review';
-  db.markTaskFinished(task.id, {
-    status: nextStatus,
-    resultSummary: fullResultText.slice(0, 1500) || verificationSummary,
-    verificationSummary,
-    exitCode,
-    diffStat,
+  const finished = db.markTaskFinished(task, () => {
+    const summary = verifyPassed && task.kind === 'propose'
+      ? `registered ${registerProposals(db, task, fullResultText, now)} proposals from scan`
+      : verificationSummary;
+    return {
+      status: nextStatus,
+      resultSummary: fullResultText.slice(0, 1500) || summary,
+      verificationSummary: summary,
+      exitCode,
+      diffStat,
+    };
   }, now);
-  return { taskId: task.id, status: nextStatus };
+  return finished ? { taskId: task.id, status: nextStatus } : null;
 }
 
 function verifyWorktree(project: ProjectRecord, tree: TrustedWorktree) {

@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { devNull, tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_AUTONOMY } from '../domain/autonomy.ts';
 import { evaluateBudget, WORKER_NAMES, type TabaneStatusOutput, type WorkerName } from '../domain/budget.ts';
@@ -364,10 +365,10 @@ function addTask(projectId: string, worker: WorkerName = 'codex') {
   }, NOW);
 }
 
-function finishImplementation(id: number) {
-  return db.markTaskFinished(id, {
+function finishImplementation(task: ReturnType<WorkDb['markTaskRunning']>) {
+  return db.markTaskFinished(task, {
     status: 'review', resultSummary: 'Implemented', verificationSummary: 'Verified', exitCode: 0, diffStat: '1 file changed',
-  }, NOW);
+  }, NOW)!;
 }
 
 function startImplementation(worktreePath: string, worker: WorkerName) {
@@ -379,7 +380,7 @@ function startImplementation(worktreePath: string, worker: WorkerName) {
 }
 
 function taskInReview(worktreePath = dir, worker: WorkerName = 'codex') {
-  return finishImplementation(startImplementation(worktreePath, worker).id);
+  return finishImplementation(startImplementation(worktreePath, worker));
 }
 
 const roomyBudget = () => evaluateBudget(ABUNDANT_STATUS, NOW);
@@ -500,7 +501,11 @@ describe('cross-review collection', () => {
       expect(updated?.reviewNotes).toContain('Add boundary test');
       expect(planDispatch(db, roomyBudget(), { now: NOW }).assignments).toEqual([]);
       expect(db.approveTask(task.id)).toMatchObject({ status: 'ready', reviewStatus: 'pending' });
-      finishImplementation(task.id);
+      const rerun = db.markTaskRunning(task.id, {
+        worker: 'codex', orchestrator: 'test', pardevRun: `rework-${round}`, pardevTask: `t${task.id}`,
+        branch: 'pardev/rework/task', worktreePath: dir,
+      }, NOW);
+      finishImplementation(rerun);
     }
     expect(db.getTask(task.id)).toMatchObject({ status: 'review', reviewStatus: 'needs_fix', reviewRounds: 2 });
     expect(db.getTask(task.id)?.reviewNotes).toContain('Add boundary test');
@@ -735,7 +740,7 @@ it('records a clear launch failure when the external runner cannot be resolved',
   expect(db.countRunningTasksByProject('demo')).toBe(0);
 });
 
-it('should launch the planned auto-scan worker and harvest its proposals', () => {
+it.each([false, true])('harvests auto-scan proposals only from the current run (rejected=%s)', (rejected) => {
   prepareRepo();
   const { fake } = fakePardev();
   const plan = planDispatch(db, roomyBudget(), {
@@ -753,6 +758,22 @@ it('should launch the planned auto-scan worker and harvest its proposals', () =>
   writeFileSync(join(meta, 'state'), 'done');
   const proposal = { title: 'Add boundary test', description: 'Cover the empty case', category: 'test', risk: 'low' };
   writeFileSync(join(meta, 'result.md'), JSON.stringify([proposal, proposal]));
+  if (rejected) {
+    const other = new WorkDb(join(dir, 'work.db'));
+    const finish = db.markTaskFinished.bind(db);
+    const staleWrite = vi.spyOn(db, 'markTaskFinished').mockImplementationOnce((...args) => {
+      other.rejectTask(scan!.taskId, 'Scan rejected', NOW);
+      return finish(...args);
+    });
+    try {
+      expect(syncRunningTasks(db, { pardevHome: dir, now: NOW })).toEqual([]);
+      expect(db.listTasks({ status: 'proposed' })).toEqual([]);
+    } finally {
+      staleWrite.mockRestore();
+      other.close();
+    }
+    return;
+  }
   expect(syncRunningTasks(db, { pardevHome: dir, now: NOW })).toEqual([{ taskId: scan!.taskId, status: 'done' }]);
   expect(db.getTask(scan!.taskId)?.verificationSummary).toBe('registered 1 proposals from scan');
   const task = db.listTasks().find(({ title }) => title === proposal.title)!;
@@ -946,26 +967,87 @@ describe('worker-writable run metadata', () => {
   });
 });
 
+function finishedImplementation() {
+  const base = prepareRepo();
+  const worktree = join(dir, 'implementation-checkout');
+  fixtureGit('worktree', 'add', '--detach', worktree, base);
+  const adminDir = fixtureGit('-C', worktree, 'rev-parse', '--path-format=absolute', '--git-dir');
+  const task = addTask('demo');
+  const launch = {
+    worker: 'codex', orchestrator: 'test', pardevRun: 'implementation', pardevTask: `t${task.id}`,
+    branch: 'pardev/implementation/task', worktreePath: worktree, baseCommit: base,
+  } as const;
+  db.markTaskRunning(task.id, launch, NOW);
+  const meta = join(dir, launch.pardevRun, launch.pardevTask);
+  mkdirSync(meta, { recursive: true });
+  writeFileSync(join(meta, 'state'), 'done');
+  writeFileSync(join(meta, 'exit'), '0');
+  writeFileSync(join(worktree, 'tracked'), 'changed by worker\n');
+  return { task, worktree, adminDir, launch };
+}
+
+describe('sync completion races', () => {
+  it.each(['rejection', 'pardevRun', 'pardevTask'] as const)('ignores a stale completion after %s', (change) => {
+    const { task, launch } = finishedImplementation();
+    const dbPath = join(dir, 'work.db');
+    const other = new WorkDb(dbPath);
+    const finish = db.markTaskFinished.bind(db);
+    const staleWrite = vi.spyOn(db, 'markTaskFinished').mockImplementationOnce((...args) => {
+      if (change === 'rejection') {
+        other.rejectTask(task.id, 'Manually rejected', NOW);
+      } else {
+        other.releaseTaskClaim(task.id, launch, NOW);
+        other.markTaskRunning(task.id, { ...launch, [change]: 'replacement' }, NOW);
+      }
+      return finish(...args);
+    });
+    try {
+      const results = syncRunningTasks(db, { pardevHome: dir, now: NOW });
+
+      const expected = change === 'rejection'
+        ? { status: 'rejected', resultSummary: 'Manually rejected' }
+        : { status: 'running', [change]: 'replacement', resultSummary: null };
+      expect(staleWrite).toHaveBeenCalledOnce();
+      expect(other.getTask(task.id)).toMatchObject({ ...expected, finishedAt: null });
+      expect(results).toEqual([]);
+    } finally {
+      staleWrite.mockRestore();
+      other.close();
+    }
+    const history = new DatabaseSync(dbPath, { readOnly: true });
+    try {
+      const runs = history.prepare('SELECT finished_at, exit_code, diff_stat, notes FROM runs WHERE task_id = ?').all(task.id);
+      expect(runs).toEqual(Array.from({ length: change === 'rejection' ? 1 : 2 }, () => ({
+        finished_at: null, exit_code: null, diff_stat: null, notes: null,
+      })));
+    } finally {
+      history.close();
+    }
+  });
+
+  it('rolls back the task completion if writing the run history fails', () => {
+    const { task } = finishedImplementation();
+    const history = new DatabaseSync(join(dir, 'work.db'));
+    try {
+      history.exec(`CREATE TRIGGER fail_run_update BEFORE UPDATE ON runs
+        BEGIN SELECT RAISE(ABORT, 'fixture run history write failed'); END`);
+      const before = db.getTask(task.id);
+
+      expect(() => syncRunningTasks(db, { pardevHome: dir, now: NOW })).toThrow('fixture run history write failed');
+      expect(db.getTask(task.id)).toEqual(before);
+
+      history.exec('DROP TRIGGER fail_run_update');
+      expect(syncRunningTasks(db, { pardevHome: dir, now: NOW })).toEqual([{ taskId: task.id, status: 'review' }]);
+      expect(history.prepare('SELECT finished_at, exit_code FROM runs WHERE task_id = ?').get(task.id))
+        .toEqual({ finished_at: NOW.toISOString(), exit_code: 0 });
+    } finally {
+      history.close();
+    }
+  });
+});
+
 describe('git environment for worker checkouts', () => {
   const realGit = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf-8' }).trim();
-
-  function finishedImplementation() {
-    const base = prepareRepo();
-    const worktree = join(dir, 'implementation-checkout');
-    fixtureGit('worktree', 'add', '--detach', worktree, base);
-    const adminDir = fixtureGit('-C', worktree, 'rev-parse', '--path-format=absolute', '--git-dir');
-    const task = addTask('demo');
-    db.markTaskRunning(task.id, {
-      worker: 'codex', orchestrator: 'test', pardevRun: 'implementation', pardevTask: `t${task.id}`,
-      branch: 'pardev/implementation/task', worktreePath: worktree, baseCommit: base,
-    }, NOW);
-    const meta = join(dir, 'implementation', `t${task.id}`);
-    mkdirSync(meta, { recursive: true });
-    writeFileSync(join(meta, 'state'), 'done');
-    writeFileSync(join(meta, 'exit'), '0');
-    writeFileSync(join(worktree, 'tracked'), 'changed by worker\n');
-    return { task, worktree, adminDir };
-  }
 
   function plantedFilter(marker: string) {
     const script = join(dir, 'planted-filter.sh');

@@ -217,7 +217,7 @@ describe('WorkDb', () => {
     expect(claimed.status).toBe('running');
     expect(claimed.assignedWorker).toBe('codex');
 
-    const reviewed = db.markTaskFinished(task.id, {
+    const reviewed = db.markTaskFinished(claimed, {
       status: 'review',
       resultSummary: 'Fixed unused var',
       verificationSummary: 'pnpm check passed',
@@ -225,6 +225,6 @@ describe('WorkDb', () => {
       diffStat: '1 file changed',
     });
     expect(reviewed).toMatchObject({ status: 'review', reviewStatus: 'pending', reviewRounds: 0, reviewWorker: null });
-    expect(reviewed.verificationSummary).toBe('pnpm check passed');
+    expect(reviewed?.verificationSummary).toBe('pnpm check passed');
   });
 });

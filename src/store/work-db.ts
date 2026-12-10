@@ -612,25 +612,41 @@ export class WorkDb {
     return this.getTask(id)!;
   }
 
-  markTaskFinished(id: number, meta: FinishMeta, now: Date = new Date()): TaskRecord {
-    const task = this.getTask(id);
-    if (!task) throw new Error(`Task not found: ${id}`);
+  /** A finish callback can persist related results on this connection after the run check. */
+  markTaskFinished(
+    run: Pick<TaskRecord, 'id' | 'pardevRun' | 'pardevTask'>,
+    finish: FinishMeta | (() => FinishMeta),
+    now: Date = new Date(),
+  ): TaskRecord | null {
     const ts = now.toISOString();
-    this.db
-      .prepare(
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      // Keep the run check and all result writes under the same SQLite write lock.
+      const current = this.db.prepare(`
+        SELECT 1 FROM tasks WHERE id = ? AND status = 'running' AND pardev_run = ? AND pardev_task = ?
+      `).get(run.id, run.pardevRun, run.pardevTask);
+      if (!current) {
+        this.db.exec('COMMIT');
+        return null;
+      }
+      const meta = typeof finish === 'function' ? finish() : finish;
+      const updated = this.db.prepare(
         `UPDATE tasks SET
           status = ?, result_summary = ?, verification_summary = ?,
           finished_at = ?, updated_at = ?
-        WHERE id = ?`,
-      )
-      .run(meta.status, meta.resultSummary, meta.verificationSummary, ts, ts, id);
-    this.db
-      .prepare(
+        WHERE id = ? RETURNING *`,
+      ).get(meta.status, meta.resultSummary, meta.verificationSummary, ts, ts, run.id);
+      this.db.prepare(
         `UPDATE runs SET finished_at = ?, exit_code = ?, diff_stat = ?, notes = ?
         WHERE id = (SELECT id FROM runs WHERE task_id = ? ORDER BY id DESC LIMIT 1)`,
-      )
-      .run(ts, meta.exitCode, meta.diffStat, meta.verificationSummary, id);
-    return this.getTask(id)!;
+      ).run(ts, meta.exitCode, meta.diffStat, meta.verificationSummary, run.id);
+      const task = mapTask(updated!);
+      this.db.exec('COMMIT');
+      return task;
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
   }
 
   /** Forgets the checkout of a finished task after `cleanup` removed it. */

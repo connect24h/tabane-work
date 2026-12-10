@@ -46,14 +46,14 @@ function task(status: 'done' | 'failed' | 'rejected' | 'running', branch: string
     execFileSync('git', ['-C', worktree, 'commit', '-q', '-am', 'Worker change']);
   }
   if (change === 'dirty') writeFileSync(join(worktree, 'untracked'), 'left over\n');
-  db.markTaskRunning(id, {
+  const running = db.markTaskRunning(id, {
     worker: 'codex', orchestrator: 'test', pardevRun: 'run', pardevTask: `t${id}`, branch, worktreePath: worktree,
   });
   if (status === 'rejected') db.rejectTask(id, 'not needed');
   else if (status !== 'running') {
-    db.markTaskFinished(id, { status, resultSummary: '', verificationSummary: '', exitCode: 0, diffStat: '' });
+    db.markTaskFinished(running, { status, resultSummary: '', verificationSummary: '', exitCode: 0, diffStat: '' });
   }
-  return { id, worktree };
+  return { id, worktree, pardevRun: running.pardevRun, pardevTask: running.pardevTask };
 }
 
 const branches = () => git('branch', '--format=%(refname:short)').split('\n').sort();
@@ -101,7 +101,7 @@ it('skips a checkout whose .git no longer points to its registered admin dir', (
 
 it('removes the built-in runner review checkout of a finished task', () => {
   const finished = task('running', 'pardev/run/t1');
-  db.markTaskFinished(finished.id, { status: 'review', resultSummary: '', verificationSummary: '', exitCode: 0, diffStat: '1 files changed' });
+  db.markTaskFinished(finished, { status: 'review', resultSummary: '', verificationSummary: '', exitCode: 0, diffStat: '1 files changed' });
   db.markReviewRunning(finished.id, { worker: 'agy', pardevRun: 'review', pardevTask: `r${finished.id}-0` });
   db.markReviewFinished(finished.id, { reviewStatus: 'passed', reviewNotes: 'ok' });
   db.markTaskDone(finished.id);
