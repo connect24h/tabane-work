@@ -26,6 +26,7 @@ import {
 import { renderWorkBoard } from '../render/work-board.ts';
 import { terminalSafe } from '../render/terminal-text.ts';
 import {
+  autoApproveProposals,
   CONSERVE_PACE_REASON,
   executeDispatchPlan,
   expireStaleLaunches,
@@ -485,6 +486,7 @@ function handleDispatch(args: readonly string[], db: WorkDb, { cfg, rt }: Projec
   const now = (rt.now ?? (() => new Date()))();
   // Claims left by a dispatcher that stopped before launching would otherwise hold project slots forever.
   if (!values['dry-run']) expireStaleLaunches(db, { now });
+  const autoApproved = cfg.autoApprove && !values['dry-run'] ? autoApproveProposals(db, now) : [];
   const budget = evaluatePacedBudget(status, now, cfg);
   const pace = { pace: cfg.pace, paceSource: cfg.paceSource };
   const plan = planDispatch(db, budget, {
@@ -493,7 +495,9 @@ function handleDispatch(args: readonly string[], db: WorkDb, { cfg, rt }: Projec
     timeZone: cfg.timeZone,
     ...(values.max === undefined ? {} : { maxDispatch: z.coerce.number().int().min(1).max(100).parse(values.max) }),
     allowAutoScan: Boolean(values['allow-auto-scan']),
-    interactiveWorkers: detectInteractiveWorkers(),
+    interactiveWorkers: cfg.interactiveCap ? detectInteractiveWorkers() : new Set(),
+    ...(cfg.workers ? { allowedWorkers: new Set(cfg.workers) } : {}),
+    ...(cfg.preferredWorker ? { preferredWorker: cfg.preferredWorker } : {}),
     activeRepoIds: new Set(db.listProjects()
       .filter((project) => project.enabled && isRepoRecentlyActive(project.repoPath, now))
       .map((project) => project.id)),
@@ -517,6 +521,7 @@ function handleDispatch(args: readonly string[], db: WorkDb, { cfg, rt }: Projec
     ...(cfg.agyModel === undefined ? {} : { agyModel: cfg.agyModel }),
   });
   const text = [
+    ...(autoApproved.length > 0 ? [`auto-approved ${autoApproved.length} proposals: ${autoApproved.map((id) => `#${id}`).join(' ')}`] : []),
     ...(executed.length === 0
       ? [`No tasks dispatched (mode: ${budget.mode}, pace: ${cfg.pace}).`]
       : executed.map((e) => `started #${e.taskId} (${e.projectId}) on ${e.worker} -> ${e.pardevRun}/${e.pardevTask}`)),

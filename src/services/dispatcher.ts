@@ -16,6 +16,7 @@ import {
   WORKER_NAMES,
   type BudgetSummary,
   type Pace,
+  type TaskKind,
   type WorkerName,
 } from '../domain/budget.ts';
 import { assertPrivateDirectory } from '../store/private-state.ts';
@@ -49,6 +50,10 @@ export interface PlanDispatchOptions {
   readonly scanCooldownHours?: number;
   readonly interactiveWorkers?: ReadonlySet<WorkerName>;
   readonly activeRepoIds?: ReadonlySet<string>;
+  /** Workers that may receive tasks, scans and cross-reviews; all workers when unset. */
+  readonly allowedWorkers?: ReadonlySet<WorkerName>;
+  /** Worker tried first for tasks without their own preferred worker, and for scans. */
+  readonly preferredWorker?: WorkerName;
   /** Under 'conserve', only cross-reviews of finished implementations are planned. */
   readonly pace?: Pace;
 }
@@ -135,7 +140,7 @@ function assignTasks(tasks: readonly TaskRecord[], state: PlanningState, limit: 
     const budget = availableBudget(state);
     const picked = review
       ? (task.assignedWorker && selectCrossReviewer(budget, task.assignedWorker))
-      : selectWorker(budget, task.kind, task.preferredWorker);
+      : pickWorker(state, budget, task.kind, task.preferredWorker);
     if (!picked) {
       const role = review ? 'cross-reviewer' : 'worker';
       state.skippedReasons.push(`task #${task.id}: no ${role} capacity left under dispatch caps`);
@@ -180,12 +185,39 @@ function planAutoScans(state: PlanningState, limit: number): (readonly [string, 
       continue;
     }
     if (!scanCooldownElapsed(project, now, options.scanCooldownHours ?? DEFAULT_SCAN_COOLDOWN_HOURS)) continue;
-    const picked = selectWorker(availableBudget(state), 'propose');
+    const picked = pickWorker(state, availableBudget(state), 'propose', null);
     if (!picked) break;
     scans.push([project.id, picked.worker]);
     reserveSlot(state, project.id, picked.worker);
   }
   return scans;
+}
+
+/** Tries the task's own worker or the configured preference alone, then any worker with room. */
+function pickWorker(state: PlanningState, budget: BudgetSummary, kind: TaskKind, taskWorker: WorkerName | null) {
+  const preferred = taskWorker ?? state.options.preferredWorker ?? null;
+  if (preferred) {
+    const others = new Set(WORKER_NAMES.filter((name) => name !== preferred));
+    const picked = selectWorker(budget, kind, preferred, others);
+    if (picked) return picked;
+  }
+  return selectWorker(budget, kind, taskWorker);
+}
+
+/** Moves every proposal of an enabled project to ready; returns the approved task ids. */
+export function autoApproveProposals(db: WorkDb, now: Date = new Date()): number[] {
+  const enabled = new Set(db.listProjects().filter((project) => project.enabled).map(({ id }) => id));
+  const approved: number[] = [];
+  for (const task of db.listTasks({ status: 'proposed' })) {
+    if (!enabled.has(task.projectId)) continue;
+    try {
+      db.approveTask(task.id, now);
+      approved.push(task.id);
+    } catch {
+      // Another process changed the task first; it is left as that process wrote it.
+    }
+  }
+  return approved;
 }
 
 function reserveSlot(state: PlanningState, projectId: string, worker: WorkerName): void {
@@ -200,7 +232,8 @@ function availableBudget(state: PlanningState): BudgetSummary {
     const cap = state.options.interactiveWorkers?.has(name)
       ? Math.min(worker.recommendedConcurrency, 1)
       : worker.recommendedConcurrency;
-    const blocked = worker.blocked || (state.runningPerWorker.get(name) ?? 0) >= cap;
+    const allowed = state.options.allowedWorkers?.has(name) ?? true;
+    const blocked = !allowed || worker.blocked || (state.runningPerWorker.get(name) ?? 0) >= cap;
     workers[name] = { ...worker, blocked, recommendedConcurrency: blocked ? 0 : cap };
   }
   return { ...state.budget, workers };

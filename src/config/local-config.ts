@@ -59,6 +59,13 @@ const localConfigSchema = z.object({
   agyModel: z.string().trim().min(1).max(100).optional(),
   workerAccounts: z.partialRecord(z.enum(WORKER_NAMES), z.string().regex(/^[a-z0-9][a-z0-9-]{0,31}$/)).optional(),
   pace: z.enum(PACES).optional(),
+  autoApprove: z.boolean().default(false),
+  workers: z.array(z.enum(WORKER_NAMES)).min(1)
+    .refine((list) => new Set(list).size === list.length, 'Expected each worker once').optional(),
+  preferredWorker: z.enum(WORKER_NAMES).optional(),
+  interactiveCap: z.boolean().default(true),
+}).refine((config) => !config.preferredWorker || !config.workers || config.workers.includes(config.preferredWorker), {
+  message: 'preferredWorker must be one of workers', path: ['preferredWorker'],
 });
 
 export const PACE_ENV = 'TABANE_WORK_PACE';
@@ -81,6 +88,14 @@ export interface LocalConfig {
   /** Pace of automatic dispatch; TABANE_WORK_PACE overrides the config file. */
   readonly pace: Pace;
   readonly paceSource: PaceSource;
+  /** Approve every proposal of an enabled project at each dispatch, without waiting for a person. */
+  readonly autoApprove: boolean;
+  /** Workers that dispatch may use; null allows all. */
+  readonly workers: readonly WorkerName[] | null;
+  /** Worker tried first for tasks without their own preferred worker, and for scans. */
+  readonly preferredWorker: WorkerName | null;
+  /** Limit a worker that is open in a terminal to one automatic task at a time. */
+  readonly interactiveCap: boolean;
 }
 
 export function defaultConfigPath(env: NodeJS.ProcessEnv = process.env): string {
@@ -150,5 +165,9 @@ export function loadLocalConfig(
     ...(parsed.agyModel === undefined ? {} : { agyModel: parsed.agyModel }),
     ...(parsed.workerAccounts === undefined ? {} : { workerAccounts: parsed.workerAccounts }),
     ...pace,
+    autoApprove: parsed.autoApprove,
+    workers: parsed.workers ?? null,
+    preferredWorker: parsed.preferredWorker ?? null,
+    interactiveCap: parsed.interactiveCap,
   };
 }

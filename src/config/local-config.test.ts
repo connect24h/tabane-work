@@ -138,6 +138,31 @@ describe('loadLocalConfig', () => {
     expect(() => loadLocalConfig(file, {})).toThrow(/pace/);
   });
 
+  it('reads the dispatch worker policy with safe defaults', () => {
+    const file = join(dir, 'config.json');
+    expect(loadLocalConfig(join(dir, 'missing.json'), {})).toMatchObject({
+      autoApprove: false, workers: null, preferredWorker: null, interactiveCap: true,
+    });
+
+    writeFileSync(file, JSON.stringify({
+      autoApprove: true, workers: ['claude', 'codex'], preferredWorker: 'claude', interactiveCap: false,
+    }));
+    expect(loadLocalConfig(file, {})).toMatchObject({
+      autoApprove: true, workers: ['claude', 'codex'], preferredWorker: 'claude', interactiveCap: false,
+    });
+
+    for (const bad of [
+      { workers: [] },
+      { workers: ['claude', 'claude'] },
+      { workers: ['gpt'] },
+      { workers: ['codex'], preferredWorker: 'claude' },
+      { autoApprove: 'yes' },
+    ]) {
+      writeFileSync(file, JSON.stringify(bad));
+      expect(() => loadLocalConfig(file, {}), JSON.stringify(bad)).toThrow();
+    }
+  });
+
   it('lets TABANE_WORK_PACE override the config file', () => {
     const file = join(dir, 'config.json');
     writeFileSync(file, JSON.stringify({ pace: 'turbo' }));

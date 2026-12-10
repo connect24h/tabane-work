@@ -156,6 +156,20 @@ describe('tabane-work CLI', () => {
     expect(exec(['task', 'list', '--json']).out).toContain('"status": "ready"');
   });
 
+  it('approves proposals at dispatch when autoApprove is on, but not in a dry run', () => {
+    vi.stubEnv('TABANE_WORK_STATE_DIR', join(dir, 'state'));
+    vi.stubEnv('TABANE_WORK_PACE', 'conserve');
+    writeFileSync(join(dir, 'config.json'), JSON.stringify({ autoApprove: true }));
+    exec(['project', 'add', '--id', 'demo', '--repo', gitRepo()]);
+    expect(exec(['task', 'propose', '--project', 'demo', '--title', 'Found by a scan']).code).toBe(0);
+    const status = () => (JSON.parse(exec(['task', 'list', '--json']).out) as { status: string }[])[0]?.status;
+
+    exec(['dispatch', '--dry-run']);
+    expect(status()).toBe('proposed');
+    expect(exec(['dispatch']).out.split('\n')[0]).toBe('auto-approved 1 proposals: #1');
+    expect(status()).toBe('ready');
+  });
+
   it('uses the locally configured navigation on the generated board', () => {
     writeFileSync(join(dir, 'config.json'), JSON.stringify({ boardLinks: [{ label: 'Usage', href: '../usage/' }] }));
     const htmlPath = join(dir, 'work.html');

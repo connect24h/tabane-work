@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_AUTONOMY } from '../domain/autonomy.ts';
 import { budgetPolicyForPace, evaluateBudget, WORKER_NAMES, type TabaneStatusOutput, type WorkerName } from '../domain/budget.ts';
 import { WorkDb } from '../store/work-db.ts';
-import { executeDispatchPlan, expireStaleLaunches, planDispatch, parseProposalsFromOutput, parseReviewVerdict, syncRunningTasks } from './dispatcher.ts';
+import { autoApproveProposals, executeDispatchPlan, expireStaleLaunches, planDispatch, parseProposalsFromOutput, parseReviewVerdict, syncRunningTasks } from './dispatcher.ts';
 
 import * as localRunner from './local-runner.ts';
 
@@ -1215,4 +1215,74 @@ it.each([
   } finally {
     vi.unstubAllEnvs();
   }
+});
+
+describe('worker policy and auto-approval', () => {
+  function addOpenTask(projectId: string, proposed = false) {
+    return db.createTask({
+      projectId, title: 'Open change', description: 'Original request',
+      kind: 'implement', category: 'feature', risk: 'medium', priority: 50,
+      proposed, preferredWorker: null, createdBy: 'auto-scan:codex',
+    }, NOW);
+  }
+  const claudeAndCodex = new Set<WorkerName>(['claude', 'codex']);
+
+  it('should use only the allowed workers for tasks, scans and cross-reviews', () => {
+    addProject('demo');
+    for (let i = 0; i < 8; i++) addOpenTask('demo');
+    const codexReview = taskInReview(dir, 'codex');
+    for (let i = 0; i < 4; i++) addProject(`scan-${i}`);
+    const plan = planDispatch(db, roomyBudget(), {
+      now: NOW, allowAutoScan: true, maxDispatch: 20, allowedWorkers: claudeAndCodex,
+    });
+
+    const used = [
+      ...plan.assignments.map(({ worker }) => worker),
+      ...plan.reviewAssignments.map(({ worker }) => worker),
+      ...Object.values(plan.autoScanWorkers ?? {}),
+    ];
+    expect(used.length).toBeGreaterThan(0);
+    expect(used).not.toContain('agy');
+    expect(plan.reviewAssignments.map(({ task, worker }) => [task.id, worker])).toEqual([[codexReview.id, 'claude']]);
+  });
+
+  it('should fill the preferred worker first and fall back when it is full', () => {
+    addProject('demo');
+    for (let i = 0; i < 8; i++) addOpenTask('demo');
+    const budget = roomyBudget();
+    const plan = planDispatch(db, budget, {
+      now: NOW, maxDispatch: 20, allowedWorkers: claudeAndCodex, preferredWorker: 'claude',
+    });
+
+    const workers = plan.assignments.map(({ worker }) => worker);
+    const claudeSlots = budget.workers.claude.recommendedConcurrency;
+    expect(claudeSlots).toBeGreaterThan(0);
+    expect(workers.slice(0, claudeSlots)).toEqual(Array(claudeSlots).fill('claude'));
+    expect(workers.slice(claudeSlots).length).toBeGreaterThan(0);
+    expect(new Set(workers.slice(claudeSlots))).toEqual(new Set(['codex']));
+  });
+
+  it('should keep a task-level worker ahead of the configured preference', () => {
+    addProject('demo');
+    const rework = addTask('demo', 'codex');
+    const plan = planDispatch(db, roomyBudget(), {
+      now: NOW, allowedWorkers: claudeAndCodex, preferredWorker: 'claude',
+    });
+
+    expect(plan.assignments.map(({ task, worker }) => [task.id, worker])).toEqual([[rework.id, 'codex']]);
+  });
+
+  it('should approve proposals of enabled projects only', () => {
+    addProject('demo');
+    addProject('off');
+    db.setProjectEnabled('off', false);
+    const proposal = addOpenTask('demo', true);
+    const disabled = addOpenTask('off', true);
+    const ready = addOpenTask('demo');
+
+    expect(autoApproveProposals(db, NOW)).toEqual([proposal.id]);
+    expect(db.getTask(proposal.id)?.status).toBe('ready');
+    expect(db.getTask(disabled.id)?.status).toBe('proposed');
+    expect(db.getTask(ready.id)?.status).toBe('ready');
+  });
 });
