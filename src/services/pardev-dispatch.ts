@@ -203,7 +203,7 @@ function launchReview(db: WorkDb, item: PlannedAssignment, ctx: LaunchContext): 
   try {
     db.markReviewRunning(task.id, { ...run, worker, expectedRound: task.reviewRounds }, ctx.now);
   } catch {
-    return null; // Another dispatcher already started this review.
+    return null; // The planned review or its project slot may already have been claimed.
   }
   try {
     if (!task.worktreePath) throw new Error(`Task #${task.id} has no implementation worktree`);

@@ -1171,6 +1171,40 @@ it('launches a task once when two dispatchers planned it concurrently', () => {
   }
 });
 
+it.each(['an implementation', 'another review'] as const)('leaves a planned review pending after %s fills the project slot', (occupant) => {
+  const { task, worktree } = prepareReviewFixture('codex');
+  db.upsertProject({ ...db.getProject('demo')!, concurrency: 1 });
+  const competingTask = occupant === 'an implementation' ? addTask('demo') : taskInReview(worktree);
+  const plan = planDispatch(db, roomyBudget(), { now: NOW, maxDispatch: 1 });
+  expect(plan.reviewAssignments.map((item) => item.task.id)).toEqual([task.id]);
+
+  const other = new WorkDb(join(dir, 'work.db'));
+  const runner = vi.spyOn(localRunner, 'startLocalWorker').mockImplementation(() => {});
+  try {
+    vi.stubEnv('PARDEV_BIN', undefined);
+    const run = { pardevRun: 'competing-run', pardevTask: `t${competingTask.id}` };
+    if (occupant === 'an implementation') {
+      expect(other.claimTask(competingTask.id, { ...run, worker: 'codex', orchestrator: 'test' }, NOW)).toBe(true);
+    } else {
+      other.markReviewRunning(competingTask.id, { ...run, worker: 'agy' }, NOW);
+    }
+    expect(db.countRunningTasksByProject('demo')).toBe(1);
+
+    const started = executeDispatchPlan(db, plan, { orchestrator: 'test', pardevHome: dir, stateDir: dir, now: NOW });
+
+    expect(runner).not.toHaveBeenCalled();
+    expect(started).toEqual([]);
+    expect(db.getTask(task.id)).toMatchObject({
+      status: 'review', reviewStatus: 'pending', reviewWorker: null, reviewPardevRun: null, reviewPardevTask: null,
+    });
+    expect(db.countRunningTasksByProject('demo')).toBe(1);
+  } finally {
+    runner.mockRestore();
+    vi.unstubAllEnvs();
+    other.close();
+  }
+});
+
 it.each([
   ['a deleted worktree', (path: string) => path],
   ['no recorded worktree', () => ''],

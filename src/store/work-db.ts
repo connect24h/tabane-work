@@ -733,6 +733,7 @@ export class WorkDb {
       .run(summary, at, at, id, claim.pardevRun, claim.pardevTask).changes === 1;
   }
 
+  /** Reserves the review and its project slot in the same SQLite update. */
   markReviewRunning(
     id: number,
     meta: ReviewRun & { readonly worker: WorkerName; readonly expectedRound?: number },
@@ -743,9 +744,12 @@ export class WorkDb {
         review_pardev_run = ?, review_pardev_task = ?, updated_at = ?
       WHERE id = ? AND status = 'review' AND review_status = 'pending'
         AND assigned_worker <> ? AND review_rounds = COALESCE(?, review_rounds)
+        AND (SELECT COUNT(*) FROM tasks AS other WHERE other.project_id = tasks.project_id
+          AND (other.status = 'running' OR (other.status = 'review' AND other.review_status = 'running')))
+          < (SELECT concurrency FROM projects WHERE projects.id = tasks.project_id)
       RETURNING *
     `).get(meta.worker, meta.pardevRun, meta.pardevTask, now.toISOString(), id, meta.worker, meta.expectedRound ?? null);
-    if (!updated) throw new Error(`Task #${id} is not pending review by ${meta.worker}`);
+    if (!updated) throw new Error(`Task #${id} could not reserve a review slot for ${meta.worker}`);
     return mapTask(updated);
   }
 
