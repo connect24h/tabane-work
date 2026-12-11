@@ -10,7 +10,12 @@ import {
   type TaskRisk,
 } from '../domain/autonomy.ts';
 import type { TaskKind, WorkerName } from '../domain/budget.ts';
+import { parseAllocation, type Allocation } from '../domain/allocation.ts';
+import { GOALS_SCHEMA_SQL, GoalStore } from './goals.ts';
 import { ensurePrivateDatabase } from './private-state.ts';
+import { PROJECT_SLOT_COUNT_SQL, SITE_ATTEMPTS_SCHEMA_SQL, SiteAttemptStore } from './site-attempts.ts';
+import { SITE_RESULTS_SCHEMA_SQL, SiteResultStore } from './site-results.ts';
+import { SITES_SCHEMA_SQL, SiteStore } from './sites.ts';
 
 export const TASK_STATUSES = [
   'proposed',
@@ -40,6 +45,8 @@ export interface ProjectRecord {
   readonly sourceManifest: string | null;
   readonly lastScannedAt: string | null;
   readonly focusedUntil: string | null;
+  /** Target shares of new work by bucket; set by `project allocate`, kept on import. */
+  readonly allocation: Allocation | null;
   readonly createdAt: string;
   readonly updatedAt: string;
 }
@@ -78,6 +85,8 @@ export interface TaskRecord {
   readonly worktreePath: string | null;
   /** Commit the implementation started from, resolved by the orchestrator at dispatch. */
   readonly baseCommit: string | null;
+  /** Project goal the task works toward, if any. */
+  readonly goalId: number | null;
   readonly resultSummary: string | null;
   readonly verificationSummary: string | null;
   readonly reviewStatus: ReviewStatus;
@@ -104,6 +113,8 @@ export interface CreateTaskInput {
   readonly proposed: boolean;
   readonly preferredWorker?: WorkerName | null;
   readonly createdBy: string;
+  /** Active goal of the same project. */
+  readonly goalId?: number | null;
 }
 
 export interface RunningMeta {
@@ -152,6 +163,7 @@ CREATE TABLE IF NOT EXISTS projects (
   source_manifest TEXT,
   last_scanned_at TEXT,
   focused_until TEXT,
+  allocation_json TEXT,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
@@ -174,6 +186,7 @@ CREATE TABLE IF NOT EXISTS tasks (
   branch TEXT,
   worktree_path TEXT,
   base_commit TEXT,
+  goal_id INTEGER REFERENCES goals(id) ON DELETE SET NULL,
   result_summary TEXT,
   verification_summary TEXT,
   review_status TEXT NOT NULL DEFAULT 'pending',
@@ -208,6 +221,7 @@ CREATE INDEX IF NOT EXISTS idx_tasks_project_status ON tasks(project_id, status)
 const COLUMN_MIGRATIONS = [
   ['PRAGMA table_info(projects)', [
     ['focused_until', 'ALTER TABLE projects ADD COLUMN focused_until TEXT'],
+    ['allocation_json', 'ALTER TABLE projects ADD COLUMN allocation_json TEXT'],
   ]],
   ['PRAGMA table_info(tasks)', [
     ['review_status', "ALTER TABLE tasks ADD COLUMN review_status TEXT NOT NULL DEFAULT 'pending'"],
@@ -217,6 +231,7 @@ const COLUMN_MIGRATIONS = [
     ['review_pardev_run', 'ALTER TABLE tasks ADD COLUMN review_pardev_run TEXT'],
     ['review_pardev_task', 'ALTER TABLE tasks ADD COLUMN review_pardev_task TEXT'],
     ['base_commit', 'ALTER TABLE tasks ADD COLUMN base_commit TEXT'],
+    ['goal_id', 'ALTER TABLE tasks ADD COLUMN goal_id INTEGER REFERENCES goals(id) ON DELETE SET NULL'],
   ]],
 ] as const;
 
@@ -269,6 +284,17 @@ function num(value: unknown): number {
   return typeof value === 'number' ? value : Number(value ?? 0);
 }
 
+/** A damaged stored allocation reads as none, so dispatch keeps running and `project allocate` can replace it. */
+function readAllocation(raw: unknown): Allocation | null {
+  const json = optStr(raw);
+  if (!json) return null;
+  try {
+    return parseAllocation(JSON.parse(json));
+  } catch {
+    return null;
+  }
+}
+
 function mapProject(row: Record<string, unknown>): ProjectRecord {
   const quietRaw = optStr(row.quiet_hours_json);
   return {
@@ -286,6 +312,7 @@ function mapProject(row: Record<string, unknown>): ProjectRecord {
     sourceManifest: optStr(row.source_manifest),
     lastScannedAt: optStr(row.last_scanned_at),
     focusedUntil: optStr(row.focused_until),
+    allocation: readAllocation(row.allocation_json),
     createdAt: str(row.created_at),
     updatedAt: str(row.updated_at),
   };
@@ -310,6 +337,7 @@ function mapTask(row: Record<string, unknown>): TaskRecord {
     branch: optStr(row.branch),
     worktreePath: optStr(row.worktree_path),
     baseCommit: optStr(row.base_commit),
+    goalId: row.goal_id === null || row.goal_id === undefined ? null : num(row.goal_id),
     resultSummary: optStr(row.result_summary),
     verificationSummary: optStr(row.verification_summary),
     reviewStatus: str(row.review_status) as ReviewStatus,
@@ -329,6 +357,10 @@ function mapTask(row: Record<string, unknown>): TaskRecord {
 export class WorkDb {
   private readonly db: DatabaseSync;
   private readonly protectedPaths: readonly string[];
+  readonly goals: GoalStore;
+  readonly sites: SiteStore;
+  readonly siteAttempts: SiteAttemptStore;
+  readonly siteResults: SiteResultStore;
 
   constructor(dbPath: string, protectedPaths: readonly string[] = []) {
     ensurePrivateDatabase(dbPath);
@@ -338,6 +370,14 @@ export class WorkDb {
     try {
       this.db.exec('PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
       this.db.exec(SCHEMA_SQL);
+      this.db.exec(GOALS_SCHEMA_SQL);
+      this.db.exec(SITES_SCHEMA_SQL);
+      this.db.exec(SITE_ATTEMPTS_SCHEMA_SQL);
+      this.db.exec(SITE_RESULTS_SCHEMA_SQL);
+      this.goals = new GoalStore(this.db);
+      this.sites = new SiteStore(this.db);
+      this.siteAttempts = new SiteAttemptStore(this.db, this);
+      this.siteResults = new SiteResultStore(this.db);
       migrateColumns(this.db);
     } catch (error) {
       this.db.close();
@@ -421,6 +461,15 @@ export class WorkDb {
     return updated;
   }
 
+  setProjectAllocation(id: string, allocation: Allocation | null, now: Date = new Date()): ProjectRecord {
+    const json = allocation === null ? null : JSON.stringify(parseAllocation(allocation));
+    const updated = this.db
+      .prepare('UPDATE projects SET allocation_json = ?, updated_at = ? WHERE id = ? RETURNING *')
+      .get(json, now.toISOString(), id);
+    if (!updated) throw new Error(`Project not found: ${id}`);
+    return mapProject(updated);
+  }
+
   setProjectFocus(id: string, untilIso: string | null, now: Date = new Date()): ProjectRecord {
     const until = untilIso === null ? null : z.iso.datetime({ offset: true }).parse(untilIso);
     const updated = this.db
@@ -438,6 +487,8 @@ export class WorkDb {
 
   createTask(input: CreateTaskInput, now: Date = new Date()): TaskRecord {
     if (!this.getProject(input.projectId)) throw new Error(`Unknown project: ${input.projectId}`);
+    const goalId = input.goalId ?? null;
+    if (goalId !== null) this.goals.assertLinkable(goalId, input.projectId);
     const initialStatus: TaskStatus = input.proposed ? 'proposed' : 'ready';
 
     const ts = now.toISOString();
@@ -445,8 +496,8 @@ export class WorkDb {
       .prepare(
         `INSERT INTO tasks (
           project_id, title, description, kind, category, risk, priority, status,
-          preferred_worker, created_by, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          preferred_worker, created_by, goal_id, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         input.projectId,
@@ -459,12 +510,22 @@ export class WorkDb {
         initialStatus,
         input.preferredWorker ?? null,
         input.createdBy,
+        goalId,
         ts,
         ts,
       );
     const created = this.getTask(Number(res.lastInsertRowid));
     if (!created) throw new Error('Failed to load task after insert');
     return created;
+  }
+
+  /** Links a task to an active goal of its project, or unlinks it with null. */
+  linkTaskToGoal(taskId: number, goalId: number | null, now: Date = new Date()): TaskRecord {
+    const task = this.getTask(taskId);
+    if (!task) throw new Error(`Task not found: ${taskId}`);
+    if (goalId !== null) this.goals.assertLinkable(goalId, task.projectId);
+    this.db.prepare('UPDATE tasks SET goal_id = ?, updated_at = ? WHERE id = ?').run(goalId, now.toISOString(), taskId);
+    return this.getTask(taskId)!;
   }
 
   getTask(id: number): TaskRecord | null {
@@ -499,16 +560,15 @@ export class WorkDb {
 
   countRunningTasksByProject(projectId: string): number {
     const row = this.db
-      .prepare(`SELECT COUNT(*) AS cnt FROM tasks WHERE project_id = ?
-        AND (status = 'running' OR (status = 'review' AND review_status = 'running'))`)
+      .prepare(`SELECT (${PROJECT_SLOT_COUNT_SQL}) AS cnt FROM projects AS project WHERE project.id = ?`)
       .get(projectId) as Record<string, unknown>;
-    return num(row.cnt);
+    return num(row?.cnt);
   }
 
   countRunningTasksByWorker(worker: WorkerName): number {
     const row = this.db
       .prepare(`SELECT COUNT(*) AS cnt FROM tasks
-        WHERE (assigned_worker = ? AND status = 'running')
+        WHERE (assigned_worker = ? AND status = 'running' AND COALESCE(orchestrator, '') NOT GLOB 'site:*')
            OR (review_worker = ? AND status = 'review' AND review_status = 'running')`)
       .get(worker, worker) as Record<string, unknown>;
     return num(row.cnt);
@@ -566,9 +626,8 @@ export class WorkDb {
           status = 'running', assigned_worker = ?, orchestrator = ?, pardev_run = ?, pardev_task = ?,
           started_at = ?, updated_at = ?
         WHERE id = ? AND status = 'ready'
-          AND (SELECT COUNT(*) FROM tasks AS other WHERE other.project_id = tasks.project_id
-            AND (other.status = 'running' OR (other.status = 'review' AND other.review_status = 'running')))
-            < (SELECT concurrency FROM projects WHERE projects.id = tasks.project_id)`)
+          AND (SELECT (${PROJECT_SLOT_COUNT_SQL}) < project.concurrency
+            FROM projects AS project WHERE project.id = tasks.project_id)`)
         .run(claim.worker, claim.orchestrator, claim.pardevRun, claim.pardevTask, ts, ts, id);
       this.db.exec('COMMIT');
       return result.changes === 1;

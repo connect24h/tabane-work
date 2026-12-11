@@ -22,6 +22,7 @@ export const TASK_CATEGORIES = [
   'dependency',
   'architecture',
   'ops',
+  'cost',
 ] as const;
 export type TaskCategory = (typeof TASK_CATEGORIES)[number];
 

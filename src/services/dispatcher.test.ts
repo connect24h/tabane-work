@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { devNull, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -1006,6 +1006,65 @@ it.each([false, true])('harvests auto-scan proposals only from the current run (
   expect(db.approveTask(task.id).status).toBe('ready');
 });
 
+it('passes active goals to the auto-scan and links proposals to them', () => {
+  prepareRepo();
+  addProject('other');
+  const goal = db.goals.add('demo', { title: 'Cut p95 latency', metric: 'p95 ms', target: 200 }, NOW);
+  const otherGoal = db.goals.add('other', { title: 'Other goal', metric: 'count' }, NOW);
+  const closed = db.goals.add('demo', { title: 'Closed goal', metric: 'count' }, NOW);
+  db.goals.close(closed.id, 'achieved', NOW);
+  const { fake } = fakePardev();
+  const plan = planDispatch(db, roomyBudget(), { now: NOW, allowAutoScan: true, interactiveWorkers: new Set(WORKER_NAMES) });
+  const scan = executeDispatchPlan(db, plan, { orchestrator: 'timer', pardevBin: fake, pardevHome: dir, stateDir: dir, now: NOW })
+    .find(({ taskId }) => db.getTask(taskId)?.projectId === 'demo')!;
+  const promptText = readdirSync(join(dir, 'prompts'), { recursive: true, withFileTypes: true })
+    .filter((entry) => entry.isFile())
+    .map((entry) => readFileSync(join(entry.parentPath, entry.name), 'utf8'))
+    .find((text) => text.includes('Improvement scan and task proposals (demo)'))!;
+  expect(promptText).toContain(`- #${goal.id} Cut p95 latency`);
+  expect(promptText).not.toContain('Other goal');
+  expect(promptText).not.toContain('Closed goal');
+
+  const meta = join(dir, scan.pardevRun, scan.pardevTask);
+  writeFileSync(join(meta, 'exit'), '0');
+  writeFileSync(join(meta, 'state'), 'done');
+  const base = { description: 'Evidence', category: 'test', risk: 'low', priority: 60 };
+  writeFileSync(join(meta, 'result.md'), JSON.stringify([
+    { ...base, title: 'Linked proposal', goalId: goal.id },
+    { ...base, title: 'Unlinked proposal' },
+    { ...base, title: 'Foreign goal proposal', goalId: otherGoal.id },
+    { ...base, title: 'Closed goal proposal', goalId: closed.id },
+    { ...base, title: 'Low priority proposal', priority: 10 },
+  ]));
+  syncRunningTasks(db, { pardevHome: dir, now: NOW });
+  const byTitle = (title: string) => db.listTasks().find((task) => task.title === title);
+  expect(byTitle('Linked proposal')).toMatchObject({ goalId: goal.id, priority: 60, status: 'proposed' });
+  expect(byTitle('Unlinked proposal')).toMatchObject({ goalId: null, priority: 40 });
+  expect(byTitle('Foreign goal proposal')).toMatchObject({ goalId: null, priority: 40 });
+  expect(byTitle('Closed goal proposal')).toMatchObject({ goalId: null, priority: 40 });
+  expect(byTitle('Low priority proposal')).toMatchObject({ goalId: null, priority: 1 });
+});
+
+it('keeps proposal priorities when the project has no active goal', () => {
+  prepareRepo();
+  const { fake } = fakePardev();
+  const plan = planDispatch(db, roomyBudget(), { now: NOW, allowAutoScan: true, interactiveWorkers: new Set(WORKER_NAMES) });
+  const [scan] = executeDispatchPlan(db, plan, { orchestrator: 'timer', pardevBin: fake, pardevHome: dir, stateDir: dir, now: NOW });
+  const meta = join(dir, scan!.pardevRun, scan!.pardevTask);
+  writeFileSync(join(meta, 'exit'), '0');
+  writeFileSync(join(meta, 'state'), 'done');
+  writeFileSync(join(meta, 'result.md'), JSON.stringify([
+    { title: 'Plain proposal', category: 'test', priority: 60, goalId: 99 },
+    { title: 'String goal proposal', category: 'test', priority: 60, goalId: '1' },
+    { title: 'Null goal proposal', category: 'test', priority: 60, goalId: null },
+    { title: 'Zero goal proposal', category: 'test', priority: 60, goalId: 0 },
+  ]));
+  syncRunningTasks(db, { pardevHome: dir, now: NOW });
+  // A malformed goalId must not discard the rest of the worker's proposals.
+  for (const title of ['Plain proposal', 'String goal proposal', 'Null goal proposal', 'Zero goal proposal'])
+    expect(db.listTasks().find((task) => task.title === title)).toMatchObject({ goalId: null, priority: 60 });
+});
+
 describe('untrusted worktree git metadata', () => {
   function plantedConfig(marker: string): string {
     const script = `${marker}.sh`;
@@ -1493,4 +1552,52 @@ describe('worker policy and auto-approval', () => {
     expect(db.getTask(disabled.id)?.status).toBe('proposed');
     expect(db.getTask(ready.id)?.status).toBe('ready');
   });
+
+  it('leaves the rework of site work for a person to approve', () => {
+    addProject('demo');
+    const token = db.sites.add({ id: 'lab', os: 'linux', workers: ['codex'], projects: ['demo'] }, NOW);
+    const auth = { id: 'lab', token };
+    const siteTask = addTask('demo');
+    db.siteAttempts.operate(auth, { action: 'heartbeat', freeDiskGb: 100 }, NOW);
+    const claim = db.siteAttempts.operate(auth, { action: 'claim' }, NOW);
+    if (claim.kind !== 'claimed') throw new Error(`claim failed: ${claim.kind}`);
+    const { attempt } = claim.claim;
+    const result = { status: 'succeeded' as const, branch: `tw/lab/${siteTask.id}-${attempt.id}`, commit: 'a'.repeat(40), summary: 'Done' };
+    db.siteAttempts.operate(auth, { action: 'result', id: attempt.id, generation: attempt.generation, result }, NOW);
+    const [pending] = db.siteResults.pending();
+    db.siteResults.apply(pending!, {
+      outcome: 'review', resultSummary: 'site lab: Done', verificationSummary: 'not run', worktreePath: null, baseCommit: null,
+    }, NOW);
+    const expectedRun = { pardevRun: 'review-run', pardevTask: 'r1' };
+    db.markReviewRunning(siteTask.id, { worker: 'claude', ...expectedRun }, NOW);
+    db.proposeTaskRework(siteTask.id, { reviewNotes: 'Fix the boundary', expectedRun }, NOW);
+    const proposal = addOpenTask('demo', true);
+
+    expect(autoApproveProposals(db, NOW)).toEqual([proposal.id]);
+    expect(db.getTask(siteTask.id)).toMatchObject({ status: 'proposed', reviewStatus: 'needs_fix' });
+    expect(db.approveTask(siteTask.id, NOW).status).toBe('ready');
+  });
+});
+
+it('should start the task of the bucket furthest below its allocation, then goal-linked tasks', () => {
+  db.upsertProject({
+    id: 'alloc', repoPath: join(dir, 'alloc'), defaultBranch: 'main', priority: 50, concurrency: 1,
+    testCommand: null, lintCommand: null, slackChannel: null, quietHours: null,
+    autonomy: DEFAULT_AUTONOMY, enabled: true, sourceManifest: null,
+  });
+  const make = (category: 'feature' | 'bugfix', priority: number, goalId?: number) => db.createTask({
+    projectId: 'alloc', title: 'Change', description: '', kind: 'implement', category, risk: 'medium', priority,
+    proposed: false, createdBy: 'user', ...(goalId === undefined ? {} : { goalId }),
+  }, NOW);
+  const started = (plan: ReturnType<typeof planDispatch>) => plan.assignments.map((a) => a.task.id);
+
+  make('feature', 90);
+  const bugfix = make('bugfix', 10);
+  db.setProjectAllocation('alloc', { feature: 0, maintenance: 100, cost: 0 }, NOW);
+  expect(started(planDispatch(db, roomyBudget(), { now: NOW }))).toEqual([bugfix.id]);
+
+  db.setProjectAllocation('alloc', null, NOW);
+  const goal = db.goals.add('alloc', { title: 'Faster reviews', metric: 'hours' }, NOW);
+  const linked = make('feature', 20, goal.id);
+  expect(started(planDispatch(db, roomyBudget(), { now: NOW }))).toEqual([linked.id]);
 });

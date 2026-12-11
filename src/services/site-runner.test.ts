@@ -1,0 +1,549 @@
+import { execFileSync } from 'node:child_process';
+import { EventEmitter, once } from 'node:events';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import type { Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { runCliCommand } from '../cli/main.ts';
+import { DEFAULT_AUTONOMY } from '../domain/autonomy.ts';
+import { WorkDb } from '../store/work-db.ts';
+import * as executables from './executable.ts';
+import * as limits from './limits.ts';
+import { createSiteApiServer } from './site-api.ts';
+import { createSiteClient } from './site-client.ts';
+import { loadSiteRunConfig } from './site-config.ts';
+import { assertSitePushRefspec } from './site-git.ts';
+import { runSite } from './site-runner.ts';
+
+const SITE_ID = 'fixture-site';
+const NOW = Date.parse('2026-12-11T04:00:00.000Z');
+const identity = { siteId: SITE_ID, taskId: 42, attemptId: '53ae8ad3-d51a-429f-aa14-92d754323894' };
+const allowedRefspec = `HEAD:refs/heads/tw/${SITE_ID}/42-${identity.attemptId}`;
+
+describe('site push refspec', () => {
+  it('allows exactly the attempt branch from HEAD', () => {
+    expect(() => assertSitePushRefspec(identity, [allowedRefspec])).not.toThrow();
+  });
+
+  it.each([
+    [], [`+${allowedRefspec}`], [allowedRefspec.slice(4)], ['HEAD:refs/heads/main'],
+    [allowedRefspec, allowedRefspec], ['--force', allowedRefspec], ['-f', allowedRefspec],
+    ['--force-with-lease', allowedRefspec], ['--force-if-includes', allowedRefspec],
+    [allowedRefspec.replace('/42-', '/43-')], [allowedRefspec.replace(SITE_ID, 'other-site')],
+    [allowedRefspec.replace('HEAD:', 'main:')], ['--all'], ['--tags'], [':'],
+  ].map((args) => ({ args })))('rejects $args', ({ args }) => {
+    expect(() => assertSitePushRefspec(identity, args)).toThrow('Invalid site push refspec');
+  });
+
+  it('rejects an unsafe branch identity even when the refspec matches it', () => {
+    expect(() => assertSitePushRefspec({ ...identity, siteId: '../fixture-site' },
+      [allowedRefspec.replace(SITE_ID, '../fixture-site')])).toThrow();
+  });
+});
+
+describe('site runner with the central API', () => {
+  let dir: string;
+  let repo: string;
+  let remote: string;
+  let configPath: string;
+  let dbPath: string;
+  let db: WorkDb;
+  let server: Server;
+  let now: Date;
+  let token: string;
+  let baseUrl: string;
+
+  function git(path: string, ...args: string[]): string {
+    return execFileSync('git', ['-C', path, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  }
+
+  function makeRepository(): string {
+    mkdirSync(repo);
+    mkdirSync(remote);
+    git(remote, 'init', '--bare', '--initial-branch=main');
+    git(repo, 'init', '--initial-branch=main');
+    git(repo, 'config', 'user.name', 'Fixture');
+    git(repo, 'config', 'user.email', 'fixture@example.invalid');
+    git(repo, 'remote', 'add', 'origin', remote);
+    writeFileSync(join(repo, 'tracked'), 'base branch\n');
+    git(repo, 'add', 'tracked');
+    git(repo, 'commit', '-m', 'Base');
+    const base = git(repo, 'rev-parse', 'HEAD');
+    git(repo, 'push', 'origin', 'HEAD:refs/heads/tw/base/demo');
+    git(repo, 'tag', '-a', 'fixture-tag', '-m', 'Local only');
+    writeFileSync(join(repo, 'tracked'), 'local main\n');
+    git(repo, 'commit', '-am', 'Local main');
+    writeFileSync(join(repo, 'tracked'), 'uncommitted main\n');
+    git(repo, 'config', 'push.followTags', 'true');
+    git(repo, 'config', 'remote.origin.mirror', 'true');
+    git(repo, 'config', 'remote.origin.push', 'HEAD:refs/heads/main');
+    return base;
+  }
+
+  function createTask(): number {
+    return db.createTask({
+      projectId: 'demo', title: 'Fixture', description: 'Details', kind: 'implement',
+      category: 'bugfix', risk: 'low', priority: 50, proposed: false, createdBy: 'user',
+    }, now).id;
+  }
+
+  function writeConfig(overrides: object = {}): void {
+    writeFileSync(configPath, JSON.stringify({
+      baseUrl, siteId: SITE_ID, worker: 'codex',
+      projects: { demo: { repoPath: 'project', testCommand: ['fixture-test', '--flag'] } },
+      ...overrides,
+    }));
+  }
+
+  function loadConfig() {
+    return loadSiteRunConfig(configPath, { TABANE_WORK_SITE_TOKEN: token });
+  }
+
+  function audit() {
+    const raw = new DatabaseSync(dbPath, { readOnly: true });
+    try {
+      return raw.prepare('SELECT action, detail FROM site_audit ORDER BY rowid').all();
+    } finally {
+      raw.close();
+    }
+  }
+
+  function interceptFetch(intercept: (path: string, init?: RequestInit) => Response | undefined) {
+    const fetch = globalThis.fetch;
+    return vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) =>
+      intercept(new URL(String(input)).pathname, init) ?? await fetch(input, init));
+  }
+
+  function editTracked({ cwd }: { cwd: string }): Promise<void> {
+    writeFileSync(join(cwd, 'tracked'), 'edit\n');
+    return Promise.resolve();
+  }
+
+  function recordRetryWait(waits: number[]) {
+    return async (ms: number, signal: AbortSignal) => {
+      if (ms === 1) await once(signal, 'abort');
+      else waits.push(ms);
+    };
+  }
+
+  function heartbeatTicks() {
+    const events = new EventEmitter();
+    const wait = async (_ms: number, signal: AbortSignal) => {
+      const tick = once(events, 'tick', { signal });
+      events.emit('waiting');
+      await tick;
+    };
+    return {
+      wait,
+      async advance(until: 'waiting' | Promise<unknown>) {
+        const next = until === 'waiting' ? once(events, 'waiting') : until;
+        events.emit('tick');
+        await next;
+      },
+    };
+  }
+
+  beforeEach(async () => {
+    dir = mkdtempSync(join(tmpdir(), 'site-run-fixture-'));
+    repo = join(dir, 'project');
+    remote = join(dir, 'remote');
+    configPath = join(dir, 'site.json');
+    dbPath = join(dir, 'work.db');
+    now = new Date(NOW);
+    db = new WorkDb(dbPath);
+    db.upsertProject({
+      id: 'demo', repoPath: repo, defaultBranch: 'main', priority: 50, concurrency: 1,
+      testCommand: null, lintCommand: null, slackChannel: null, quietHours: null,
+      autonomy: DEFAULT_AUTONOMY, enabled: true, sourceManifest: null,
+    }, now);
+    token = db.sites.add({ id: SITE_ID, os: 'linux', workers: ['codex', 'claude'], projects: ['demo'] }, now);
+    vi.spyOn(limits, 'measureFreeDisk').mockImplementation((path) => ({ path, freeBytes: 30 * 1024 ** 3 }));
+    server = createSiteApiServer({ openDb: () => new WorkDb(dbPath), now: () => now });
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    writeConfig();
+  });
+
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+    if (server?.listening) {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+    db?.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('checks in and exits after an empty --once claim', async () => {
+    vi.stubEnv('TABANE_WORK_SITE_TOKEN', token);
+    vi.stubEnv('TABANE_WORK_CONFIG', join(dir, 'unused-local-config.json'));
+    const write = vi.fn();
+    const rt = { stdout: { write }, stderr: { write }, dbPath: join(dir, 'missing', 'unused.db') };
+    expect(await runCliCommand(['site', 'run', '--once', '--config', configPath], rt)).toBe(0);
+    expect(db.sites.get(SITE_ID)).toMatchObject({ lastSeenAt: now.toISOString(), freeDiskGb: 30 });
+    expect(limits.measureFreeDisk).toHaveBeenCalledWith(tmpdir());
+    expect(audit().map((row) => row.action)).toEqual(['claim_empty']);
+    expect(write).not.toHaveBeenCalled();
+  });
+
+  it('backs off after two claim 503s, then accepts and completes a task', async () => {
+    makeRepository();
+    createTask();
+    const stop = new AbortController();
+    const waits: number[] = [];
+    const log = vi.fn((line: string) => { if (line.includes('work branch was pushed')) stop.abort(); });
+    let claims = 0;
+    interceptFetch((path) => {
+      if (path === '/v1/claim' && ++claims <= 2) return new Response(token, { status: 503 });
+    });
+    expect(await runSite(loadConfig(), {
+      signal: stop.signal, worker: editTracked, tests: async () => {},
+      wait: recordRetryWait(waits), heartbeatIntervalMs: 1, log,
+    })).toBe(0);
+    expect(claims).toBe(3);
+    expect(waits).toEqual([30_000, 60_000]);
+    expect(db.siteAttempts.list()[0]?.result?.status).toBe('succeeded');
+    expect(log).toHaveBeenCalledTimes(3);
+    expect(log.mock.calls[0]?.[0]).toContain('503');
+    expect(JSON.stringify(log.mock.calls)).not.toContain(token);
+  });
+
+  it('exits with code 1 after one claim 503 under --once', async () => {
+    const fetch = interceptFetch((path) => {
+      if (path === '/v1/claim') return new Response(token, { status: 503 });
+    });
+    const wait = vi.fn(async () => {});
+    const log = vi.fn();
+
+    expect(await runSite(loadConfig(), { once: true, wait, log })).toBe(1);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(wait).not.toHaveBeenCalled();
+    expect(log).toHaveBeenCalledOnce();
+    expect(JSON.stringify(log.mock.calls)).not.toContain(token);
+  });
+
+  it('completes the original attempt when its first claim response is lost', async () => {
+    makeRepository();
+    const taskId = createTask();
+    const stop = new AbortController();
+    const fetch = globalThis.fetch;
+    let originalId: string | undefined;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const response = await fetch(input, init);
+      if (new URL(String(input)).pathname === '/v1/claim' && originalId === undefined) {
+        await response.arrayBuffer();
+        originalId = db.siteAttempts.list()[0]?.id;
+        throw new Error('Fixture lost claim response');
+      }
+      return response;
+    });
+    const worker = vi.fn(editTracked);
+    const waits: number[] = [];
+
+    expect(await runSite(loadConfig(), {
+      signal: stop.signal, worker, tests: async () => {}, wait: recordRetryWait(waits), heartbeatIntervalMs: 1,
+      log: (line) => { if (line.includes('work branch was pushed')) stop.abort(); },
+    })).toBe(0);
+    expect(originalId).toBeTypeOf('string');
+    expect(waits).toEqual([30_000]);
+    expect(worker).toHaveBeenCalledOnce();
+    expect(db.siteAttempts.list()).toMatchObject([{ id: originalId, taskId, generation: 1, status: 'reported' }]);
+    expect(audit().map(({ action }) => action)).toContain('claim_resume');
+  });
+
+  it('caps the retry wait at five minutes when waiting heartbeats keep throwing', async () => {
+    const stop = new AbortController();
+    const fetch = interceptFetch(() => { throw new Error(token); });
+    const waits: number[] = [];
+    const wait = async (ms: number) => {
+      waits.push(ms);
+      if (waits.length === 6) stop.abort();
+    };
+    const log = vi.fn();
+
+    expect(await runSite(loadConfig(), { signal: stop.signal, wait, log })).toBe(0);
+    expect(waits).toEqual([30_000, 60_000, 120_000, 240_000, 300_000, 300_000]);
+    expect(fetch.mock.calls.map(([input]) => new URL(String(input)).pathname)).toEqual(
+      Array.from({ length: 6 }, () => '/v1/heartbeat'));
+    expect(log).toHaveBeenCalledTimes(6);
+    expect(JSON.stringify(log.mock.calls)).not.toContain(token);
+  });
+
+  it('works from the fetched base and reports the pushed commit with the current generation', async () => {
+    const base = makeRepository();
+    const taskId = createTask();
+    const client = createSiteClient(loadConfig());
+    await client.heartbeat(new AbortController().signal);
+    const response = await fetch(`${baseUrl}/v1/claim`, {
+      method: 'POST', body: '{}',
+      headers: { authorization: `Bearer ${token}`, 'x-tabane-site': SITE_ID, 'content-type': 'application/json' },
+    });
+    expect(response.status).toBe(200);
+    await response.arrayBuffer();
+    db.siteAttempts.release(db.siteAttempts.list()[0]!.id, now);
+    const worker = vi.fn(async ({ cwd }: { cwd: string }) => {
+      expect(readFileSync(join(cwd, 'tracked'), 'utf8')).toBe('base branch\n');
+      writeFileSync(join(cwd, 'tracked'), 'worker edit\n');
+    });
+    const tests = vi.fn(async ({ cwd, testCommand }: { cwd: string; testCommand: readonly string[] }) => {
+      expect(testCommand).toEqual(['fixture-test', '--flag']);
+      expect(readFileSync(join(cwd, 'tracked'), 'utf8')).toBe('worker edit\n');
+    });
+
+    expect(await runSite(loadConfig(), { once: true, worker, tests })).toBe(0);
+    expect(worker).toHaveBeenCalledOnce();
+    expect(tests).toHaveBeenCalledOnce();
+    const attempt = db.siteAttempts.list()[1]!;
+    const branch = `tw/${SITE_ID}/${taskId}-${attempt.id}`;
+    const commit = git(remote, 'rev-parse', `refs/heads/${branch}`);
+    expect(git(remote, 'rev-parse', `${commit}^`)).toBe(base);
+    expect(git(remote, 'show', `${commit}:tracked`)).toBe('worker edit');
+    expect(git(remote, 'for-each-ref', '--format=%(refname)')).toBe(
+      [`refs/heads/${branch}`, 'refs/heads/tw/base/demo'].sort().join('\n'));
+    expect(readFileSync(join(repo, 'tracked'), 'utf8')).toBe('uncommitted main\n');
+    expect(git(repo, 'worktree', 'list', '--porcelain').match(/^worktree /gm)).toHaveLength(1);
+    expect(attempt).toMatchObject({ generation: 2, status: 'reported', result: { status: 'succeeded', branch, commit } });
+    expect(audit().filter((row) => row.action === 'progress' || row.action === 'result').map((row) =>
+      JSON.parse(String(row.detail)))).toEqual([
+      { attemptId: attempt.id, generation: 2, note: 'Tests passed. Preparing to push.' },
+      { attemptId: attempt.id, generation: 2 },
+    ]);
+  });
+
+  it('reports a test failure without pushing or disclosing command errors', async () => {
+    makeRepository();
+    createTask();
+    const worker = async ({ cwd }: { cwd: string }) => writeFileSync(join(cwd, 'tracked'), 'edit\n');
+    const tests = async () => { throw new Error(token); };
+
+    expect(await runSite(loadConfig(), { once: true, worker, tests })).toBe(1);
+    expect(db.siteAttempts.list()[0]).toMatchObject({
+      status: 'reported', result: { status: 'failed', branch: '', commit: '', summary: 'Site tests failed.' },
+    });
+    expect(JSON.stringify(db.siteAttempts.list())).not.toContain(token);
+    expect(git(remote, 'for-each-ref', '--format=%(refname)')).toBe('refs/heads/tw/base/demo');
+  });
+
+  it.each(['codex', 'claude'] as const)('launches a fixture for %s with restricted flags and no site token', async (worker) => {
+    makeRepository();
+    createTask();
+    vi.stubEnv('TABANE_WORK_SITE_TOKEN', token);
+    const expected = worker === 'codex'
+      ? ['--sandbox', 'workspace-write', '--ask-for-approval', 'never']
+      : ['--restricted', '--strict-mcp-config', '--permission-mode', 'acceptEdits'];
+    const fixture = join(dir, 'fixture-worker');
+    writeFileSync(fixture, [
+      `#!${process.execPath}`,
+      "const fs = require('node:fs');",
+      `const expected = ${JSON.stringify(expected)};`,
+      "if (process.env.TABANE_WORK_SITE_TOKEN || !expected.every((arg) => process.argv.includes(arg))) process.exit(1);",
+      "if (!fs.readFileSync(0, 'utf8').includes('Details')) process.exit(2);",
+      "fs.writeFileSync('tracked', 'fixture worker edit');",
+    ].join('\n'), { mode: 0o700 });
+    const testScript = [
+      "const fs = require('node:fs');",
+      "if (process.env.TABANE_WORK_SITE_TOKEN || fs.readFileSync('tracked', 'utf8') !== 'fixture worker edit') process.exit(1);",
+    ].join('\n');
+    writeConfig({ worker, projects: { demo: { repoPath: 'project', testCommand: [process.execPath, '-e', testScript] } } });
+    const resolveExecutable = executables.resolveExecutable;
+    const executable = vi.spyOn(executables, 'resolveExecutable')
+      .mockImplementation((name) => name === 'codex' || name === 'claude' ? fixture : resolveExecutable(name));
+
+    try {
+      expect(await runSite(loadConfig(), { once: true })).toBe(0);
+      expect(db.siteAttempts.list()[0]?.result?.status).toBe('succeeded');
+      expect(db.getTask(db.siteAttempts.list()[0]!.taskId)?.assignedWorker).toBe(worker);
+    } finally {
+      executable.mockRestore();
+    }
+  });
+
+  it('renews the lease by heartbeat while the worker is still running', async () => {
+    makeRepository();
+    createTask();
+    const ticks = heartbeatTicks();
+    const worker = async ({ cwd }: { cwd: string }) => {
+      now = new Date(NOW + 4 * 60_000);
+      await ticks.advance('waiting');
+      expect(db.siteAttempts.list()[0]?.expiresAt).toBe(new Date(NOW + 14 * 60_000).toISOString());
+      now = new Date(NOW + 11 * 60_000);
+      writeFileSync(join(cwd, 'tracked'), 'edit after initial expiry\n');
+    };
+
+    expect(await runSite(loadConfig(), {
+      once: true, worker, tests: async () => {}, wait: ticks.wait,
+    })).toBe(0);
+    expect(db.siteAttempts.list()[0]?.result?.status).toBe('succeeded');
+  });
+
+  it('interrupts the worker and stops before pushing when a heartbeat is rejected', async () => {
+    makeRepository();
+    createTask();
+    const ticks = heartbeatTicks();
+    const worker = async ({ signal }: { signal: AbortSignal }) => {
+      db.sites.setStatus(SITE_ID, 'paused', now);
+      await ticks.advance(once(signal, 'abort'));
+    };
+    const tests = vi.fn();
+
+    await expect(runSite(loadConfig(), { once: true, worker, tests, wait: ticks.wait })).rejects.toThrow(/401/);
+    expect(tests).not.toHaveBeenCalled();
+    expect(git(remote, 'for-each-ref', '--format=%(refname)')).toBe('refs/heads/tw/base/demo');
+  });
+
+  it.each([503, 429])('completes the attempt after one running heartbeat returns %i', async (status) => {
+    makeRepository();
+    createTask();
+    let heartbeats = 0;
+    interceptFetch((path) => {
+      if (path === '/v1/heartbeat' && ++heartbeats === 2) return new Response(token, { status });
+    });
+    const ticks = heartbeatTicks();
+    let elapsed = 0;
+    const worker = async ({ cwd, signal }: { cwd: string; signal: AbortSignal }) => {
+      const next = once(signal, 'abort');
+      elapsed = 30_000;
+      await Promise.race([ticks.advance('waiting'), next]);
+      if (!signal.aborted) await editTracked({ cwd });
+    };
+
+    expect(await runSite(loadConfig(), {
+      once: true, worker, tests: async () => {}, wait: ticks.wait, nowMs: () => elapsed,
+    })).toBe(0);
+    expect(heartbeats).toBe(2);
+    expect(db.siteAttempts.list()[0]?.result?.status).toBe('succeeded');
+  });
+
+  it('retries a result after a fetch exception and a 503 with the same attempt ID and generation', async () => {
+    makeRepository();
+    createTask();
+    const client = createSiteClient(loadConfig());
+    const signal = new AbortController().signal;
+    await client.heartbeat(signal);
+    const previous = await client.claim(signal);
+    db.siteAttempts.release(previous!.attempt.id, now);
+    const reports: { path: string; body: unknown }[] = [];
+    interceptFetch((path, init) => {
+      if (!path.endsWith('/result')) return;
+      reports.push({ path, body: JSON.parse(String(init?.body)) });
+      if (reports.length === 1) throw new Error(token);
+      if (reports.length === 2) return new Response(token, { status: 503 });
+    });
+    const waits: number[] = [];
+    const log = vi.fn();
+
+    expect(await runSite(loadConfig(), {
+      once: true, worker: editTracked, tests: async () => {},
+      heartbeatIntervalMs: 1, wait: recordRetryWait(waits), log,
+    })).toBe(0);
+    const attempt = db.siteAttempts.list()[1]!;
+    expect(attempt).toMatchObject({ generation: 2, result: { status: 'succeeded' } });
+    expect(reports).toEqual(Array.from({ length: 3 }, () => ({
+      path: `/v1/attempts/${attempt.id}/result`, body: { ...attempt.result, generation: attempt.generation },
+    })));
+    expect(waits).toEqual([30_000, 60_000]);
+    expect(JSON.stringify(log.mock.calls)).not.toContain(token);
+  });
+
+  it('stops work and reports failure when the last heartbeat is older than the grace period', async () => {
+    makeRepository();
+    createTask();
+    let heartbeats = 0;
+    interceptFetch((path) => {
+      if (path === '/v1/heartbeat' && ++heartbeats > 1) return new Response(null, { status: 503 });
+    });
+    const ticks = heartbeatTicks();
+    let elapsed = 0;
+    const tests = vi.fn();
+    const worker = async ({ signal }: { signal: AbortSignal }) => {
+      const aborted = once(signal, 'abort');
+      elapsed = 30_000;
+      await Promise.race([ticks.advance('waiting'), aborted]);
+      elapsed = 50_001;
+      await ticks.advance(aborted);
+    };
+    const log = vi.fn();
+
+    expect(await runSite(loadConfig(), {
+      once: true, worker, tests, wait: ticks.wait, nowMs: () => elapsed, heartbeatGraceMs: 50_000, log,
+    })).toBe(1);
+    expect(heartbeats).toBe(2);
+    expect(tests).not.toHaveBeenCalled();
+    expect(log).toHaveBeenCalledWith(expect.stringContaining('grace period expired'));
+    expect(db.siteAttempts.list()[0]).toMatchObject({ status: 'reported', result: { status: 'failed' } });
+    expect(git(remote, 'for-each-ref', '--format=%(refname)')).toBe('refs/heads/tw/base/demo');
+  });
+
+  it('retries the same progress report before pushing', async () => {
+    makeRepository();
+    createTask();
+    const reports: { path: string; body: unknown }[] = [];
+    const refs: string[] = [];
+    interceptFetch((path, init) => {
+      if (!path.endsWith('/progress')) return;
+      refs.push(git(remote, 'for-each-ref', '--format=%(refname)'));
+      reports.push({ path, body: JSON.parse(String(init?.body)) });
+      if (reports.length === 1) return new Response(null, { status: 503 });
+    });
+    const waits: number[] = [];
+
+    expect(await runSite(loadConfig(), {
+      once: true, worker: editTracked, tests: async () => {},
+      heartbeatIntervalMs: 1, wait: recordRetryWait(waits),
+    })).toBe(0);
+    const attempt = db.siteAttempts.list()[0]!;
+    expect(reports).toEqual(Array.from({ length: 2 }, () => ({
+      path: `/v1/attempts/${attempt.id}/progress`,
+      body: { generation: attempt.generation, note: 'Tests passed. Preparing to push.' },
+    })));
+    expect(refs).toEqual(['refs/heads/tw/base/demo', 'refs/heads/tw/base/demo']);
+    expect(waits).toEqual([30_000]);
+    expect(attempt.result?.status).toBe('succeeded');
+  });
+
+  it('skips push and result on a progress conflict and polls for the next task', async () => {
+    makeRepository();
+    createTask();
+    const tests = async () => db.siteAttempts.release(db.siteAttempts.list()[0]!.id, now);
+    const stop = new AbortController();
+    let claims = 0;
+    const fetch = interceptFetch((path) => {
+      if (path === '/v1/claim' && ++claims === 2) { stop.abort(); return new Response(null, { status: 204 }); }
+    });
+    const log = vi.fn();
+
+    expect(await runSite(loadConfig(), { signal: stop.signal, worker: editTracked, tests, log })).toBe(0);
+    expect(git(remote, 'for-each-ref', '--format=%(refname)')).toBe('refs/heads/tw/base/demo');
+    expect(audit().map((row) => row.action)).toContain('progress_conflict');
+    expect(claims).toBe(2);
+    expect(fetch.mock.calls.filter(([input]) => String(input).endsWith('/progress'))).toHaveLength(1);
+    expect(fetch.mock.calls.filter(([input]) => String(input).endsWith('/result'))).toHaveLength(0);
+    expect(log).toHaveBeenCalledWith(expect.stringContaining('409'));
+  });
+
+  it('rejects a loose token file and reads a mode 0600 token file', () => {
+    const tokenPath = join(dir, 'access-token');
+    writeFileSync(tokenPath, `${token}\n`, { mode: 0o640 });
+    chmodSync(tokenPath, 0o640);
+    writeConfig({ tokenFile: 'access-token' });
+
+    expect(() => loadSiteRunConfig(configPath, {})).toThrow(/mode 0600/);
+    chmodSync(tokenPath, 0o600);
+    expect(loadSiteRunConfig(configPath, {}).token).toBe(token);
+  });
+
+  it('rejects malformed claims without including the response content in the exception', async () => {
+    const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({ task: token })));
+    try {
+      const claim = createSiteClient(loadConfig()).claim(new AbortController().signal);
+      await expect(claim).rejects.toThrow(/^Invalid site claim response\.$/);
+    } finally {
+      fetch.mockRestore();
+    }
+  });
+});

@@ -68,6 +68,13 @@ Review the worktree and tests before integrating changes. Merge, push and deploy
 New files are found with the ignore rules committed in the task's base commit, not the checkout's own `.gitignore` files, so a worker cannot hide them.
 More than 1,000 new files, more than 16 MiB of new content, or a nested Git repository fails the task before verification. Commit ignore rules for generated output to the default branch.
 `tabane-work cleanup` lists clean checkouts of finished tasks and their runner branches, and removes them after confirmation (`--yes` without a terminal).
+`tabane-work goal add --project <id> --title <title> --metric <metric>` records a project goal with an optional `--baseline`, `--target`, `--current` and `--due YYYY-MM-DD`.
+`goal update <id>` changes these values (`none` clears one), `goal close <id> achieved|dropped` ends the goal, and `goal list` shows active goals (`--status all` for every goal).
+Link a task to an active goal of its project with `task add --goal <id>` or `task link <id> <goal-id|none>`.
+The auto-scan prompt lists the project's active goals. A proposal that names one of them with `goalId` is linked to it; while the project has active goals, a proposal that names none gets 20 points less priority (at least 1) and is still kept.
+`tabane-work project allocate <id> --feature 50 --maintenance 30 --cost 20` sets the share of new work by kind, in whole percent adding up to 100 (`--clear` removes it, no options shows it).
+Categories `feature` and `architecture` count as feature work, `cost` as cost reduction and the rest as maintenance. Dispatch compares the starts of the last 7 days with these shares and starts a project's task from the kind furthest below its share first.
+Within a kind, tasks linked to an active goal go first. Projects keep their order by priority, and a project without an allocation or linked tasks is dispatched as before. Imports keep the allocation.
 It keeps checkouts with changes and branches that are not merged into the default branch.
 You can opt into a compatible external `pardev` executable with `PARDEV_BIN`.
 Tasks of kind `research`, `audit` and `review` use the built-in runner's read-only mode even when `PARDEV_BIN` is set.
@@ -82,6 +89,16 @@ The autonomy fields `local_commit`, `push_branch`, `open_pr`, `merge_pr`, `deplo
 | --- | --- |
 | `project add` | `--id` and `--repo` (required), `--branch` (default `main`), `--priority` (default 50), `--concurrency` (default 1), `--test`, `--lint`, `--paused` |
 | `project import` | `--dir` (default `manifestsDir`), `--disable <id,...>` to register those projects paused |
+| `site add <id>` | `--os <linux\|wsl\|macos>` and `--worker <name>` (required), `--project <id>` for a registered project, `--account <worker>=<label>`. Repeat `--worker`, `--project` and `--account` as needed. Prints the new token once. |
+| `site list` | `--json` |
+| `site pause <id>`, `site resume <id>` | Change the site's status. A paused site cannot authenticate. |
+| `site remove <id>` | `--yes` to skip confirmation. Required without a terminal. |
+| `site rotate-token <id>` | Replace the token and print the new value once. |
+| `site serve` | `--port N` (default `8787`). Serve the site API over HTTP on `127.0.0.1`. |
+| `site run` | Use `--once` for a single claim and `--config <path>` to select a site configuration file. |
+| `site sync` | `--json`. Publish `tw/base/<project>`, turn reported site results into review checkouts (site code is not run on the VPS) and delete the work branches of finished tasks. The rework of site work after a cross-review waits for `task approve`. |
+| `site attempt list` | `--json` |
+| `site attempt release <attempt-id>` | Return the task to `ready`. `--yes` skips confirmation and is required without a terminal. |
 | `task add`, `task propose` | `--project` and `--title` (required), `--desc`, `--kind` (default `implement`), `--category` (default `feature`), `--risk` (`low`, `medium` (default) or `high`), `--priority` (default 50), `--worker` (`claude`, `codex`, `agy` or `auto`) |
 | `task list` | `--project`, `--status` (`proposed`, `ready`, `running`, `review`, `done`, `rejected` or `failed`) |
 | `budget` | `--kind` (default `implement`), `--preferred <worker>` to favour that worker in the recommendation |
@@ -90,6 +107,38 @@ The autonomy fields `local_commit`, `push_branch`, `open_pr`, `merge_pr`, `deplo
 Kinds are `implement`, `research`, `verify`, `audit`, `design`, `review` and `propose`.
 Categories are `feature`, `bugfix`, `test`, `lint`, `typecheck`, `docs`, `refactor-safe`, `refactor`, `security`, `dependency`, `architecture` and `ops`.
 Most commands also accept `--json`.
+
+### Site API
+
+Send JSON with `Content-Type: application/json`, `Authorization: Bearer <token>` and `X-Tabane-Site: <id>`. The body limit is 64 KiB.
+
+| POST endpoint | JSON body and success response |
+| --- | --- |
+| `/v1/heartbeat` | Optional `freeDiskGb`. Updates the site's last-seen time and extends its running attempts by 10 minutes from receipt. Returns `204`. |
+| `/v1/claim` | Optional `baseRef`, recorded as `tw/base/<project>` by default. Returns `200` with the task and attempt, including its ID, generation and expiry, or `204` when no eligible task is available. |
+| `/v1/attempts/<id>/progress` | `generation` and `note`. Records the report time and audits the note. Returns `204`. |
+| `/v1/attempts/<id>/result` | `generation`, `status` (`succeeded` or `failed`), `branch`, `commit` and `summary` (up to 2,000 characters). Stores the result and returns `204`. |
+
+Attempts expire after 10 minutes without a heartbeat. The task stays `running` after expiry or a result report. To make it available again, use `site attempt release <attempt-id>`. Reports for a stale generation or a closed attempt return `409`. Attempt IDs from another site return `404`.
+
+### Running tasks at a site
+
+`site run` reads `$XDG_CONFIG_HOME/tabane-work/site.json`, using `~/.config` when `XDG_CONFIG_HOME` is unset.
+
+```json
+{
+  "baseUrl": "https://central.example.invalid",
+  "siteId": "site-example",
+  "worker": "codex",
+  "projects": {
+    "demo": { "repoPath": "../../repos/demo", "testCommand": ["pnpm", "test"] }
+  }
+}
+```
+
+Use the central API's HTTPS origin for `baseUrl`. Loopback HTTP is available for local testing. Select `codex` or `claude` as the worker. Point `repoPath` at a local repository root with an `origin` remote. Relative paths are resolved from the configuration file's directory.
+
+Set `TABANE_WORK_SITE_TOKEN` in the environment, or set `tokenFile` in the config to read a file with mode `0600`. The runner creates a temporary worktree from `tw/base/<project>` on `origin` and executes `testCommand` as an argument array. It pushes to the attempt's work branch after the tests pass.
 
 ## Configuration and state
 

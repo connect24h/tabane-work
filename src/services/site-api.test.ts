@@ -1,0 +1,478 @@
+import { once } from 'node:events';
+import { mkdtempSync, rmSync } from 'node:fs';
+import type { Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { Worker } from 'node:worker_threads';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { z } from 'zod';
+import { DEFAULT_AUTONOMY } from '../domain/autonomy.ts';
+import { evaluateBudget, type BudgetSummary, type TabaneStatusOutput, type TabaneWindow } from '../domain/budget.ts';
+import { WorkDb, type CreateTaskInput } from '../store/work-db.ts';
+import { expireStaleLaunches, planDispatch, syncRunningTasks } from './dispatcher.ts';
+import { createSiteApiServer } from './site-api.ts';
+
+const NOW = new Date('2026-12-11T04:00:00.000Z');
+const leaseEnd = (minutes: number) => new Date(NOW.getTime() + minutes * 60_000);
+const claimSchema = z.object({
+  task: z.strictObject({
+    id: z.number(), projectId: z.string(), title: z.string(), description: z.string(),
+    kind: z.string(), category: z.string(), risk: z.string(), assignedWorker: z.string(),
+  }),
+  attempt: z.strictObject({ id: z.string(), generation: z.number(), expiresAt: z.string() }),
+});
+const result = { status: 'succeeded', branch: 'topic/demo', commit: 'a'.repeat(40), summary: 'Finished' };
+function window(overrides: Partial<TabaneWindow> = {}): TabaneWindow {
+  return {
+    source: 'codex', window: '7d', usedPercent: 10, unusedPercent: 90, projectedPercent: 20,
+    elapsed: 0.5, level: 'ok', stale: false, observedAt: NOW.toISOString(), resetsAt: leaseEnd(60).toISOString(),
+    accountLabel: 'primary', ...overrides,
+  };
+}
+
+const budget: BudgetSummary = evaluateBudget({ windows: [window()], failures: [], warning: false }, NOW);
+
+type Identity = { id: string; token: string };
+
+function meetAtClaim(barrier: Int32Array): void {
+  // Both server threads stop just before the state-changing operation, with independent DB connections open.
+  if (Atomics.add(barrier, 0, 1) === 0) {
+    if (Atomics.wait(barrier, 0, 1, 4_000) === 'timed-out') throw new Error('Claim barrier timed out');
+  } else {
+    Atomics.notify(barrier, 0);
+  }
+}
+
+describe('site API over HTTP', () => {
+  let dir: string;
+  let path: string;
+  let db: WorkDb;
+  let server: Server;
+  let now: Date;
+  let a: Identity;
+  let b: Identity;
+  let clock: () => Date;
+  let windows: TabaneWindow[];
+  let minimum: number;
+
+  function project(id: string, options: { enabled?: boolean; concurrency?: number } = {}): void {
+    db.upsertProject({
+      id, repoPath: join(dir, id), defaultBranch: 'main', priority: 50, concurrency: options.concurrency ?? 1,
+      testCommand: null, lintCommand: null, slackChannel: null, quietHours: null,
+      autonomy: DEFAULT_AUTONOMY, enabled: options.enabled ?? true, sourceManifest: null,
+    }, NOW);
+  }
+
+  function task(priority = 50, projectId = 'demo', overrides: Partial<CreateTaskInput> = {}) {
+    return db.createTask({
+      projectId, title: 'Fixture', description: 'Details', kind: 'implement', category: 'bugfix',
+      risk: 'low', priority, proposed: false, createdBy: 'user', ...overrides,
+    }, NOW);
+  }
+
+  function site(id: string, projects = ['demo'], overrides: object = {}): Identity {
+    return { id, token: db.sites.add({ id, os: 'linux', workers: ['codex', 'claude'], projects, ...overrides }, NOW) };
+  }
+
+  function request(route: string, auth = a, args: RequestInit = {}): Promise<Response> {
+    return fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}${route}`, {
+      method: 'POST', body: JSON.stringify({}), ...args,
+      headers: { authorization: `Bearer ${auth.token}`, 'x-tabane-site': auth.id,
+        'content-type': 'application/json', ...args.headers },
+    });
+  }
+
+  function post(route: string, body: object, auth = a): Promise<Response> {
+    return request(route, auth, { body: JSON.stringify(body) });
+  }
+
+  async function heartbeat(auth = a, body: { freeDiskGb?: number | null } = { freeDiskGb: 30 }): Promise<void> {
+    expect((await post('/v1/heartbeat', body, auth)).status).toBe(204);
+  }
+
+  async function claim(auth = a, body = {}): Promise<z.infer<typeof claimSchema>> {
+    const response = await post('/v1/claim', body, auth);
+    expect(response.status).toBe(200);
+    return claimSchema.parse(await response.json());
+  }
+
+  function audit(): readonly Record<string, unknown>[] {
+    const raw = new DatabaseSync(path, { readOnly: true });
+    try {
+      return raw.prepare('SELECT ts, site_id, action, detail FROM site_audit ORDER BY rowid').all();
+    } finally {
+      raw.close();
+    }
+  }
+
+  async function concurrentClaims(barrier: Int32Array): Promise<number[]> {
+    const worker = new Worker(`
+      const { parentPort, workerData } = require('node:worker_threads');
+      const meetAtClaim = ${meetAtClaim.toString()};
+      Promise.all([import(workerData.api), import(workerData.store)]).then(([api, store]) => {
+        let reads = 0;
+        const server = api.createSiteApiServer({
+          openDb: () => new store.WorkDb(workerData.path),
+          readStatus: () => ({ windows: [], failures: [], warning: false }),
+          now: () => {
+            if (++reads === 2) meetAtClaim(workerData.barrier);
+            return new Date(workerData.now);
+          }
+        });
+        server.listen(0, '127.0.0.1', () => {
+          parentPort.once('message', async (auth) => {
+            try {
+              const response = await fetch('http://127.0.0.1:' + server.address().port + '/v1/claim', {
+                method: 'POST', body: '{}', headers: {
+                  'x-tabane-site': auth.id, authorization: 'Bearer ' + auth.token, 'content-type': 'application/json',
+                },
+              });
+              await response.arrayBuffer();
+              parentPort.postMessage(response.status);
+            } catch (error) {
+              process.nextTick(() => { throw error; });
+            }
+          });
+          parentPort.postMessage('ready');
+        });
+      }).catch((error) => { throw error; });
+    `, {
+      eval: true, execArgv: ['--experimental-strip-types'],
+      workerData: {
+        path, barrier, now: NOW.toISOString(), api: new URL('./site-api.ts', import.meta.url).href,
+        store: new URL('../store/work-db.ts', import.meta.url).href,
+      },
+    });
+    try {
+      await once(worker, 'message');
+      const second = once(worker, 'message');
+      worker.postMessage(b);
+      const [reply, statuses] = await Promise.all([post('/v1/claim', {}), second]);
+      await reply.arrayBuffer();
+      return [reply.status, z.number().parse(statuses[0])];
+    } finally {
+      await worker.terminate();
+    }
+  }
+
+  beforeEach(async () => {
+    dir = mkdtempSync(join(tmpdir(), 'tabane-site-api-'));
+    path = join(dir, 'work.db');
+    db = new WorkDb(path);
+    now = NOW;
+    clock = () => now;
+    project('demo');
+    a = site('site-a');
+    b = site('site-b');
+    windows = [window()];
+    minimum = 15;
+    server = createSiteApiServer({
+      openDb: () => new WorkDb(path), now: () => clock(),
+      readStatus: (): TabaneStatusOutput => ({ windows, failures: [], warning: false }),
+      get minFreeDiskGB() { return minimum; },
+    });
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    await heartbeat(a);
+    await heartbeat(b);
+  });
+
+  afterEach(async () => {
+    if (server?.listening) await new Promise<void>((resolve, reject) => {
+      server.close((error) => error ? reject(error) : resolve());
+    });
+    db?.close();
+    if (dir) rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('(1) gives one task to only one of two sites claiming concurrently on separate SQLite connections', async () => {
+    const candidate = task();
+    const barrier = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
+    let reads = 0;
+    clock = () => {
+      if (++reads === 2) meetAtClaim(barrier);
+      return NOW;
+    };
+
+    const statuses = await concurrentClaims(barrier);
+
+    expect(statuses.sort()).toEqual([200, 204]);
+    expect(Atomics.load(barrier, 0)).toBe(2);
+    expect(db.siteAttempts.list()).toMatchObject([{ taskId: candidate.id, generation: 1, status: 'running' }]);
+    expect(db.getTask(candidate.id)).toMatchObject({ status: 'running', assignedWorker: 'codex', orchestrator: /^site:site-[ab]$/ });
+  });
+
+  it('(2) keeps an expired task out of both site claims and VPS dispatch', async () => {
+    const candidate = task();
+    expect((await claim()).task.id).toBe(candidate.id);
+    const other = task();
+    expect(planDispatch(db, budget).assignments).toHaveLength(0);
+    now = leaseEnd(11);
+
+    expireStaleLaunches(db, { now, pardevHome: dir });
+    const next = planDispatch(db, budget, { now });
+    expect(next.assignments.map(({ task: planned }) => planned.id)).toEqual([other.id]);
+    expect(db.siteAttempts.list()).toMatchObject([{ taskId: candidate.id, status: 'expired' }]);
+    await heartbeat(b);
+    const nextClaim = await claim(b);
+    expect(nextClaim.task.id).toBe(other.id);
+    expect(await claim(b)).toEqual(nextClaim);
+    expect(db.getTask(candidate.id)?.status).toBe('running');
+  });
+
+  it('(3) audits stale generations and expired reports, returns 409, and preserves attempts and tasks', async () => {
+    const candidate = task();
+    const first = (await claim()).attempt;
+    now = leaseEnd(11);
+    await post('/v1/heartbeat', {});
+    const expired = db.siteAttempts.list();
+    const running = db.getTask(candidate.id);
+    expect((await post(`/v1/attempts/${first.id}/result`, { ...result, generation: 1 })).status).toBe(409);
+    expect(db.siteAttempts.list()).toEqual(expired);
+    expect(db.getTask(candidate.id)).toEqual(running);
+    db.siteAttempts.release(first.id, now);
+    const second = (await claim()).attempt;
+    expect(second.generation).toBe(2);
+    const attempts = db.siteAttempts.list();
+    const current = db.getTask(candidate.id);
+
+    for (const [id, generation] of [[first.id, 1], [second.id, 1]] as const) {
+      expect((await post(`/v1/attempts/${id}/progress`, { generation, note: 'old' })).status).toBe(409);
+    }
+
+    expect(db.siteAttempts.list()).toEqual(attempts);
+    expect(db.getTask(candidate.id)).toEqual(current);
+    const conflicts = audit().filter((row) => String(row.action).endsWith('_conflict'));
+    expect(conflicts.map((row) => JSON.parse(String(row.detail)))).toEqual([
+      { attemptId: first.id, generation: 1 }, { attemptId: first.id, generation: 1 },
+      { attemptId: second.id, generation: 1 },
+    ]);
+  });
+
+  it('(4) returns identical 401 responses for invalid, mismatched, paused or missing credentials', async () => {
+    db.sites.setStatus(b.id, 'paused', NOW);
+    const replies = await Promise.all([
+      post('/v1/claim', {}, { ...a, token: b.token }), post('/v1/claim', {}, { ...a, id: 'unknown-site' }),
+      post('/v1/claim', {}, b), request('/v1/claim', a, { headers: { authorization: '' } }),
+      request('/v1/claim', a, { headers: { 'x-tabane-site': '' } }),
+    ]);
+    const messages = await Promise.all(replies.map((reply) => reply.text()));
+
+    expect(replies.map((reply) => reply.status)).toEqual([401, 401, 401, 401, 401]);
+    expect(new Set(messages).size).toBe(1);
+    expect(audit().map(({ action }) => action)).toEqual(Array(5).fill('auth_failed'));
+    expect(JSON.stringify(audit())).not.toContain(a.token);
+    expect(JSON.stringify(audit())).not.toContain(b.token);
+  });
+
+  it('(5) leaves a site task running through syncRunningTasks and expireStaleLaunches despite stale pardev metadata', () => {
+    const candidate = task();
+    db.claimTask(candidate.id, {
+      worker: 'codex', orchestrator: 'site:fixture', pardevRun: 'run', pardevTask: 'task',
+    }, NOW);
+    const options = { now: leaseEnd(20), pardevHome: dir };
+
+    expect(syncRunningTasks(db, options)).toEqual([]);
+    expect(expireStaleLaunches(db, options)).toEqual([]);
+    expect(db.getTask(candidate.id)?.status).toBe('running');
+  });
+
+  it('(6) returns 404 for another site’s attempt, even if the generation is wrong', async () => {
+    task();
+    const { attempt } = await claim();
+    const before = db.siteAttempts.list();
+
+    expect((await post(`/v1/attempts/${attempt.id}/progress`, { generation: 99, note: 'test' }, b)).status).toBe(404);
+    expect((await post(`/v1/attempts/${attempt.id}/result`, { ...result, generation: 1 }, b)).status).toBe(404);
+    expect(db.siteAttempts.list()).toEqual(before);
+  });
+
+  it('enforces configured projects, concurrency, priority and id order', async () => {
+    project('paused', { enabled: false });
+    project('unlisted');
+    project('demo', { concurrency: 2 });
+    task(100, 'paused');
+    task(100, 'unlisted');
+    const vps = task(0);
+    const first = task(90);
+    const second = task(90);
+    task(60);
+    db.claimTask(vps.id, { worker: 'claude', orchestrator: 'cli', pardevRun: 'run', pardevTask: 'task' }, NOW);
+    const c = site('site-c', ['demo', 'paused']);
+
+    await heartbeat(c);
+    const reply = await claim(c, { baseRef: 'tw/custom' });
+    expect(reply.task).toEqual({
+      id: first.id, projectId: 'demo', title: 'Fixture', description: 'Details',
+      kind: 'implement', category: 'bugfix', risk: 'low', assignedWorker: 'codex',
+    });
+    expect(reply.attempt.expiresAt).toBe(leaseEnd(10).toISOString());
+    expect(db.siteAttempts.list()[0]?.baseRef).toBe('tw/custom');
+    expect(await claim(c)).toEqual(reply);
+    expect(db.claimTask(second.id, {
+      worker: 'agy', orchestrator: 'cli', pardevRun: 'run', pardevTask: 'other',
+    }, NOW)).toBe(false);
+    db.siteAttempts.release(reply.attempt.id, NOW);
+    db.markTaskDone(first.id, undefined, NOW);
+    expect((await claim(c)).task.id).toBe(second.id);
+    expect(db.siteAttempts.list()).toContainEqual(expect.objectContaining({ taskId: second.id, baseRef: 'tw/base/demo' }));
+  });
+
+  it('extends only its own running leases and records progress and result without changing the task', async () => {
+    project('demo', { concurrency: 2 });
+    task();
+    task();
+    const { attempt, task: claimed } = await claim();
+    const other = (await claim(b)).attempt;
+    now = leaseEnd(5);
+    expect((await post('/v1/heartbeat', { freeDiskGb: 1.5 })).status).toBe(204);
+    now = leaseEnd(6);
+    expect((await post('/v1/heartbeat', {})).status).toBe(204);
+    expect(db.sites.get(a.id)).toMatchObject({ freeDiskGb: 1.5, lastSeenAt: now.toISOString() });
+    expect(db.siteAttempts.list().find(({ id }) => id === other.id)?.expiresAt).toBe(leaseEnd(10).toISOString());
+    expect(audit().filter(({ action }) => action !== 'quota_unknown').map(({ action }) => action)).toEqual(['claim', 'claim']);
+    const snapshot = db.getTask(claimed.id);
+    now = leaseEnd(11);
+    const route = `/v1/attempts/${attempt.id}`;
+    expect((await post(`${route}/progress`, { generation: 1, note: `Working ${a.token}` })).status).toBe(204);
+    expect(audit().at(-1)).toMatchObject({ action: 'progress', detail: expect.stringContaining('Working [redacted]') });
+    expect(JSON.stringify(audit())).not.toContain(a.token);
+    expect(db.siteAttempts.list().find(({ id }) => id === attempt.id)).toMatchObject({
+      expiresAt: leaseEnd(16).toISOString(), lastReportAt: now.toISOString(), status: 'running',
+    });
+    now = leaseEnd(12);
+    expect((await post(`${route}/result`, { ...result, generation: 1 })).status).toBe(204);
+    expect(db.siteAttempts.list().find(({ id }) => id === attempt.id)).toMatchObject({
+      status: 'reported', result, lastReportAt: now.toISOString(),
+    });
+    expect(db.getTask(claimed.id)).toEqual(snapshot);
+    expect((await post(`${route}/result`, { ...result, generation: 1 })).status).toBe(409);
+  });
+
+  it('validates routes, media type, body size and JSON schemas and expires leases on every request', async () => {
+    task();
+    const { attempt } = await claim();
+    now = leaseEnd(11);
+    expect((await request('/unknown')).status).toBe(404);
+    expect(db.siteAttempts.list()[0]?.status).toBe('expired');
+    const get = await request('/v1/claim', a, { method: 'GET', body: null });
+    expect(get.status).toBe(405);
+    expect(get.headers.get('allow')).toBe('POST');
+    expect((await request('/v1/claim', a, { headers: { 'content-type': 'text/plain' } })).status).toBe(415);
+    expect((await request('/v1/claim', a, { body: ' '.repeat(65_537) })).status).toBe(413);
+    expect((await request('/v1/claim', a, { body: '{' })).status).toBe(400);
+    expect((await post('/v1/heartbeat', { freeDiskGb: -1 })).status).toBe(400);
+    expect((await post(`/v1/attempts/${attempt.id}/result`, { ...result, generation: 1, summary: '字'.repeat(2001) })).status).toBe(400);
+    expect((await post(`/v1/attempts/${attempt.id}/result`, { ...result, generation: 1, status: 'done' })).status).toBe(400);
+  });
+
+  it('returns the original running claim even when new work cannot be allocated', async () => {
+    project('demo', { concurrency: 2 });
+    const remote = site('site-retry', ['demo'], { accounts: { codex: 'primary' } });
+    await heartbeat(remote);
+    const first = task();
+    task(100, 'demo', { preferredWorker: 'claude' });
+    const original = await claim(remote, { worker: 'codex', baseRef: 'tw/original' });
+    windows = [];
+    minimum = 100;
+    now = leaseEnd(3);
+
+    expect(original.task.id).toBe(first.id);
+    expect(await claim(remote, { worker: 'codex', baseRef: 'tw/retry' })).toEqual(original);
+    expect(db.siteAttempts.list()).toMatchObject([{ id: original.attempt.id, baseRef: 'tw/original' }]);
+    expect(audit().at(-1)).toMatchObject({ action: 'claim_resume' });
+  });
+
+  it('skips non-implementation, rework and tasks incompatible with the site or requesting worker', async () => {
+    const research = task(100, 'demo', { kind: 'research' });
+    const rework = task(99);
+    const wrongSite = task(98, 'demo', { preferredWorker: 'agy' });
+    const wrongRunner = task(97, 'demo', { preferredWorker: 'codex' });
+    const eligible = task(10, 'demo', { preferredWorker: 'claude' });
+    const raw = new DatabaseSync(path);
+    try {
+      raw.prepare('UPDATE tasks SET review_rounds = ? WHERE id = ?').run(1, rework.id);
+    } finally {
+      raw.close();
+    }
+
+    expect((await claim(a, { worker: 'claude' })).task.id).toBe(eligible.id);
+    expect(db.getTask(eligible.id)?.assignedWorker).toBe('claude');
+    expect([research, rework, wrongSite, wrongRunner].map(({ id }) => db.getTask(id)?.status)).toEqual(Array(4).fill('ready'));
+    expect(audit().map(({ action }) => action)).toContain('quota_unknown');
+  });
+
+  it('requires recent heartbeats and disk readings at or above the configured minimum', async () => {
+    const candidate = task();
+    const remote = site('site-disk');
+    await heartbeat(remote, {});
+    expect((await post('/v1/claim', {}, remote)).status).toBe(204);
+    expect(audit().at(-1)).toMatchObject({ action: 'claim_low_disk' });
+    await heartbeat(remote, { freeDiskGb: 15 });
+    minimum = 16;
+    expect((await post('/v1/claim', {}, remote)).status).toBe(204);
+    expect(audit().at(-1)).toMatchObject({ action: 'claim_low_disk' });
+    await heartbeat(remote, { freeDiskGb: 30 });
+    await heartbeat(remote, { freeDiskGb: null });
+    expect((await post('/v1/claim', {}, remote)).status).toBe(204);
+    expect(audit().at(-1)).toMatchObject({ action: 'claim_low_disk' });
+    await heartbeat(remote, { freeDiskGb: 16 });
+    now = leaseEnd(3);
+    expect((await post('/v1/claim', {}, remote)).status).toBe(204);
+    expect(audit().at(-1)).toMatchObject({ action: 'claim_stale' });
+    await heartbeat(remote, { freeDiskGb: 16 });
+    now = leaseEnd(5);
+    expect((await claim(remote)).task.id).toBe(candidate.id);
+  });
+
+  it.each([
+    ['weekly hard stop', [{ usedPercent: 95 }]],
+    ['5h hard stop', [{}, { window: '5h', usedPercent: 90 }]],
+    ['stale quota', [{ stale: true }]],
+    ['unknown label', [{ accountLabel: 'different' }]],
+  ] satisfies [string, Partial<TabaneWindow>[]][])('blocks both sites sharing an account at %s', async (_reason, readings) => {
+    const shared = { workers: ['codex'], accounts: { codex: 'primary' } };
+    const first = site('site-first', ['demo'], shared);
+    const second = site('site-second', ['demo'], shared);
+    const candidate = task();
+    await heartbeat(first);
+    await heartbeat(second);
+    windows = readings.map(window).concat(window({ accountLabel: 'spare' }));
+
+    expect((await post('/v1/claim', {}, first)).status).toBe(204);
+    expect((await post('/v1/claim', {}, second)).status).toBe(204);
+    expect(audit().map(({ action }) => action)).toEqual(['claim_no_quota', 'claim_no_quota']);
+    expect(db.getTask(candidate.id)?.status).toBe('ready');
+    windows = [window({ usedPercent: 94 }), window({ window: '5h', usedPercent: 89 })];
+    expect((await claim(second)).task.id).toBe(candidate.id);
+  });
+
+  it('skips a higher-ranked task whose required worker lacks quota', async () => {
+    const remote = site('site-fallback', ['demo'], { accounts: { codex: 'primary', claude: 'secondary' } });
+    await heartbeat(remote);
+    windows = [window({ usedPercent: 95 }), window({ source: 'claude', accountLabel: 'secondary' })];
+    const blocked = task(90, 'demo', { preferredWorker: 'codex' });
+    const available = task(60);
+
+    expect((await claim(remote)).task).toMatchObject({ id: available.id, assignedWorker: 'claude' });
+    expect(db.getTask(blocked.id)?.status).toBe('ready');
+    expect(audit().map(({ action }) => action)).toEqual(['claim_no_quota', 'claim']);
+  });
+
+  it('follows VPS allocation shortfalls, active goals and priority in that order', async () => {
+    db.setProjectAllocation('demo', { feature: 60, maintenance: 40, cost: 0 }, NOW);
+    const goal = db.goals.add('demo', { title: 'Fixture goal', metric: 'Fixture metric' }, NOW);
+    const recent = task(0, 'demo', { category: 'feature' });
+    db.claimTask(recent.id, { worker: 'codex', orchestrator: 'cli', pardevRun: 'run', pardevTask: 'task' }, NOW);
+    db.markTaskDone(recent.id, undefined, NOW);
+    task(100, 'demo', { category: 'feature', goalId: goal.id });
+    task(90);
+    task(60, 'demo', { goalId: goal.id });
+    const expected = task(70, 'demo', { goalId: goal.id });
+
+    expect(planDispatch(db, budget, { now }).assignments[0]?.task.id).toBe(expected.id);
+    expect((await claim()).task.id).toBe(expected.id);
+  });
+});

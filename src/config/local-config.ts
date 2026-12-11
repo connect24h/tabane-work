@@ -145,6 +145,10 @@ export function defaultStateDir(env: NodeJS.ProcessEnv = process.env): string {
   return join(xdg, 'tabane');
 }
 
+export function defaultDbPath(env: NodeJS.ProcessEnv = process.env): string {
+  return env.TABANE_WORK_DB ?? join(defaultStateDir(env), 'work.db');
+}
+
 function envProtectedPaths(env: NodeJS.ProcessEnv): readonly string[] {
   const raw = env.TABANE_WORK_PROTECTED_PATHS;
   if (!raw) return [];

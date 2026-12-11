@@ -1,0 +1,157 @@
+import { createHash } from 'node:crypto';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { DEFAULT_AUTONOMY } from '../domain/autonomy.ts';
+import { WorkDb } from '../store/work-db.ts';
+import { runCli, type CliRuntime } from './main.ts';
+
+const NOW = new Date('2026-12-01T00:00:00.000Z');
+const ADD = ['add', 'demo-site', '--os', 'macos', '--worker', 'codex'];
+let dir: string;
+let dbPath: string;
+
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), 'tabane-work-site-cli-'));
+  dbPath = join(dir, 'work.db');
+  vi.stubEnv('TABANE_WORK_CONFIG', join(dir, 'config.json'));
+});
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+function exec(args: readonly string[], overrides: Partial<CliRuntime> = {}) {
+  let out = '';
+  let err = '';
+  const code = runCli(['site', ...args], {
+    stdout: { write: (s) => { out += s; } },
+    stderr: { write: (s) => { err += s; } },
+    now: () => NOW, dbPath, isInteractive: false, ...overrides,
+  });
+  return { code, out, err };
+}
+
+function registerProjects(ids: readonly string[]): void {
+  const db = new WorkDb(dbPath);
+  try {
+    for (const id of ids) {
+      db.upsertProject({
+        id, repoPath: join(dir, 'repo'), defaultBranch: 'main', priority: 50, concurrency: 1,
+        testCommand: null, lintCommand: null, slackChannel: null, quietHours: null,
+        autonomy: DEFAULT_AUTONOMY, enabled: true, sourceManifest: null,
+      }, NOW);
+    }
+  } finally {
+    db.close();
+  }
+}
+
+it('registers repeated options and exposes only public site data in both list formats', () => {
+  registerProjects(['demo', 'tools']);
+  const added = exec([...ADD, '--worker', 'claude', '--project', 'demo', '--project', 'tools',
+    '--account', 'codex=primary', '--account', 'claude=secondary']);
+  expect(added).toMatchObject({ code: 0, err: '', out: /^[A-Za-z0-9_-]{43}\n$/ });
+  const token = added.out.trim();
+  const hash = createHash('sha256').update(token).digest('hex');
+  const json = exec(['list', '--json']);
+  expect(JSON.parse(json.out)).toEqual([{
+    id: 'demo-site', os: 'macos', workers: ['codex', 'claude'], projects: ['demo', 'tools'],
+    accounts: { codex: 'primary', claude: 'secondary' }, status: 'active', freeDiskGb: null, lastSeenAt: null,
+    createdAt: NOW.toISOString(), updatedAt: NOW.toISOString(),
+  }]);
+  const plain = exec(['list']);
+  expect(plain.out).toMatch(/demo-site.*macos.*active/);
+  for (const result of [json, plain]) {
+    expect(result.code).toBe(0);
+    expect(result.out).not.toContain(token);
+    expect(result.out).not.toContain(hash);
+  }
+});
+
+it('renders stored text safely and keeps JSON values round-trippable', () => {
+  const label = 'demo\x1b[2J\u009b2J\u202e\n';
+  expect(exec([...ADD, '--account', `codex=${label}`]).code).toBe(0);
+  const plain = exec(['list']).out;
+  const json = exec(['list', '--json']).out;
+  expect(plain).toContain('demo\\x1b[2J\\x9b2J\\u202e\\n');
+  expect(JSON.parse(json)).toMatchObject([{ accounts: { codex: label } }]);
+  for (const output of [plain, json]) {
+    for (const char of ['\x1b', '\u009b', '\u202e']) expect(output).not.toContain(char);
+  }
+});
+
+it('rejects invalid CLI arguments without writing a site', () => {
+  for (const args of [
+    ['add', 'demo-site', '--os', 'wsl'], ['add', 'demo-site', '--worker', 'codex'],
+    [...ADD, '--worker', 'other'], [...ADD, '--project', 'missing'],
+    [...ADD, '--account', 'codex'], [...ADD, '--account', 'other=primary'],
+    [...ADD, '--account', 'codex='], ['list', 'extra'], ['pause', 'demo-site', 'extra'],
+  ]) expect(() => exec(args)).toThrow();
+  expect(JSON.parse(exec(['list', '--json']).out)).toEqual([]);
+});
+
+it('pauses, rotates and resumes a site through the CLI', () => {
+  const first = exec(ADD).out.trim();
+  expect(exec(['pause', 'demo-site']).code).toBe(0);
+  expect(JSON.parse(exec(['list', '--json']).out)).toMatchObject([{ status: 'paused' }]);
+  const rotated = exec(['rotate-token', 'demo-site']);
+  expect(rotated).toMatchObject({ code: 0, err: '', out: /^[A-Za-z0-9_-]{43}\n$/ });
+  expect(exec(['resume', 'demo-site']).code).toBe(0);
+  const db = new WorkDb(dbPath);
+  try {
+    expect(db.sites.verifySiteToken('demo-site', first)).toBe(false);
+    expect(db.sites.verifySiteToken('demo-site', rotated.out.trim())).toBe(true);
+  } finally {
+    db.close();
+  }
+});
+
+it('removes a site only with an interactive confirmation or explicit --yes', () => {
+  const confirm = vi.fn(() => false);
+  expect(exec(ADD).code).toBe(0);
+  expect(exec(['remove', 'demo-site'], { confirm })).toMatchObject({ code: 1, out: /--yes/ });
+  expect(confirm).not.toHaveBeenCalled();
+  expect(exec(['remove', 'demo-site'], { confirm, isInteractive: true }).code).toBe(1);
+  expect(confirm).toHaveBeenCalledWith(expect.stringMatching(/demo-site.*\[y\/N\]/));
+  expect(JSON.parse(exec(['list', '--json']).out)).toHaveLength(1);
+  expect(exec(['remove', 'demo-site'], { isInteractive: true, confirm: () => true }).code).toBe(0);
+  expect(JSON.parse(exec(['list', '--json']).out)).toEqual([]);
+  expect(exec(ADD).code).toBe(0);
+  expect(exec(['remove', 'demo-site', '--yes'], { confirm }).code).toBe(0);
+  expect(confirm).toHaveBeenCalledTimes(1);
+  expect(JSON.parse(exec(['list', '--json']).out)).toEqual([]);
+});
+
+it('lists site attempts and releases a task only after confirmation or --yes', () => {
+  registerProjects(['demo']);
+  const token = exec([...ADD, '--project', 'demo']).out.trim();
+  const db = new WorkDb(dbPath);
+  try {
+    const task = db.createTask({
+      projectId: 'demo', title: 'Fixture', description: '', kind: 'implement', category: 'feature',
+      risk: 'low', priority: 50, proposed: false, createdBy: 'user',
+    }, NOW);
+    const auth = { id: 'demo-site', token };
+    db.siteAttempts.operate(auth, { action: 'heartbeat', freeDiskGb: 30 }, NOW);
+    const reply = db.siteAttempts.operate(auth, { action: 'claim', worker: 'codex' }, NOW);
+    if (reply.kind !== 'claimed') throw new Error('No site attempt created');
+    const { id } = reply.claim.attempt;
+    const release = ['attempt', 'release', id];
+    expect(exec(['attempt', 'list']).out).toContain(id);
+    expect(JSON.parse(exec(['attempt', 'list', '--json']).out)).toMatchObject([{ id, status: 'running' }]);
+    expect(exec(release)).toMatchObject({ code: 1, out: /--yes/ });
+    const confirm = vi.fn(() => false);
+    expect(exec(release, { confirm, isInteractive: true }).code).toBe(1);
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining(id));
+    expect(db.getTask(task.id)?.status).toBe('running');
+    expect(exec([...release, '--yes']).code).toBe(0);
+    expect(db.getTask(task.id)).toMatchObject({ status: 'ready', assignedWorker: null, orchestrator: null, startedAt: null });
+    expect(db.siteAttempts.list()).toMatchObject([{ id, status: 'released' }]);
+    expect(() => exec([...release, '--yes'])).toThrow(/releasable/);
+  } finally {
+    db.close();
+  }
+});

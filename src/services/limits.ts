@@ -4,7 +4,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import type { WorkLimits } from '../config/local-config.ts';
 import type { ProjectRecord, TaskRecord } from '../store/work-db.ts';
 
-const BYTES_PER_GB = 1024 ** 3;
+export const BYTES_PER_GB = 1024 ** 3;
 
 /** Free space under the directory that holds worker checkouts, or why it could not be measured. */
 export type DiskReading =

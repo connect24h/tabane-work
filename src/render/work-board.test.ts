@@ -82,7 +82,7 @@ describe('renderWorkBoard', () => {
     const task = {
       id: 7, projectId: 'demo', title: 'Harmless title', kind: 'implement', category: 'docs', risk: 'low',
       priority: 50, preferredWorker: null, assignedWorker: null, orchestrator: null, pardevRun: null, pardevTask: null,
-      branch: null, worktreePath: null, baseCommit: null, resultSummary: null, verificationSummary: null,
+      branch: null, worktreePath: null, baseCommit: null, goalId: null, resultSummary: null, verificationSummary: null,
       reviewStatus: 'pending', reviewWorker: null, reviewNotes: null, reviewRounds: 0, reviewPardevRun: null,
       reviewPardevTask: null, createdBy: 'auto-scan:codex', createdAt: generatedAt.toISOString(),
       updatedAt: generatedAt.toISOString(), startedAt: null, finishedAt: null,
@@ -102,7 +102,7 @@ describe('renderWorkBoard', () => {
     const task = {
       id: 7, projectId: 'demo', title: 'Title', description: 'Request', kind: 'implement', category: 'docs', risk: 'low',
       priority: 50, preferredWorker: null, assignedWorker: null, orchestrator: null, pardevRun: null, pardevTask: null,
-      branch: null, worktreePath: null, baseCommit: null, resultSummary: null, verificationSummary: null,
+      branch: null, worktreePath: null, baseCommit: null, goalId: null, resultSummary: null, verificationSummary: null,
       reviewStatus: 'pending', reviewWorker: null, reviewNotes: null, reviewRounds: 0, reviewPardevRun: null,
       reviewPardevTask: null, createdBy: 'auto-scan:codex', createdAt: generatedAt.toISOString(),
       updatedAt: generatedAt.toISOString(), startedAt: null, finishedAt: null,
@@ -129,7 +129,7 @@ describe('renderWorkBoard', () => {
     const task = {
       id: 7, projectId: 'demo', title: 'Title', description: 'Request', kind: 'implement', category: 'docs', risk: 'low',
       priority: 50, preferredWorker: null, assignedWorker: null, orchestrator: null, pardevRun: null, pardevTask: null,
-      branch: null, worktreePath: null, baseCommit: null, resultSummary: null, verificationSummary: null,
+      branch: null, worktreePath: null, baseCommit: null, goalId: null, resultSummary: null, verificationSummary: null,
       reviewStatus: 'pending', reviewWorker: null, reviewNotes: null, reviewRounds: 0, reviewPardevRun: null,
       reviewPardevTask: null, createdBy: 'auto-scan:codex', createdAt: generatedAt.toISOString(),
       updatedAt: generatedAt.toISOString(), startedAt: null, finishedAt: null, status: 'proposed',
@@ -149,7 +149,7 @@ describe('renderWorkBoard', () => {
     const task = {
       id: 1, projectId: 'demo', title: 'Title', description: '', kind: 'implement', category: 'docs', risk: 'low',
       priority: 50, status: 'ready', preferredWorker: null, assignedWorker: null, orchestrator: null, pardevRun: null,
-      pardevTask: null, branch: null, worktreePath: null, baseCommit: null, resultSummary: null,
+      pardevTask: null, branch: null, worktreePath: null, baseCommit: null, goalId: null, resultSummary: null,
       verificationSummary: null, reviewStatus: 'pending', reviewWorker: null, reviewNotes: null, reviewRounds: 0,
       reviewPardevRun: null, reviewPardevTask: null, createdBy: 'manual', createdAt: '2026-12-05T00:36:00.000Z',
       updatedAt: generatedAt.toISOString(), startedAt: null, finishedAt: null,
@@ -202,7 +202,7 @@ describe('renderWorkBoard', () => {
     const task = {
       id: 1, projectId: 'demo', title: 'Title', description: 'Request body', kind: 'implement', category: 'docs',
       risk: 'low', priority: 80, status: 'proposed', preferredWorker: null, assignedWorker: null, orchestrator: null,
-      pardevRun: null, pardevTask: null, branch: null, worktreePath: null, baseCommit: null, resultSummary: null,
+      pardevRun: null, pardevTask: null, branch: null, worktreePath: null, baseCommit: null, goalId: null, resultSummary: null,
       verificationSummary: null, reviewStatus: 'pending', reviewWorker: null, reviewNotes: null, reviewRounds: 0,
       reviewPardevRun: null, reviewPardevTask: null, createdBy: 'manual', createdAt: '2026-12-05T00:36:00.000Z',
       updatedAt: generatedAt.toISOString(), startedAt: null, finishedAt: null,
@@ -210,7 +210,7 @@ describe('renderWorkBoard', () => {
     const project = {
       id: 'demo', repoPath: '/srv/demo', defaultBranch: 'main', priority: 50, concurrency: 1, testCommand: null,
       lintCommand: null, slackChannel: null, quietHours: null, autonomy: DEFAULT_AUTONOMY, enabled: true,
-      sourceManifest: null, lastScannedAt: null, focusedUntil: '2026-12-05T04:00:00.000Z',
+      sourceManifest: null, lastScannedAt: null, focusedUntil: '2026-12-05T04:00:00.000Z', allocation: null,
       createdAt: generatedAt.toISOString(), updatedAt: generatedAt.toISOString(),
     } as const;
     const weekly: TabaneWindow = {

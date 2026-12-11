@@ -1,0 +1,346 @@
+import { randomUUID } from 'node:crypto';
+import type { DatabaseSync } from 'node:sqlite';
+import { z } from 'zod';
+import { DEFAULT_WORK_LIMITS } from '../config/local-config.ts';
+import { TASK_CATEGORIES, TASK_RISKS } from '../domain/autonomy.ts';
+import { TASK_KINDS, WORKER_NAMES, type WorkerName } from '../domain/budget.ts';
+import { orderReadyTasks } from '../services/allocation.ts';
+import type { SiteRecord } from './sites.ts';
+import type { TaskRecord, WorkDb } from './work-db.ts';
+
+export const SITE_ATTEMPTS_SCHEMA_SQL = `
+CREATE TABLE IF NOT EXISTS site_attempts (
+  id TEXT PRIMARY KEY NOT NULL,
+  task_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+  site_id TEXT NOT NULL,
+  generation INTEGER NOT NULL CHECK (generation > 0),
+  base_ref TEXT NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('running', 'expired', 'reported', 'released')),
+  claimed_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  last_report_at TEXT,
+  result_json TEXT,
+  UNIQUE (task_id, generation)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_site_attempts_active_task ON site_attempts(task_id) WHERE status = 'running';
+CREATE INDEX IF NOT EXISTS idx_site_attempts_active_site ON site_attempts(site_id) WHERE status = 'running';
+CREATE INDEX IF NOT EXISTS idx_site_attempts_active_expiry ON site_attempts(expires_at) WHERE status = 'running';
+
+CREATE TABLE IF NOT EXISTS site_audit (
+  ts TEXT NOT NULL,
+  site_id TEXT,
+  action TEXT NOT NULL,
+  detail TEXT NOT NULL
+);
+`;
+
+// VPS launches and reviews use task state. A site task only occupies a slot while its lease is running.
+export const PROJECT_SLOT_COUNT_SQL = `
+  (SELECT COUNT(*) FROM tasks AS local WHERE local.project_id = project.id
+    AND ((local.status = 'running' AND COALESCE(local.orchestrator, '') NOT GLOB 'site:*')
+      OR (local.status = 'review' AND local.review_status = 'running')))
+  + (SELECT COUNT(*) FROM site_attempts AS attempt JOIN tasks AS remote ON remote.id = attempt.task_id
+    WHERE remote.project_id = project.id AND attempt.status = 'running')
+`;
+
+const LEASE_MS = 10 * 60_000;
+const HEARTBEAT_MAX_AGE_MS = 2 * 60_000;
+export const siteAttemptIdSchema = z.uuidv4();
+export const siteClaimSchema = z.strictObject({
+  baseRef: z.string().min(1).optional(),
+  worker: z.enum(WORKER_NAMES).optional(),
+});
+export const siteHeartbeatSchema = z.strictObject({ freeDiskGb: z.number().nonnegative().nullish() });
+const generation = z.number().int().positive();
+export const siteProgressSchema = z.strictObject({ generation, note: z.string() });
+const resultSchema = z.strictObject({
+  status: z.enum(['succeeded', 'failed']),
+  branch: z.string(),
+  commit: z.string(),
+  summary: z.string().refine((text) => [...text].length <= 2_000),
+});
+export const siteResultSchema = resultSchema.extend({ generation });
+
+const claimedTaskSchema = z.object({
+  id: z.number().int(), projectId: z.string(), title: z.string(), description: z.string(),
+  kind: z.enum(TASK_KINDS), category: z.enum(TASK_CATEGORIES), risk: z.enum(TASK_RISKS),
+  assignedWorker: z.enum(WORKER_NAMES).nullish(),
+});
+const attemptRowSchema = z.object({
+  id: siteAttemptIdSchema, task_id: z.number().int(), site_id: z.string(), generation,
+  base_ref: z.string(), status: z.enum(['running', 'expired', 'reported', 'released']),
+  claimed_at: z.string(), expires_at: z.string(), last_report_at: z.string().nullable(),
+  result_json: z.string().nullable(),
+});
+
+export const siteClaimReplySchema = z.strictObject({
+  task: claimedTaskSchema.extend({ id: z.int().positive() }),
+  attempt: z.strictObject({ id: siteAttemptIdSchema, generation, expiresAt: z.iso.datetime() }),
+});
+export type SiteClaim = z.infer<typeof siteClaimReplySchema>;
+
+export interface SiteClaimPolicy {
+  readonly minFreeDiskGB: number;
+  readonly hasQuota: (worker: WorkerName, label: string, now: Date) => boolean;
+}
+
+type ClaimOperation = z.infer<typeof siteClaimSchema> & {
+  readonly action: 'claim';
+  readonly policy?: SiteClaimPolicy;
+};
+
+type ClaimCandidate =
+  | { readonly task: TaskRecord; readonly worker: WorkerName; readonly skippedForQuota: boolean }
+  | { readonly action: 'claim_empty' | 'claim_no_quota' };
+
+type ClaimData = Pick<WorkDb, 'sites' | 'goals' | 'getTask' | 'listTasks' | 'listProjects'>;
+
+type SiteResult = z.infer<typeof resultSchema>;
+type Report = { readonly id: string; readonly generation: number } & (
+  | { readonly action: 'progress'; readonly note: string }
+  | { readonly action: 'result'; readonly result: SiteResult }
+);
+export type SiteOperation =
+  | ClaimOperation
+  | { readonly action: 'heartbeat'; readonly freeDiskGb?: number | null | undefined }
+  | Report;
+
+export type SiteOperationReply = { readonly kind: 'claimed'; readonly claim: SiteClaim }
+  | { readonly kind: 'empty' | 'ok' | 'unauthorized' | 'not-found' | 'conflict' };
+
+export interface SiteCredentials {
+  readonly id: string;
+  readonly token: string;
+}
+
+interface AuditEntry {
+  readonly siteId: string | null;
+  readonly action: string;
+  readonly detail?: { readonly attemptId: string; readonly generation: number; readonly note?: string };
+}
+
+function mapAttempt(row: Record<string, unknown>) {
+  const attempt = attemptRowSchema.parse(row);
+  return {
+    id: attempt.id, taskId: attempt.task_id, siteId: attempt.site_id, generation: attempt.generation,
+    baseRef: attempt.base_ref, status: attempt.status, claimedAt: attempt.claimed_at, expiresAt: attempt.expires_at,
+    lastReportAt: attempt.last_report_at,
+    result: attempt.result_json === null ? null : resultSchema.parse(JSON.parse(attempt.result_json)),
+  };
+}
+
+function expiresAt(now: Date): string {
+  return new Date(now.getTime() + LEASE_MS).toISOString();
+}
+
+export class SiteAttemptStore {
+  private readonly db: DatabaseSync;
+  private readonly work: ClaimData;
+
+  constructor(db: DatabaseSync, work: ClaimData) {
+    this.db = db;
+    this.work = work;
+  }
+
+  list(): readonly ReturnType<typeof mapAttempt>[] {
+    return this.db.prepare('SELECT * FROM site_attempts ORDER BY task_id, generation').all().map(mapAttempt);
+  }
+
+  expire(now: Date): void {
+    this.db.prepare("UPDATE site_attempts SET status = 'expired' WHERE status = 'running' AND expires_at <= ?")
+      .run(now.toISOString());
+  }
+
+  audit(entry: AuditEntry, now: Date): void {
+    this.db.prepare('INSERT INTO site_audit (ts, site_id, action, detail) VALUES (?, ?, ?, ?)')
+      .run(now.toISOString(), entry.siteId, entry.action, JSON.stringify(entry.detail ?? {}));
+  }
+
+  operate(auth: SiteCredentials, operation: SiteOperation, now: Date): SiteOperationReply {
+    return this.write(() => {
+      this.expire(now);
+      if (!this.work.sites.verifySiteToken(auth.id, auth.token)) {
+        this.audit({ siteId: auth.id, action: 'auth_failed' }, now);
+        return { kind: 'unauthorized' };
+      }
+      switch (operation.action) {
+        case 'claim':
+          return this.claim(auth.id, operation, now);
+        case 'heartbeat':
+          this.heartbeat(auth.id, operation.freeDiskGb, now);
+          return { kind: 'ok' };
+        default:
+          return this.report(auth.id, operation, now);
+      }
+    });
+  }
+
+  release(id: string, now: Date): void {
+    this.write(() => {
+      const attempt = this.latestAttempt(id);
+      if (!attempt || attempt.status === 'released') throw new Error('No releasable site attempt with that ID.');
+      const updated = this.db.prepare(`
+        UPDATE tasks SET status = 'ready', assigned_worker = NULL, orchestrator = NULL,
+          pardev_run = NULL, pardev_task = NULL, started_at = NULL, updated_at = ?
+        WHERE id = ? AND status = 'running' AND orchestrator = ?
+      `).run(now.toISOString(), attempt.taskId, `site:${attempt.siteId}`);
+      if (updated.changes !== 1) throw new Error('The task is no longer held by that site attempt.');
+      this.db.prepare("UPDATE site_attempts SET status = 'released' WHERE id = ?").run(id);
+      this.audit({ siteId: attempt.siteId, action: 'release', detail: { attemptId: id, generation: attempt.generation } }, now);
+    });
+  }
+
+  private write<T>(operation: () => T): T {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const result = operation();
+      this.db.exec('COMMIT');
+      return result;
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  private claim(siteId: string, operation: ClaimOperation, now: Date): SiteOperationReply {
+    const resumed = this.resumeClaim(siteId, now);
+    if (resumed) return resumed;
+    const site = this.work.sites.get(siteId);
+    if (!site) throw new Error('The authenticated site is missing.');
+    const age = site.lastSeenAt === null ? Infinity : now.getTime() - Date.parse(site.lastSeenAt);
+    const minimum = operation.policy?.minFreeDiskGB ?? DEFAULT_WORK_LIMITS.minFreeDiskGB;
+    if (site.freeDiskGb === null || site.freeDiskGb < minimum) {
+      this.audit({ siteId, action: 'claim_low_disk' }, now);
+      return { kind: 'empty' };
+    }
+    if (!(age >= 0 && age <= HEARTBEAT_MAX_AGE_MS)) {
+      this.audit({ siteId, action: 'claim_stale' }, now);
+      return { kind: 'empty' };
+    }
+    const candidate = this.pickCandidate(site, operation, now);
+    if ('action' in candidate) {
+      this.audit({ siteId, action: candidate.action }, now);
+      return { kind: 'empty' };
+    }
+    if (candidate.skippedForQuota) this.audit({ siteId, action: 'claim_no_quota' }, now);
+    const { task, worker } = candidate;
+    const attempt = this.startAttempt({ siteId, task, worker, baseRef: operation.baseRef }, now);
+    if (site.accounts[worker] === undefined) {
+      this.audit({ siteId, action: 'quota_unknown', detail: { attemptId: attempt.id, generation: attempt.generation } }, now);
+    }
+    return { kind: 'claimed', claim: { task: claimedTaskSchema.parse({ ...task, assignedWorker: worker }), attempt } };
+  }
+
+  private resumeClaim(siteId: string, now: Date): SiteOperationReply | null {
+    const row = this.db.prepare(`
+      SELECT * FROM site_attempts WHERE site_id = ? AND status = 'running'
+      ORDER BY claimed_at, id LIMIT 1
+    `).get(siteId);
+    if (!row) return null;
+    const { id, taskId, generation, expiresAt } = mapAttempt(row);
+    const task = claimedTaskSchema.parse(this.work.getTask(taskId));
+    this.audit({ siteId, action: 'claim_resume', detail: { attemptId: id, generation } }, now);
+    return { kind: 'claimed', claim: { task, attempt: { id, generation, expiresAt } } };
+  }
+
+  private pickCandidate(site: SiteRecord, operation: ClaimOperation, now: Date): ClaimCandidate {
+    const workers = site.workers.filter((worker) => operation.worker === undefined || worker === operation.worker);
+    if (workers.length === 0) return { action: 'claim_empty' };
+    const eligible = new Set(this.db.prepare(`
+      SELECT task.id
+      FROM tasks AS task JOIN projects AS project ON project.id = task.project_id
+      WHERE task.status = 'ready' AND task.kind = 'implement' AND task.review_rounds = 0
+        AND project.enabled = 1 AND project.id IN (SELECT value FROM json_each(?))
+        AND (${PROJECT_SLOT_COUNT_SQL}) < project.concurrency
+        AND NOT EXISTS (SELECT 1 FROM site_attempts WHERE task_id = task.id AND status = 'running')
+    `).all(JSON.stringify(site.projects)).map((row) => row.id));
+    if (eligible.size === 0) return { action: 'claim_empty' };
+    const history = this.work.listTasks();
+    const ready = orderReadyTasks({
+      ready: history.filter((task) => task.status === 'ready'),
+      projects: new Map(this.work.listProjects().map((project) => [project.id, project])),
+      history, activeGoalIds: new Set(this.work.goals.list().map(({ id }) => id)), now,
+    });
+    const available = new Set(workers.filter((worker) => {
+      const label = site.accounts[worker];
+      return label === undefined || operation.policy?.hasQuota(worker, label, now);
+    }));
+    let skippedForQuota = false;
+    for (const task of ready) {
+      if (!eligible.has(task.id)) continue;
+      const compatible = workers.filter((worker) => task.preferredWorker === null || task.preferredWorker === worker);
+      const worker = compatible.find((worker) => available.has(worker));
+      if (worker) return { task, worker, skippedForQuota };
+      skippedForQuota ||= compatible.length > 0;
+    }
+    return { action: skippedForQuota ? 'claim_no_quota' : 'claim_empty' };
+  }
+
+  private startAttempt(
+    { siteId, task, worker, baseRef }: {
+      siteId: string; task: TaskRecord; worker: WorkerName; baseRef: string | undefined;
+    },
+    now: Date,
+  ): SiteClaim['attempt'] {
+    const at = now.toISOString();
+    const updated = this.db.prepare(`
+      UPDATE tasks SET status = 'running',
+        assigned_worker = ?,
+        orchestrator = ?, pardev_run = NULL, pardev_task = NULL,
+        started_at = ?, updated_at = ?, finished_at = NULL
+      WHERE id = ? AND status = 'ready'
+    `).run(worker, `site:${siteId}`, at, at, task.id);
+    if (updated.changes !== 1) throw new Error('The ready task changed during claim.');
+    const id = randomUUID();
+    const expiration = expiresAt(now);
+    const row = this.db.prepare(`
+      INSERT INTO site_attempts (id, task_id, site_id, generation, base_ref, status, claimed_at, expires_at)
+      VALUES (?, ?, ?, (SELECT COALESCE(MAX(generation), 0) + 1 FROM site_attempts WHERE task_id = ?),
+        ?, 'running', ?, ?) RETURNING generation
+    `).get(id, task.id, siteId, task.id, baseRef ?? `tw/base/${task.projectId}`, at, expiration);
+    const attempt = { id, generation: generation.parse(row?.generation), expiresAt: expiration };
+    this.audit({ siteId, action: 'claim', detail: { attemptId: id, generation: attempt.generation } }, now);
+    return attempt;
+  }
+
+  private heartbeat(siteId: string, freeDiskGb: number | null | undefined, now: Date): void {
+    const at = now.toISOString();
+    this.db.prepare(`
+      UPDATE sites SET last_seen_at = ?, free_disk_gb = CASE WHEN ? THEN ? ELSE free_disk_gb END,
+        updated_at = ? WHERE id = ?
+    `).run(at, freeDiskGb === undefined ? 0 : 1, freeDiskGb ?? null, at, siteId);
+    this.db.prepare("UPDATE site_attempts SET expires_at = ? WHERE site_id = ? AND status = 'running'")
+      .run(expiresAt(now), siteId);
+  }
+
+  private report(siteId: string, report: Report, now: Date): SiteOperationReply {
+    const { id, generation, action } = report;
+    const detail = { attemptId: id, generation };
+    const owned = this.db.prepare('SELECT 1 FROM site_attempts WHERE id = ? AND site_id = ?').get(id, siteId);
+    if (!owned) {
+      this.audit({ siteId, action: `${action}_not_found`, detail }, now);
+      return { kind: 'not-found' };
+    }
+    const attempt = this.latestAttempt(id);
+    if (attempt?.status !== 'running' || attempt.generation !== generation) {
+      this.audit({ siteId, action: `${action}_conflict`, detail }, now);
+      return { kind: 'conflict' };
+    }
+    this.db.prepare('UPDATE site_attempts SET status = ?, last_report_at = ?, result_json = ? WHERE id = ?')
+      .run(action === 'result' ? 'reported' : 'running', now.toISOString(),
+        action === 'result' ? JSON.stringify(report.result) : null, id);
+    const auditDetail = action === 'progress'
+      ? { ...detail, note: report.note.replace(/[A-Za-z0-9_-]{43,}/g, '[redacted]') }
+      : detail;
+    this.audit({ siteId, action, detail: auditDetail }, now);
+    return { kind: 'ok' };
+  }
+
+  private latestAttempt(id: string): ReturnType<typeof mapAttempt> | null {
+    const row = this.db.prepare(`
+      SELECT * FROM site_attempts AS attempt WHERE id = ?
+        AND generation = (SELECT MAX(generation) FROM site_attempts WHERE task_id = attempt.task_id)
+    `).get(id);
+    return row ? mapAttempt(row) : null;
+  }
+}

@@ -22,6 +22,7 @@ import {
 } from '../domain/budget.ts';
 import type { WorkLimits } from '../config/local-config.ts';
 import { assertPrivateDirectory } from '../store/private-state.ts';
+import { orderReadyTasks } from './allocation.ts';
 import type { ProjectRecord, TaskRecord, WorkDb } from '../store/work-db.ts';
 import {
   implementationBase, openTrustedWorktree, readMetadata, readWorktreeDiffStat, type TrustedWorktree,
@@ -118,10 +119,12 @@ export function planDispatch(db: WorkDb, budget: BudgetSummary, options: PlanDis
     };
   }
   const remaining = maxDispatch - reviewAssignments.length;
-  const ready = db.listTasks({ status: 'ready' }).toSorted((a, b) => {
-    const pa = state.projects.get(a.projectId)?.priority ?? 0;
-    const pb = state.projects.get(b.projectId)?.priority ?? 0;
-    return pb + b.priority - (pa + a.priority) || a.id - b.id;
+  const ready = orderReadyTasks({
+    ready: db.listTasks({ status: 'ready' }),
+    projects: state.projects,
+    history: db.listTasks(),
+    activeGoalIds: new Set(db.goals.list().map((goal) => goal.id)),
+    now,
   });
   const assignments = assignTasks(ready, state, remaining);
   const autoScans = assignments.length === 0 ? planAutoScans(state, remaining) : [];
@@ -240,9 +243,12 @@ function pickWorker(state: PlanningState, budget: BudgetSummary, kind: TaskKind,
 /** Moves every proposal of an enabled project to ready; returns the approved task ids. */
 export function autoApproveProposals(db: WorkDb, now: Date = new Date()): number[] {
   const enabled = new Set(db.listProjects().filter((project) => project.enabled).map(({ id }) => id));
+  // Reworking site work runs code from the site on the VPS, so a person approves it for now.
+  const siteTasks = db.siteResults.harvestedTaskIds();
   const approved: number[] = [];
   for (const task of db.listTasks({ status: 'proposed' })) {
     if (!enabled.has(task.projectId)) continue;
+    if (task.reviewStatus === 'needs_fix' && siteTasks.has(task.id)) continue;
     try {
       db.approveTask(task.id, now);
       approved.push(task.id);
@@ -299,6 +305,8 @@ const proposalItemSchema = z.object({
   category: z.enum(TASK_CATEGORIES).default('feature'),
   risk: z.enum(TASK_RISKS).default('medium'),
   priority: z.number().int().min(1).max(100).default(50),
+  // Worker output: a malformed goalId reads as no goal instead of rejecting the whole batch.
+  goalId: z.number().int().positive().optional().catch(undefined),
 });
 
 export interface ParsedProposal {
@@ -307,7 +315,12 @@ export interface ParsedProposal {
   readonly category: TaskCategory;
   readonly risk: TaskRisk;
   readonly priority: number;
+  /** Goal the worker says the proposal advances; trusted only after the project check. */
+  readonly goalId?: number | undefined;
 }
+
+/** Points an unlinked proposal loses when its project has active goals. */
+const UNLINKED_PROPOSAL_PENALTY = 20;
 
 export function parseProposalsFromOutput(text: string): readonly ParsedProposal[] {
   const blocks = [...text.matchAll(/```json\s*([\s\S]*?)```/gi)];
@@ -339,7 +352,7 @@ export function syncRunningTasks(
   if (existsSync(home)) assertPrivateDirectory(home);
   const results: SyncedTaskResult[] = [];
   for (const task of db.listTasks({ status: 'running' })) {
-    if (!task.pardevRun || !task.pardevTask) continue;
+    if (task.orchestrator?.startsWith('site:') || !task.pardevRun || !task.pardevTask) continue;
     const meta = inspectRun(join(home, task.pardevRun, task.pardevTask));
     if (failIfUnlaunched(db, task, meta.metaDir, now)) {
       results.push({ taskId: task.id, status: 'failed' });
@@ -367,10 +380,11 @@ export function expireStaleLaunches(
   options: { readonly pardevHome?: string; readonly now?: Date } = {},
 ): readonly number[] {
   const now = options.now ?? new Date();
+  db.siteAttempts.expire(now);
   const home = options.pardevHome ?? process.env.PARDEV_HOME ?? join(homedir(), '.local/state/pardev');
   if (existsSync(home)) assertPrivateDirectory(home);
   return db.listTasks({ status: 'running' })
-    .filter((task) => task.pardevRun && task.pardevTask &&
+    .filter((task) => !task.orchestrator?.startsWith('site:') && task.pardevRun && task.pardevTask &&
       failIfUnlaunched(db, task, join(home, task.pardevRun, task.pardevTask), now))
     .map(({ id }) => id);
 }
@@ -545,9 +559,12 @@ function registerProposals(db: WorkDb, sourceTask: TaskRecord, output: string, n
       .filter((t) => t.status !== 'rejected')
       .map((t) => t.title.toLowerCase()),
   );
+  const activeGoalIds = new Set(db.goals.list({ projectId: sourceTask.projectId }).map((goal) => goal.id));
   let count = 0;
   for (const item of proposals) {
     if (existingTitles.has(item.title.toLowerCase())) continue;
+    const goalId = item.goalId !== undefined && activeGoalIds.has(item.goalId) ? item.goalId : null;
+    const penalty = goalId === null && activeGoalIds.size > 0 ? UNLINKED_PROPOSAL_PENALTY : 0;
     db.createTask(
       {
         projectId: sourceTask.projectId,
@@ -556,7 +573,8 @@ function registerProposals(db: WorkDb, sourceTask: TaskRecord, output: string, n
         kind: 'implement',
         category: item.category,
         risk: item.risk,
-        priority: item.priority,
+        priority: Math.max(1, item.priority - penalty),
+        goalId,
         proposed: true,
         createdBy: `auto-scan:${sourceTask.assignedWorker ?? 'worker'}`,
       },

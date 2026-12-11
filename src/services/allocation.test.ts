@@ -1,0 +1,108 @@
+import { describe, expect, it } from 'vitest';
+import type { TaskCategory } from '../domain/autonomy.ts';
+import type { ProjectRecord, TaskRecord } from '../store/work-db.ts';
+import { bucketOf, countRecentStarts, orderReadyTasks, parseAllocation, type Allocation } from './allocation.ts';
+
+const NOW = new Date('2026-12-11T00:00:00.000Z');
+const DAY = 24 * 60 * 60 * 1000;
+
+function project(id: string, priority: number, allocation: Allocation | null = null): ProjectRecord {
+  return { id, priority, allocation } as ProjectRecord;
+}
+
+interface TaskSpec {
+  readonly id: number;
+  readonly projectId?: string;
+  readonly category?: TaskCategory;
+  readonly priority?: number;
+  readonly goalId?: number | null;
+  readonly startedDaysAgo?: number;
+}
+
+function task(spec: TaskSpec): TaskRecord {
+  return {
+    id: spec.id,
+    projectId: spec.projectId ?? 'demo',
+    category: spec.category ?? 'feature',
+    priority: spec.priority ?? 50,
+    goalId: spec.goalId ?? null,
+    startedAt: spec.startedDaysAgo === undefined ? null : new Date(NOW.getTime() - spec.startedDaysAgo * DAY).toISOString(),
+  } as TaskRecord;
+}
+
+const ids = (tasks: readonly TaskRecord[]) => tasks.map((t) => t.id);
+
+describe('allocation', () => {
+  it('sorts categories into feature, maintenance and cost work', () => {
+    expect(bucketOf('feature')).toBe('feature');
+    expect(bucketOf('architecture')).toBe('feature');
+    expect(bucketOf('cost')).toBe('cost');
+    for (const category of ['bugfix', 'test', 'security', 'dependency', 'ops', 'docs'] as const) {
+      expect(bucketOf(category)).toBe('maintenance');
+    }
+  });
+
+  it('accepts whole percentages that add up to 100 and nothing else', () => {
+    expect(parseAllocation({ feature: 50, maintenance: 30, cost: 20 })).toEqual({ feature: 50, maintenance: 30, cost: 20 });
+    expect(() => parseAllocation({ feature: 50, maintenance: 30, cost: 30 })).toThrow(/add up to 100/);
+    expect(() => parseAllocation({ feature: 100.5, maintenance: -0.5, cost: 0 })).toThrow();
+    expect(() => parseAllocation({ feature: 100, maintenance: 0 })).toThrow();
+  });
+
+  it('counts the starts of the last 7 days by bucket for one project', () => {
+    const history = [
+      task({ id: 1, category: 'feature', startedDaysAgo: 1 }),
+      task({ id: 2, category: 'bugfix', startedDaysAgo: 7 }),
+      task({ id: 3, category: 'bugfix', startedDaysAgo: 7 + 1 / DAY }),
+      task({ id: 4, category: 'cost' }),
+      task({ id: 5, projectId: 'other', category: 'cost', startedDaysAgo: 1 }),
+    ];
+    expect(countRecentStarts(history, 'demo', NOW)).toEqual({ feature: 1, maintenance: 1, cost: 0 });
+  });
+
+  it('keeps the priority order when no project has an allocation or goal-linked tasks', () => {
+    const projects = new Map([['demo', project('demo', 50)], ['other', project('other', 60)]]);
+    const ready = [
+      task({ id: 1, priority: 50 }),
+      task({ id: 2, projectId: 'other', priority: 45 }),
+      task({ id: 3, priority: 70 }),
+      task({ id: 4, projectId: 'other', priority: 45 }),
+    ];
+    expect(ids(orderReadyTasks({ ready, projects, history: [], activeGoalIds: new Set(), now: NOW }))).toEqual([3, 2, 4, 1]);
+  });
+
+  it('puts the bucket furthest below its share first within a project', () => {
+    const projects = new Map([['demo', project('demo', 50, { feature: 50, maintenance: 30, cost: 20 })]]);
+    const history = [1, 2, 3].map((n) => task({ id: 100 + n, category: 'feature', startedDaysAgo: n }));
+    const ready = [
+      task({ id: 1, category: 'feature', priority: 90 }),
+      task({ id: 2, category: 'bugfix', priority: 40 }),
+      task({ id: 3, category: 'cost', priority: 30 }),
+    ];
+    // Shares so far: feature 100%, maintenance 0% (target 30%), cost 0% (target 20%).
+    expect(ids(orderReadyTasks({ ready, projects, history, activeGoalIds: new Set(), now: NOW }))).toEqual([2, 3, 1]);
+  });
+
+  it('puts tasks linked to an active goal first within the same bucket', () => {
+    const projects = new Map([['demo', project('demo', 50)]]);
+    const ready = [
+      task({ id: 1, priority: 90 }),
+      task({ id: 2, priority: 40, goalId: 7 }),
+      task({ id: 3, priority: 60, goalId: 8 }),
+    ];
+    expect(ids(orderReadyTasks({ ready, projects, history: [], activeGoalIds: new Set([7]), now: NOW }))).toEqual([2, 1, 3]);
+  });
+
+  it('keeps a project ranked by its best task when the allocation moves a lower task first', () => {
+    const projects = new Map([
+      ['demo', project('demo', 50, { feature: 0, maintenance: 100, cost: 0 })],
+      ['other', project('other', 50)],
+    ]);
+    const ready = [
+      task({ id: 1, category: 'feature', priority: 90 }),
+      task({ id: 2, category: 'bugfix', priority: 10 }),
+      task({ id: 3, projectId: 'other', priority: 60 }),
+    ];
+    expect(ids(orderReadyTasks({ ready, projects, history: [], activeGoalIds: new Set(), now: NOW }))).toEqual([2, 1, 3]);
+  });
+});

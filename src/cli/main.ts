@@ -1,10 +1,9 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, readSync, statSync } from 'node:fs';
 import type { Server } from 'node:http';
-import { join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { z } from 'zod';
-import { defaultStateDir, loadLocalConfig, type LocalConfig } from '../config/local-config.ts';
+import { defaultDbPath, defaultStateDir, loadLocalConfig, type LocalConfig } from '../config/local-config.ts';
 import {
   DEFAULT_AUTONOMY,
   TASK_CATEGORIES,
@@ -24,6 +23,8 @@ import {
   type WorkerName,
 } from '../domain/budget.ts';
 import { renderWorkBoard } from '../render/work-board.ts';
+import { handleProjectAllocate } from './allocation-cli.ts';
+import { handleGoal, handleTaskLink, parseGoalId } from './goal-cli.ts';
 import { terminalSafe } from '../render/terminal-text.ts';
 import {
   autoApproveProposals,
@@ -46,6 +47,7 @@ import { implementationBase, openTrustedWorktree, readWorktreePatch } from '../s
 import { readTabaneStatus } from '../services/tabane-status.ts';
 import { TASK_STATUSES, WorkDb, type TaskRecord, type TaskStatus } from '../store/work-db.ts';
 import { writePrivateState } from '../store/private-state.ts';
+import { handleSite, handleSiteRun } from './site-cli.ts';
 
 declare const __TABANE_WORK_VERSION__: string;
 
@@ -94,9 +96,22 @@ Workspace commands (tabane-work):
   project list|add|import|enable|pause  Manage tracked repositories and autonomy rules
   project focus <id> [--minutes 60]     Pause work on a repository during an interactive session
   project unfocus <id>                 Clear the focus period
+  project allocate <id> [--feature N --maintenance N --cost N | --clear]  Share of new work by kind (percent)
+  site add <id> --os <os> --worker <name> [--worker ...] [--project <id> ...] [--account <worker>=<label> ...]
+  site list [--json]                    List registered sites
+  site pause|resume <id>                Change a site's status
+  site remove <id> [--yes]              Remove a site after confirmation (--yes without a terminal)
+  site rotate-token <id>                Replace a site's token and print it once
+  site serve [--port N]                 Serve the site API on 127.0.0.1 (default port 8787, HTTP)
+  site run [--once] [--config <path>]    Run assigned tasks at a site
+  site sync [--json]                    Publish base branches, apply site results, delete finished work branches
+  site attempt list [--json]            List site attempts
+  site attempt release <attempt-id> [--yes]  Return the task to ready (--yes without a terminal)
   task list|add|propose|approve|reject|done  Manage backlog and auto-discovered proposals
   task diff <id>                        Print a task's changes through the trusted worktree checks
   task approve <id> [--yes]             Show the worker prompt, then confirm (--yes without a terminal)
+  task link <id> <goal-id|none>         Link a task to an active goal of its project (task add --goal <id> too)
+  goal list|add|update|close            Manage project goals: metric, baseline, target, current value, due date
   dispatch [--dry-run] [--allow-auto-scan] [--max N] [--orchestrator <cli>] [--json]
   sync [--json]                         Harvest finished pardev runs and run verification
   board [-o <path>]                     Render HTML project & task board
@@ -104,10 +119,6 @@ Workspace commands (tabane-work):
   cleanup [--yes] [--json]              Remove clean checkouts of finished tasks and merged runner branches
   limits [--json]                       Show backlog and disk limits, current counts and what they stop
 `;
-
-function defaultDbPath(): string {
-  return process.env.TABANE_WORK_DB ?? join(defaultStateDir(), 'work.db');
-}
 
 function asEnum<T extends string>(value: string | undefined, allowed: readonly T[], fallback: T): T {
   if (value === undefined) return fallback;
@@ -190,6 +201,7 @@ function handleProject(args: readonly string[], db: WorkDb, { cfg, rt }: Project
   if (sub === 'import') return handleProjectImport(rest, db, { cfg, rt });
   if (sub === 'add') return handleProjectAdd(rest, db, rt);
   if (sub === 'focus' || sub === 'unfocus') return handleProjectFocus(args, db, rt);
+  if (sub === 'allocate') return handleProjectAllocate(rest, db, { stdout: rt.stdout, now: (rt.now ?? (() => new Date()))() });
   if (sub === 'enable' || sub === 'pause') {
     const id = rest[0];
     if (!id) throw new Error(`Usage: project ${sub} <id>`);
@@ -434,7 +446,7 @@ function handleTask(args: readonly string[], db: WorkDb, { cfg, rt }: ProjectCli
         ? 'No matching tasks.'
         : tasks
             .map((t) => [
-              `#${String(t.id).padEnd(4)} ${terminalSafe(t.projectId).padEnd(14)} ${t.status.padEnd(9)} ${t.category}/${t.risk} prio:${t.priority} ${terminalSafe(t.title)}`,
+              `#${String(t.id).padEnd(4)} ${terminalSafe(t.projectId).padEnd(14)} ${t.status.padEnd(9)} ${t.category}/${t.risk} prio:${t.priority} ${t.goalId === null ? '' : `goal:#${t.goalId} `}${terminalSafe(t.title)}`,
               // Approval sends this request to a worker, so show all of it before `task approve`.
               ...(awaitsApproval(t) ? approvalRequestLines(t) : []),
             ].join('\n'))
@@ -455,6 +467,7 @@ function handleTask(args: readonly string[], db: WorkDb, { cfg, rt }: ProjectCli
         priority: { type: 'string', default: '50' },
         worker: { type: 'string' },
         by: { type: 'string', default: sub === 'propose' ? 'agent' : 'user' },
+        goal: { type: 'string' },
         json: { type: 'boolean', default: false },
       },
     });
@@ -472,6 +485,7 @@ function handleTask(args: readonly string[], db: WorkDb, { cfg, rt }: ProjectCli
       proposed: sub === 'propose',
       preferredWorker: asOptWorker(values.worker),
       createdBy: values.by,
+      goalId: values.goal === undefined ? null : parseGoalId(values.goal),
     });
     writeOut(
       rt,
@@ -483,6 +497,7 @@ function handleTask(args: readonly string[], db: WorkDb, { cfg, rt }: ProjectCli
   }
   if (sub === 'approve') return handleApprove(rest, db, { cfg, rt });
   if (sub === 'diff') return handleTaskDiff(rest, db, rt);
+  if (sub === 'link') return handleTaskLink(rest, db, rt);
   if (sub === 'reject') {
     const id = Number(rest[0]);
     if (!Number.isInteger(id)) throw new Error('Usage: task reject <id> [reason]');
@@ -513,6 +528,7 @@ function handleDispatch(args: readonly string[], db: WorkDb, { cfg, rt }: Projec
       json: { type: 'boolean', default: false },
     },
   });
+  // Read the quota before taking `now`: an observation stamped after `now` does not count as fresh.
   const status = bindWorkerAccounts((rt.readStatus ?? readTabaneStatus)(), cfg.workerAccounts);
   const now = (rt.now ?? (() => new Date()))();
   // Claims left by a dispatcher that stopped before launching would otherwise hold project slots forever.
@@ -584,6 +600,7 @@ function writeBoard(db: WorkDb, cfg: LocalConfig, rt: CliRuntime, output: string
     budget,
     projects: db.listProjects(),
     tasks: db.listTasks(),
+    goals: db.goals.list(),
     generatedAt: now,
     timeZone: cfg.timeZone,
     links: cfg.boardLinks,
@@ -654,6 +671,11 @@ function wantsHelp(argv: readonly string[]): boolean {
   return (end === -1 ? argv : argv.slice(0, end)).some((arg) => arg === '--help' || arg === '-h');
 }
 
+export async function runCliCommand(argv: readonly string[], rt: CliRuntime): Promise<number> {
+  if (argv[0] === 'site' && argv[1] === 'run' && !wantsHelp(argv)) return handleSiteRun(argv.slice(2), rt);
+  return runCli(argv, rt);
+}
+
 export function runCli(argv: readonly string[], rt: CliRuntime): number {
   const cmd = argv[0];
   if (cmd === '--version') {
@@ -672,6 +694,8 @@ export function runCli(argv: readonly string[], rt: CliRuntime): number {
     switch (cmd) {
       case 'project':
         return handleProject(argv.slice(1), db, { cfg, rt });
+      case 'site':
+        return handleSite(argv.slice(1), db, rt);
       case 'task':
         return handleTask(argv.slice(1), db, { cfg, rt });
       case 'dispatch':
@@ -684,6 +708,8 @@ export function runCli(argv: readonly string[], rt: CliRuntime): number {
         return handleCleanup(argv.slice(1), db, rt);
       case 'limits':
         return handleLimits(argv.slice(1), db, { cfg, rt });
+      case 'goal':
+        return handleGoal(argv.slice(1), db, rt);
       default:
         rt.stderr.write(`Unknown command: ${cmd}\n`);
         return 2;

@@ -69,6 +69,13 @@ tabane-work board
 新しく作られたファイルは、checkout の `.gitignore` ではなく、タスクの起点のコミットに含まれる ignore の規則で判定します。ワーカーが `.gitignore` を書いてもファイルを隠せません。
 新しいファイルが1,000件を超える、合計が16 MiBを超える、または中に別のGitリポジトリがある場合、検証の前にタスクを失敗にします。生成物の ignore の規則は既定のブランチにコミットしてください。
 `tabane-work cleanup` は、終わったタスクの変更の残っていない checkout とランナーのブランチを一覧にし、確かめてから消します（端末でない時は `--yes`）。
+`tabane-work goal add --project <id> --title <題名> --metric <成果指標>` は、プロジェクトの目的を記録します。`--baseline`（基準値）、`--target`（目標値）、`--current`（現在値）、`--due YYYY-MM-DD`（期限）は任意です。
+`goal update <id>` でこれらの値を変え（`none` で消す）、`goal close <id> achieved|dropped` で目的を終え、`goal list` で進行中の目的を表示します（すべて表示するには `--status all`）。
+タスクは `task add --goal <id>` か `task link <id> <goal-id|none>` で、同じプロジェクトの進行中の目的に結び付けます。
+自動スキャンの指示には、そのプロジェクトの進行中の目的を載せます。提案が `goalId` で目的を挙げればその目的に結び付けます。進行中の目的があるのにどれも挙げない提案は、捨てずに優先度を20下げます（下限は1）。
+`tabane-work project allocate <id> --feature 50 --maintenance 30 --cost 20` は、新しい作業の種類ごとの割合（合計100の整数）を設定します。`--clear` で消し、指定なしで表示します。
+カテゴリの `feature` と `architecture` を機能、`cost` を費用削減、それ以外を保守として数えます。`dispatch` は直近7日の着手数をこの割合と比べ、割合を最も下回っている種類のタスクから先に着手します。
+同じ種類の中では、進行中の目的に結び付いたタスクが先です。プロジェクト同士の順番は優先度のままで、割合も目的付きのタスクもないプロジェクトはこれまでどおり割り当てます。取り込みで割合は消えません。
 変更の残る checkout と、既定のブランチに取り込まれていないブランチは残します。
 互換性のある外部の `pardev` を使う場合は、`PARDEV_BIN` で指定します。
 `research`、`audit`、`review` には、`PARDEV_BIN` の設定時も内蔵ランナーの読み取り専用モードを使います。
@@ -83,6 +90,16 @@ tabane-work board
 | --- | --- |
 | `project add` | `--id` と `--repo`（必須）、`--branch`（既定は `main`）、`--priority`（既定は50）、`--concurrency`（既定は1）、`--test`、`--lint`、`--paused` |
 | `project import` | `--dir`（既定は `manifestsDir`）、`--disable <id,...>`（指定したプロジェクトを一時停止の状態で登録） |
+| `site add <id>` | `--os <linux\|wsl\|macos>` と `--worker <name>`（必須）、登録済みプロジェクトを指定する `--project <id>`、`--account <worker>=<label>`。`--worker`、`--project`、`--account` は繰り返し指定できます。発行したトークンは1回だけ表示します。 |
+| `site list` | `--json` |
+| `site pause <id>`、`site resume <id>` | 拠点の状態を変更します。一時停止中は認証できません。 |
+| `site remove <id>` | `--yes` で確認を省略します。非対話時は必須です。 |
+| `site rotate-token <id>` | トークンを再発行し、新しい値を1回だけ表示します。 |
+| `site serve` | `--port N`（既定は `8787`）。`127.0.0.1` で拠点 API を HTTP で待ち受けます。 |
+| `site run` | `--once` で受け取りを1回に限定します。`--config <path>` で拠点の設定ファイルを指定します。 |
+| `site sync` | `--json`。`tw/base/<project>` を公開し、拠点の結果をレビュー用の作業ツリーにし（拠点のコードは VPS で動かしません）、終わったタスクの作業ブランチを消します。拠点が実装したタスクが相互レビューで差し戻されると、再実装は `task approve` を待ちます。 |
+| `site attempt list` | `--json` |
+| `site attempt release <attempt-id>` | タスクを `ready` に戻します。`--yes` で確認を省略します。非対話時は必須です。 |
 | `task add`、`task propose` | `--project` と `--title`（必須）、`--desc`、`--kind`（既定は `implement`）、`--category`（既定は `feature`）、`--risk`（`low`、`medium`（既定）、`high`）、`--priority`（既定は50）、`--worker`（`claude`、`codex`、`agy`、`auto`） |
 | `task list` | `--project`、`--status`（`proposed`、`ready`、`running`、`review`、`done`、`rejected`、`failed`） |
 | `budget` | `--kind`（既定は `implement`）、`--preferred <worker>`（推奨でそのCLIを優先） |
@@ -91,6 +108,38 @@ tabane-work board
 種別は `implement`、`research`、`verify`、`audit`、`design`、`review`、`propose` です。
 カテゴリは `feature`、`bugfix`、`test`、`lint`、`typecheck`、`docs`、`refactor-safe`、`refactor`、`security`、`dependency`、`architecture`、`ops` です。
 多くのコマンドは `--json` も受け付けます。
+
+### 拠点 API
+
+`Content-Type: application/json`、`Authorization: Bearer <token>`、`X-Tabane-Site: <id>` を指定して JSON を送ります。本文の上限は 64 KiB です。
+
+| POST エンドポイント | JSON 本文と成功時の応答 |
+| --- | --- |
+| `/v1/heartbeat` | 任意の `freeDiskGb`。拠点の最終通信時刻を更新し、実行中の試行の期限を受信時刻から10分後に設定します。`204` を返します。 |
+| `/v1/claim` | 任意の `baseRef`。省略時は `tw/base/<project>` を記録します。タスクと試行の ID・世代・期限を含む `200` を返します。取得できるタスクがなければ `204` を返します。 |
+| `/v1/attempts/<id>/progress` | `generation` と `note`。報告時刻を更新し、監査ログにメモを記録します。`204` を返します。 |
+| `/v1/attempts/<id>/result` | `generation`、`status`（`succeeded` または `failed`）、`branch`、`commit`、`summary`（最大2,000字）。結果を保存し、`204` を返します。 |
+
+試行の期限は取得時または最後の heartbeat から10分です。期限切れや結果報告後もタスクは `running` のままです。再割当を可能にするには `site attempt release <attempt-id>` を実行します。古い世代や終了済みの試行への報告には `409`、他拠点の試行 ID には `404` を返します。
+
+### 拠点でタスクを実行する
+
+`site run` は `$XDG_CONFIG_HOME/tabane-work/site.json` を読みます。`XDG_CONFIG_HOME` が未設定の場合は `~/.config` を使います。
+
+```json
+{
+  "baseUrl": "https://central.example.invalid",
+  "siteId": "site-example",
+  "worker": "codex",
+  "projects": {
+    "demo": { "repoPath": "../../repos/demo", "testCommand": ["pnpm", "test"] }
+  }
+}
+```
+
+`baseUrl` は中央 API の HTTPS オリジンです。ローカル検証にはループバックの HTTP も使えます。`worker` は `codex` または `claude` です。`repoPath` は `origin` を設定したローカルリポジトリのルートです。相対パスは設定ファイルのディレクトリを基準に解決します。
+
+拠点トークンは環境変数 `TABANE_WORK_SITE_TOKEN` に設定します。設定の `tokenFile` で権限 `0600` のファイルを指定すると、そのファイルを使います。拠点は `origin` の `tw/base/<project>` から一時作業ツリーを作り、`testCommand` を引数配列として実行します。テストが成功した場合に、試行専用の作業ブランチへ push します。
 
 ## 設定と保存先
 

@@ -3,7 +3,9 @@ import type { BoardLink, Lang } from '../config/local-config.ts';
 import type { BudgetSummary, WorkerBudget } from '../domain/budget.ts';
 import type { BoardAction } from '../services/board-actions.ts';
 import type { LimitScope, LimitStop } from '../services/limits.ts';
+import type { GoalRecord } from '../store/goals.ts';
 import type { ProjectRecord, TaskRecord } from '../store/work-db.ts';
+import { renderGoalSections } from './board-goals.ts';
 
 /** Approve and reject buttons, posted to `tabane-work serve` on the same origin as the board. */
 export interface BoardActions {
@@ -24,6 +26,8 @@ export interface BoardInput {
   /** Limits that currently stop new work, shown at the top of the board. */
   readonly limitStops?: readonly LimitStop[];
   readonly actions?: BoardActions | null;
+  /** Active goals, shown with their progress below the projects. */
+  readonly goals?: readonly GoalRecord[];
 }
 
 interface Lane {
@@ -662,6 +666,10 @@ ${BOARD_STYLE}
       </table>
     </div>
   </section>
+  ${renderGoalSections({
+    goals: input.goals ?? [], projects: input.projects, tasks: input.tasks,
+    generatedAt: input.generatedAt, timeZone: input.timeZone, lang,
+  }, escapeHtml)}
 </main>
 </body>
 </html>`;

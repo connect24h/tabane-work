@@ -11,19 +11,22 @@ if (unsupported) {
 suppressSqliteExperimentalWarning();
 
 try {
-  const [{ runCli, startServe }, { handleLocalWorker }] = await Promise.all([
+  const [{ runCliCommand, startServe }, { handleLocalWorker }, { startSiteServe }] = await Promise.all([
     import('./main.ts'),
     import('../services/local-runner.ts'),
+    import('./site-cli.ts'),
   ]);
   const args = process.argv.slice(2);
   const rt = { stdout: process.stdout, stderr: process.stderr };
-  if (args[0] === 'serve' && !args.includes('--help') && !args.includes('-h')) {
-    const server = startServe(args.slice(1), rt);
+  const wantsHelp = args.includes('--help') || args.includes('-h');
+  const server = wantsHelp ? null : args[0] === 'serve' ? startServe(args.slice(1), rt)
+    : args[0] === 'site' && args[1] === 'serve' ? startSiteServe(args.slice(2), rt) : null;
+  if (server) {
     const stop = () => server.close();
     process.once('SIGTERM', stop);
     process.once('SIGINT', stop);
   } else if (!handleLocalWorker(args)) {
-    process.exitCode = runCli(args, rt);
+    process.exitCode = await runCliCommand(args, rt);
   }
 } catch (error) {
   const message = error instanceof Error ? error.message : String(error);

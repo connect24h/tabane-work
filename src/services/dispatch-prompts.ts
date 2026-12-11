@@ -1,4 +1,5 @@
 import type { Lang } from '../config/local-config.ts';
+import type { GoalRecord } from '../store/goals.ts';
 import type { ProjectRecord, TaskRecord } from '../store/work-db.ts';
 
 interface PromptMessages {
@@ -26,6 +27,9 @@ interface PromptMessages {
   readonly scanNoVague: string;
   readonly scanJson: string;
   readonly scanExample: readonly [title: string, description: string];
+  readonly scanGoals: string;
+  readonly scanGoalRule: string;
+  readonly goalLabels: { readonly metric: string; readonly current: string; readonly due: string };
   readonly reviewTitle: string;
   readonly reviewProject: (id: string, branch: string) => string;
   readonly reviewAuthor: string;
@@ -62,6 +66,9 @@ const MESSAGES: Readonly<Record<Lang, PromptMessages>> = {
     scanNoVague: '- Do not propose unfounded abstractions or large rewrites.',
     scanJson: '- End the answer with a JSON array in this format inside a ```json ... ``` code block (`[]` if there are none).',
     scanExample: ['Specific task title', 'Target files, evidence and completion criteria'],
+    scanGoals: '## Active goals',
+    scanGoalRule: '- If a proposal advances one of these goals, set `goalId` to its number; otherwise omit `goalId`. Proposals that advance no goal get a lower priority.',
+    goalLabels: { metric: 'metric', current: 'current', due: 'due' },
     reviewTitle: 'Cross-review',
     reviewProject: (id, branch) => `Project: ${id} / base branch: ${branch}`,
     reviewAuthor: 'Implemented by',
@@ -105,6 +112,9 @@ const MESSAGES: Readonly<Record<Lang, PromptMessages>> = {
     scanNoVague: '- 根拠のない抽象論や大規模リライトは提案しないこと。',
     scanJson: '- 回答の末尾に、以下の形式の JSON 配列を ```json ... ``` コードブロックで必ず出力すること（0件なら `[]`）。',
     scanExample: ['具体的なタスクタイトル', '対象ファイル・根拠・完了条件'],
+    scanGoals: '## 進行中の目的',
+    scanGoalRule: '- 提案が上の目的のどれかを進める場合は `goalId` にその番号を入れ、どれにも当たらない場合は `goalId` を省くこと。目的を進めない提案は優先度が下がる。',
+    goalLabels: { metric: '指標', current: '現在', due: '期限' },
     reviewTitle: 'クロスレビュー',
     reviewProject: (id, branch) => `プロジェクト: ${id} / ベースブランチ: ${branch}`,
     reviewAuthor: '実装担当',
@@ -165,17 +175,41 @@ export function buildTaskPrompt(project: ProjectRecord, task: TaskRecord, lang: 
   ].join('\n');
 }
 
-export function buildAutoScanPrompt(project: ProjectRecord, lang: Lang = 'en'): string {
+function oneLine(text: string): string {
+  return text.replace(/\s+/g, ' ').trim();
+}
+
+function goalLine(goal: GoalRecord, t: PromptMessages): string {
+  const { metric, current, due } = t.goalLabels;
+  const parts = [
+    `${metric}: ${oneLine(goal.metric)}`,
+    ...(goal.target === null ? [] : [`${goal.baseline ?? '?'} -> ${goal.target}`]),
+    ...(goal.current === null ? [] : [`${current} ${goal.current}`]),
+    ...(goal.dueDate === null ? [] : [`${due} ${goal.dueDate}`]),
+  ];
+  return `- #${goal.id} ${oneLine(goal.title)} (${parts.join(', ')})`;
+}
+
+function goalSection(goals: readonly GoalRecord[], t: PromptMessages): readonly string[] {
+  if (goals.length === 0) return [];
+  return ['', t.scanGoals, ...goals.map((goal) => goalLine(goal, t))];
+}
+
+/** Active goals of the project steer the scan; proposals may name one with `goalId`. */
+export function buildAutoScanPrompt(project: ProjectRecord, lang: Lang = 'en', goals: readonly GoalRecord[] = []): string {
   const t = MESSAGES[lang];
   const [exampleTitle, exampleDescription] = t.scanExample;
+  const firstGoal = goals[0];
   return [
     `# ${t.scanTitle(project.id)}`,
     '',
     t.scanIntro(project.repoPath),
+    ...goalSection(goals, t),
     '',
     t.scanRules,
     t.scanNoEdits,
     t.scanNoVague,
+    ...(firstGoal ? [t.scanGoalRule] : []),
     t.scanJson,
     '',
     '```json',
@@ -183,9 +217,9 @@ export function buildAutoScanPrompt(project: ProjectRecord, lang: Lang = 'en'): 
     '  {',
     `    "title": "${exampleTitle}",`,
     `    "description": "${exampleDescription}",`,
-    '    "category": "test | lint | typecheck | docs | refactor-safe | bugfix | feature | security | dependency",',
+    '    "category": "test | lint | typecheck | docs | refactor-safe | bugfix | feature | security | dependency | cost",',
     '    "risk": "low | medium | high",',
-    '    "priority": 60',
+    ...(firstGoal ? ['    "priority": 60,', `    "goalId": ${firstGoal.id}`] : ['    "priority": 60']),
     '  }',
     ']',
     '```',
