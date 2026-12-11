@@ -1,4 +1,3 @@
-import { spawnSync } from 'node:child_process';
 import { existsSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -31,8 +30,10 @@ import {
   countBacklog, diskStopReason, leastFreeDisk, projectProposalStopReason, reviewWaitingStopReason, totalProposalStopReason,
   type BacklogCounts, type DiskReading,
 } from './limits.ts';
+import { verifyWorktree } from './worktree-verification.ts';
 
 export { executeDispatchPlan, type ExecutedTask } from './pardev-dispatch.ts';
+export { verificationEnvironment } from './worktree-verification.ts';
 
 export interface PlannedAssignment {
   readonly task: TaskRecord;
@@ -471,6 +472,7 @@ function syncFinishedTask(
   const fullResultText = readMetadata(metaDir, 'result.md');
   const project = db.getProject(task.projectId);
   let verificationSummary = deadPid === null ? `worker exited ${exitCode}` : `worker PID ${deadPid} no longer exists`;
+  let verificationOutput = '';
   let verifyPassed = exitCode === 0;
   let diffStat = '';
   let tree: TrustedWorktree | null = null;
@@ -494,6 +496,7 @@ function syncFinishedTask(
     const verification = verifyWorktree(project, tree);
     verifyPassed = verification.passed;
     verificationSummary = verification.summary;
+    verificationOutput = verification.output ?? '';
   }
 
   const nextStatus = !verifyPassed
@@ -509,45 +512,12 @@ function syncFinishedTask(
       status: nextStatus,
       resultSummary: fullResultText.slice(0, 1500) || summary,
       verificationSummary: summary,
+      verificationOutput,
       exitCode,
       diffStat,
     };
   }, now);
   return finished ? { taskId: task.id, status: nextStatus } : null;
-}
-
-function verifyWorktree(project: ProjectRecord, tree: TrustedWorktree) {
-  if (project.autonomy.run_tests !== 'auto') {
-    return { passed: true, summary: `verification skipped: run_tests is ${project.autonomy.run_tests}` };
-  }
-  if (!project.testCommand) return { passed: true, summary: 'verification skipped: no configured test command' };
-  try {
-    const check = spawnSync('bash', ['-c', project.testCommand], {
-      cwd: tree.path,
-      env: verificationEnvironment(),
-      encoding: 'utf-8',
-      stdio: 'ignore',
-      timeout: 300_000,
-    });
-    return { passed: check.status === 0, summary: check.status === 0
-      ? 'configured verification passed' : 'configured verification failed' };
-  } catch {
-    return { passed: false, summary: 'could not verify an approved worktree' };
-  }
-}
-
-const VERIFY_ENV_NAMES = new Set(['PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'LANG', 'TZ', 'TERM', 'TMPDIR', 'CI']);
-const envName = /^[A-Za-z_][A-Za-z0-9_]*$/;
-
-/**
- * Verification runs code the worker may have modified, so it gets only basic locale and path variables, plus
- * the names listed in TABANE_WORK_VERIFY_ENV_PASSTHROUGH. Tokens, NODE_OPTIONS and BASH_ENV stay behind.
- */
-export function verificationEnvironment(source: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
-  const extra = new Set((source.TABANE_WORK_VERIFY_ENV_PASSTHROUGH ?? '').split(',').map((name) => name.trim())
-    .filter((name) => envName.test(name)));
-  return Object.fromEntries(Object.entries(source).filter(([name, value]) => value !== undefined
-    && (VERIFY_ENV_NAMES.has(name) || name.startsWith('LC_') || extra.has(name))));
 }
 
 function registerProposals(db: WorkDb, sourceTask: TaskRecord, output: string, now: Date): number {

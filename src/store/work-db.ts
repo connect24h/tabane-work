@@ -133,6 +133,7 @@ export interface FinishMeta {
   readonly status: 'review' | 'done' | 'failed';
   readonly resultSummary: string;
   readonly verificationSummary: string;
+  readonly verificationOutput?: string;
   readonly exitCode: number;
   readonly diffStat: string;
 }
@@ -697,10 +698,11 @@ export class WorkDb {
           finished_at = ?, updated_at = ?
         WHERE id = ? RETURNING *`,
       ).get(meta.status, meta.resultSummary, meta.verificationSummary, ts, ts, run.id);
+      const notes = [meta.verificationSummary, meta.verificationOutput].filter(Boolean).join('\n\n');
       this.db.prepare(
         `UPDATE runs SET finished_at = ?, exit_code = ?, diff_stat = ?, notes = ?
         WHERE id = (SELECT id FROM runs WHERE task_id = ? ORDER BY id DESC LIMIT 1)`,
-      ).run(ts, meta.exitCode, meta.diffStat, meta.verificationSummary, run.id);
+      ).run(ts, meta.exitCode, meta.diffStat, notes, run.id);
       const task = mapTask(updated!);
       this.db.exec('COMMIT');
       return task;

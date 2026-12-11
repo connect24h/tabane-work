@@ -749,6 +749,108 @@ function finishedImplementationWithVerification(testCommand: string, change: (wo
   return { task, worktree };
 }
 
+describe('central verification dependency preparation and diagnostics', () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  function fakeInstaller(manager: string, script: string): void {
+    const bin = join(dir, 'bin');
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(join(bin, manager), `#!/bin/sh\nset -eu\n${script}\n`, { mode: 0o755 });
+    vi.stubEnv('PATH', `${bin}:${process.env.PATH ?? ''}`);
+  }
+
+  function runNotes(taskId: number): string {
+    const history = new DatabaseSync(join(dir, 'work.db'), { readOnly: true });
+    try {
+      return String(history.prepare('SELECT notes FROM runs WHERE task_id = ?').get(taskId)?.notes);
+    } finally {
+      history.close();
+    }
+  }
+
+  it.each([
+    ['pnpm-lock.yaml', 'pnpm', 'install --frozen-lockfile'],
+    ['package-lock.json', 'npm', 'ci'],
+    ['yarn.lock', 'yarn', 'install --frozen-lockfile'],
+  ])('installs from %s in the checkout before running verification', (lockfile, manager, args) => {
+    fakeInstaller(manager, `test "$*" = '${args}'\ntest -f package.json\nmkdir node_modules\nprintf 'installer output\\n'\nprintf 'installer diagnostic\\n' >&2`);
+    const { task, worktree } = finishedImplementationWithVerification(
+      'test -d node_modules && printf "verification ran\\n"', (checkout) => {
+        writeFileSync(join(checkout, 'package.json'), '{}');
+        writeFileSync(join(checkout, lockfile), 'fixture lockfile');
+      },
+    );
+
+    syncRunningTasks(db, { pardevHome: dir, now: NOW });
+
+    expect(db.getTask(task.id)).toMatchObject({ status: 'review', verificationSummary: 'configured verification passed' });
+    expect(readFileSync(join(worktree, lockfile), 'utf-8')).toBe('fixture lockfile');
+    expect(runNotes(task.id)).toMatch(/installer output[\s\S]*installer diagnostic[\s\S]*verification ran/);
+  });
+
+  it.each(['no lockfile', 'no manifest', 'existing node_modules'])(
+    'runs verification without installing when there is %s', (scenario) => {
+      fakeInstaller('pnpm', 'touch attempted-install\nexit 11');
+      const { task, worktree } = finishedImplementationWithVerification('touch verified', (checkout) => {
+        writeFileSync(join(checkout, 'tracked'), 'changed\n');
+        if (scenario !== 'no manifest') writeFileSync(join(checkout, 'package.json'), '{}');
+        if (scenario !== 'no lockfile') writeFileSync(join(checkout, 'pnpm-lock.yaml'), 'fixture lockfile');
+        if (scenario === 'existing node_modules') mkdirSync(join(checkout, 'node_modules'));
+      });
+
+      syncRunningTasks(db, { pardevHome: dir, now: NOW });
+
+      expect(db.getTask(task.id)?.status).toBe('review');
+      expect(existsSync(join(worktree, 'verified'))).toBe(true);
+      expect(existsSync(join(worktree, 'attempted-install'))).toBe(false);
+    },
+  );
+
+  it('fails dependency preparation with a reason and skips the check', () => {
+    fakeInstaller('pnpm', 'printf "lockfile does not match package.json\\n" >&2\nexit 14');
+    const { task, worktree } = finishedImplementationWithVerification('touch verified', (checkout) => {
+      writeFileSync(join(checkout, 'package.json'), '{}');
+      writeFileSync(join(checkout, 'pnpm-lock.yaml'), 'fixture lockfile');
+    });
+
+    syncRunningTasks(db, { pardevHome: dir, now: NOW });
+
+    expect(db.getTask(task.id)).toMatchObject({
+      status: 'failed', verificationSummary: expect.stringMatching(/dependency preparation failed.*exit 14.*lockfile does not match/),
+    });
+    expect(runNotes(task.id)).toContain('lockfile does not match package.json');
+    expect(existsSync(join(worktree, 'verified'))).toBe(false);
+  });
+
+  it('stores a bounded, sanitized tail from both streams and a short failure summary', () => {
+    vi.stubEnv('TABANE_WORK_VERIFY_ENV_PASSTHROUGH', 'FIXTURE_VALUE');
+    vi.stubEnv('FIXTURE_VALUE', 'synthetic-pass-through-value');
+    const { task } = finishedImplementationWithVerification([
+      "printf 'discarded beginning\\n'",
+      "awk 'BEGIN { for (i = 0; i < 90000; i++) print \"verbose fixture output\" }'",
+      "printf 'retained stdout\\n'",
+      "printf 'Authorization: Bearer synthetic-header-value\\n' >&2",
+      "printf '\\033[31mretained stderr: %s\\n' \"$FIXTURE_VALUE\" >&2",
+      'exit 23',
+    ].join('\n'), (checkout) => writeFileSync(join(checkout, 'tracked'), 'changed\n'));
+
+    syncRunningTasks(db, { pardevHome: dir, now: NOW });
+
+    const summary = db.getTask(task.id)?.verificationSummary ?? '';
+    const notes = runNotes(task.id);
+    expect(db.getTask(task.id)?.status).toBe('failed');
+    expect(summary).toMatch(/configured verification failed.*exit 23/);
+    expect(summary).toContain('retained stderr');
+    expect(notes).toMatch(/retained stdout[\s\S]*\\x1b\[31mretained stderr/);
+    expect(notes).not.toMatch(/discarded beginning|synthetic-pass-through-value|synthetic-header-value/);
+    expect(summary).not.toMatch(/synthetic-pass-through-value|synthetic-header-value/);
+    expect(notes).not.toContain('\u001b');
+    expect(summary).not.toContain('\u001b');
+    expect(summary.length).toBeLessThan(800);
+    expect(notes.length).toBeLessThan(4700);
+  });
+});
+
 it('verifies and sends to review a change of new files that a worker-written .gitignore hides', () => {
   const { task } = finishedImplementationWithVerification('printf verified > ../verify-marker', (worktree) => {
     writeFileSync(join(worktree, '.gitignore'), '*\n');

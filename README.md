@@ -60,8 +60,15 @@ It prints the exact prompt that dispatch builds for the task from the current pr
 The prompt includes the project path, the allowed scope, the request, review findings for rework and the completion checks.
 Without a terminal it only prints the prompt. Review it and rerun with `--yes` to approve.
 During sync, verification requires an explicit `project add --test` or manifest `test_command` and `run_tests: auto`.
-It can execute code the worker modified, outside the worker sandbox and with your user's privileges. Enable it only for trusted repositories.
-The command receives only `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `LANG`, `LC_*`, `TZ`, `TERM`, `TMPDIR` and `CI` from the environment, so tokens and `NODE_OPTIONS` are not passed on. List further names in `TABANE_WORK_VERIFY_ENV_PASSTHROUGH` (comma-separated) only if the tests need them.
+If the worktree has `package.json` and lacks `node_modules`, sync prepares dependencies before running the check.
+It uses the first lockfile present in this order. `pnpm-lock.yaml` selects `pnpm install --frozen-lockfile`, `package-lock.json` selects `npm ci`, and `yarn.lock` selects `yarn install --frozen-lockfile`.
+Without a lockfile, sync goes straight to the check.
+Dependency preparation and the check each have a 300-second timeout. A failed install stops verification and marks the task failed.
+The run history in SQLite keeps up to 4,000 characters of combined standard output and standard error per command, with terminal controls escaped and known credential values masked.
+The board shows the failure reason and the last few lines.
+
+Both commands can execute code the worker modified, outside the worker sandbox and with your user's privileges. Enable verification only for trusted repositories.
+Both commands receive only `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `LANG`, `LC_*`, `TZ`, `TERM`, `TMPDIR` and `CI` from the environment by default. List further names in `TABANE_WORK_VERIFY_ENV_PASSTHROUGH` (comma-separated) only if the commands need them.
 On upgrade, previously imported standard test commands are cleared because they may have been inferred. Reimport a manifest with an explicit `test_command` to restore verification.
 Review the worktree and tests before integrating changes. Merge, push and deployment are maintainer actions.
 `tabane-work task diff <id>` prints a task's changes without following the worker-controlled `.git` in its checkout.
