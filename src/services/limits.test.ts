@@ -56,7 +56,7 @@ describe('diskStopReason', () => {
 const project = (id: string): ProjectRecord => ({
   id, repoPath: `/tmp/${id}`, defaultBranch: 'main', priority: 50, concurrency: 1, testCommand: null,
   lintCommand: null, slackChannel: null, quietHours: null, autonomy: DEFAULT_AUTONOMY, enabled: true,
-  sourceManifest: null, lastScannedAt: null, focusedUntil: null, allocation: null,
+  siteOnly: false, sourceManifest: null, lastScannedAt: null, focusedUntil: null, allocation: null,
   createdAt: '2026-12-05T00:00:00.000Z', updatedAt: '2026-12-05T00:00:00.000Z',
 });
 

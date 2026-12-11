@@ -84,6 +84,40 @@ describe('WorkDb', () => {
     ).toThrow(/protected/i);
   });
 
+  it('stores site-only settings and defaults new projects to off', () => {
+    const project = {
+      id: 'demo', repoPath: '/tmp/demo', defaultBranch: 'main', priority: 50, concurrency: 1,
+      testCommand: null, lintCommand: null, slackChannel: null, quietHours: null,
+      autonomy: DEFAULT_AUTONOMY, enabled: true, sourceManifest: null,
+    };
+    expect(db.upsertProject(project)).toMatchObject({ siteOnly: false });
+    expect(db.upsertProject({ ...project, siteOnly: true })).toMatchObject({ siteOnly: true });
+    expect(db.upsertProject({ ...project, priority: 70 })).toMatchObject({ priority: 70, siteOnly: true });
+    expect(db.setProjectSiteOnly('demo', false)).toMatchObject({ siteOnly: false });
+  });
+
+  it('migrates legacy projects to site-only off and keeps the setting on reopen', () => {
+    db.upsertProject({
+      id: 'demo', repoPath: '/tmp/demo', defaultBranch: 'main', priority: 50, concurrency: 1,
+      testCommand: null, lintCommand: null, slackChannel: null, quietHours: null,
+      autonomy: DEFAULT_AUTONOMY, enabled: true, sourceManifest: null,
+    });
+    const path = join(dir, 'work.db');
+    db.close();
+    const raw = new DatabaseSync(path);
+    if (raw.prepare('SELECT 1 FROM pragma_table_info(?) WHERE name = ?').get('projects', 'site_only')) {
+      raw.exec('ALTER TABLE projects DROP COLUMN site_only');
+    }
+    raw.close();
+
+    db = new WorkDb(path);
+    expect(db.getProject('demo')).toMatchObject({ siteOnly: false });
+    db.setProjectSiteOnly('demo', true);
+    db.close();
+    db = new WorkDb(path);
+    expect(db.getProject('demo')).toMatchObject({ siteOnly: true });
+  });
+
   it('should migrate persisted project and task rows on every reopen safely', () => {
     const project = db.upsertProject({
       id: 'demo', repoPath: '/tmp/demo', defaultBranch: 'main', priority: 50, concurrency: 1,

@@ -210,7 +210,7 @@ describe('renderWorkBoard', () => {
     const project = {
       id: 'demo', repoPath: '/srv/demo', defaultBranch: 'main', priority: 50, concurrency: 1, testCommand: null,
       lintCommand: null, slackChannel: null, quietHours: null, autonomy: DEFAULT_AUTONOMY, enabled: true,
-      sourceManifest: null, lastScannedAt: null, focusedUntil: '2026-12-05T04:00:00.000Z', allocation: null,
+      siteOnly: false, sourceManifest: null, lastScannedAt: null, focusedUntil: '2026-12-05T04:00:00.000Z', allocation: null,
       createdAt: generatedAt.toISOString(), updatedAt: generatedAt.toISOString(),
     } as const;
     const weekly: TabaneWindow = {

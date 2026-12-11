@@ -8,7 +8,7 @@ const cjk = /[぀-ヿ一-鿿]/u;
 const project: ProjectRecord = {
   id: 'demo', repoPath: '/srv/demo', defaultBranch: 'main', priority: 50, concurrency: 1, testCommand: 'pnpm test',
   lintCommand: null, slackChannel: null, quietHours: null, autonomy: DEFAULT_AUTONOMY, enabled: true,
-  sourceManifest: null, lastScannedAt: null, focusedUntil: null, allocation: null, createdAt: '', updatedAt: '',
+  siteOnly: false, sourceManifest: null, lastScannedAt: null, focusedUntil: null, allocation: null, createdAt: '', updatedAt: '',
 };
 const task: TaskRecord = {
   id: 7, projectId: 'demo', title: 'Add a test', description: 'Cover the empty case', kind: 'implement',

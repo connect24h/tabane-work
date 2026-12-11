@@ -10,7 +10,7 @@ const generatedAt = new Date('2026-12-05T02:36:00.000Z'); // 11:36 in Tokyo
 const project: ProjectRecord = {
   id: 'demo', repoPath: '/srv/demo', defaultBranch: 'main', priority: 50, concurrency: 1, testCommand: null,
   lintCommand: null, slackChannel: null, quietHours: null, autonomy: DEFAULT_AUTONOMY, enabled: true,
-  sourceManifest: null, lastScannedAt: null, focusedUntil: null, allocation: null, createdAt: '', updatedAt: '',
+  siteOnly: false, sourceManifest: null, lastScannedAt: null, focusedUntil: null, allocation: null, createdAt: '', updatedAt: '',
 };
 
 const goal: GoalRecord = {

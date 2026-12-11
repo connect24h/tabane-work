@@ -388,6 +388,50 @@ function taskInReview(worktreePath = dir, worker: WorkerName = 'codex') {
 
 const roomyBudget = () => evaluateBudget(ABUNDANT_STATUS, NOW);
 
+it('skips new and rework writing tasks for site-only projects on the VPS', () => {
+  addProject('demo');
+  addProject('plain');
+  db.setProjectSiteOnly('demo', true, NOW);
+  const writing = (['implement', 'verify', 'design'] as const).map((kind) => addTask('demo', 'codex', kind));
+  const rework = taskInReview();
+  db.markReviewRunning(rework.id, { worker: 'claude', pardevRun: 'review', pardevTask: 'r1' }, NOW);
+  db.proposeTaskRework(rework.id, { reviewNotes: 'Fix the boundary' }, NOW);
+  db.approveTask(rework.id, NOW);
+  const research = addTask('demo', 'agy', 'research');
+  const plain = addTask('plain');
+
+  const plan = planDispatch(db, roomyBudget(), { now: NOW, maxDispatch: 10 });
+  expect(plan.assignments.map(({ task }) => task.id)).toEqual([research.id, plain.id]);
+  expect(plan.skippedReasons).toEqual([...writing, rework].map(({ id }) =>
+    `task #${id}: project demo runs writing work at sites only`));
+});
+
+it('keeps auto-scan and cross-review on the VPS for a site-only project', () => {
+  addProject('demo');
+  db.setProjectSiteOnly('demo', true, NOW);
+  const review = taskInReview();
+  addTask('demo');
+
+  const plan = planDispatch(db, roomyBudget(), { now: NOW, allowAutoScan: true, maxDispatch: 3 });
+  expect(plan.reviewAssignments.map(({ task }) => task.id)).toEqual([review.id]);
+  expect(plan.autoScanProjects).toEqual(['demo']);
+  expect(plan.assignments).toEqual([]);
+});
+
+it('rejects a stale VPS claim after enabling site-only', () => {
+  addProject('demo');
+  const writing = addTask('demo');
+  const research = addTask('demo', 'agy', 'research');
+  const plan = planDispatch(db, roomyBudget(), { now: NOW });
+  expect(plan.assignments.map(({ task }) => task.id)).toContain(writing.id);
+  db.setProjectSiteOnly('demo', true, NOW);
+
+  const claim = { worker: 'codex', orchestrator: 'local', pardevRun: 'dispatch', pardevTask: 't1' } as const;
+  expect(db.claimTask(writing.id, claim, NOW)).toBe(false);
+  expect(db.getTask(writing.id)?.status).toBe('ready');
+  expect(db.claimTask(research.id, { ...claim, worker: 'agy' }, NOW)).toBe(true);
+});
+
 it('should skip task dispatch and scans during focus or repo activity and resume at focus expiry', () => {
   addProject('focused');
   addProject('active');

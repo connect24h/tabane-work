@@ -9,7 +9,7 @@ import {
   type TaskCategory,
   type TaskRisk,
 } from '../domain/autonomy.ts';
-import type { TaskKind, WorkerName } from '../domain/budget.ts';
+import { WRITING_TASK_KINDS, type TaskKind, type WorkerName } from '../domain/budget.ts';
 import { parseAllocation, type Allocation } from '../domain/allocation.ts';
 import { GOALS_SCHEMA_SQL, GoalStore } from './goals.ts';
 import { ensurePrivateDatabase } from './private-state.ts';
@@ -42,6 +42,7 @@ export interface ProjectRecord {
   readonly quietHours: QuietHours | null;
   readonly autonomy: ProjectAutonomy;
   readonly enabled: boolean;
+  readonly siteOnly: boolean;
   readonly sourceManifest: string | null;
   readonly lastScannedAt: string | null;
   readonly focusedUntil: string | null;
@@ -63,6 +64,7 @@ export interface UpsertProjectInput {
   readonly quietHours: QuietHours | null;
   readonly autonomy: ProjectAutonomy;
   readonly enabled: boolean;
+  readonly siteOnly?: boolean;
   readonly sourceManifest: string | null;
 }
 
@@ -161,6 +163,7 @@ CREATE TABLE IF NOT EXISTS projects (
   quiet_hours_json TEXT,
   autonomy_json TEXT NOT NULL,
   enabled INTEGER NOT NULL DEFAULT 1,
+  site_only INTEGER NOT NULL DEFAULT 0,
   source_manifest TEXT,
   last_scanned_at TEXT,
   focused_until TEXT,
@@ -223,6 +226,7 @@ const COLUMN_MIGRATIONS = [
   ['PRAGMA table_info(projects)', [
     ['focused_until', 'ALTER TABLE projects ADD COLUMN focused_until TEXT'],
     ['allocation_json', 'ALTER TABLE projects ADD COLUMN allocation_json TEXT'],
+    ['site_only', 'ALTER TABLE projects ADD COLUMN site_only INTEGER NOT NULL DEFAULT 0'],
   ]],
   ['PRAGMA table_info(tasks)', [
     ['review_status', "ALTER TABLE tasks ADD COLUMN review_status TEXT NOT NULL DEFAULT 'pending'"],
@@ -310,6 +314,7 @@ function mapProject(row: Record<string, unknown>): ProjectRecord {
     quietHours: quietRaw ? quietHoursSchema.parse(JSON.parse(quietRaw)) : null,
     autonomy: autonomySchema.parse(JSON.parse(str(row.autonomy_json))),
     enabled: num(row.enabled) === 1,
+    siteOnly: num(row.site_only) === 1,
     sourceManifest: optStr(row.source_manifest),
     lastScannedAt: optStr(row.last_scanned_at),
     focusedUntil: optStr(row.focused_until),
@@ -397,12 +402,13 @@ export class WorkDb {
   upsertProject(input: UpsertProjectInput, now: Date = new Date()): ProjectRecord {
     const safePath = assertSafeRepoPath(input.repoPath, this.protectedPaths);
     const ts = now.toISOString();
+    const siteOnly = input.siteOnly === undefined ? null : Number(input.siteOnly);
     this.db
       .prepare(
         `INSERT INTO projects (
           id, repo_path, default_branch, priority, concurrency, test_command, lint_command,
-          slack_channel, quiet_hours_json, autonomy_json, enabled, source_manifest, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          slack_channel, quiet_hours_json, autonomy_json, enabled, source_manifest, created_at, updated_at, site_only
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, 0))
         ON CONFLICT(id) DO UPDATE SET
           repo_path = excluded.repo_path,
           default_branch = excluded.default_branch,
@@ -415,7 +421,8 @@ export class WorkDb {
           autonomy_json = excluded.autonomy_json,
           enabled = excluded.enabled,
           source_manifest = excluded.source_manifest,
-          updated_at = excluded.updated_at`,
+          updated_at = excluded.updated_at,
+          site_only = COALESCE(?, projects.site_only)`,
       )
       .run(
         input.id,
@@ -432,6 +439,8 @@ export class WorkDb {
         input.sourceManifest,
         ts,
         ts,
+        siteOnly,
+        siteOnly,
       );
     const record = this.getProject(input.id);
     if (!record) throw new Error(`Failed to read project after upsert: ${input.id}`);
@@ -467,6 +476,14 @@ export class WorkDb {
     const updated = this.db
       .prepare('UPDATE projects SET allocation_json = ?, updated_at = ? WHERE id = ? RETURNING *')
       .get(json, now.toISOString(), id);
+    if (!updated) throw new Error(`Project not found: ${id}`);
+    return mapProject(updated);
+  }
+
+  setProjectSiteOnly(id: string, siteOnly: boolean, now: Date = new Date()): ProjectRecord {
+    const updated = this.db
+      .prepare('UPDATE projects SET site_only = ?, updated_at = ? WHERE id = ? RETURNING *')
+      .get(Number(siteOnly), now.toISOString(), id);
     if (!updated) throw new Error(`Project not found: ${id}`);
     return mapProject(updated);
   }
@@ -628,8 +645,10 @@ export class WorkDb {
           started_at = ?, updated_at = ?
         WHERE id = ? AND status = 'ready'
           AND (SELECT (${PROJECT_SLOT_COUNT_SQL}) < project.concurrency
+            AND (project.site_only = 0 OR tasks.kind NOT IN (SELECT value FROM json_each(?)))
             FROM projects AS project WHERE project.id = tasks.project_id)`)
-        .run(claim.worker, claim.orchestrator, claim.pardevRun, claim.pardevTask, ts, ts, id);
+        .run(claim.worker, claim.orchestrator, claim.pardevRun, claim.pardevTask, ts, ts, id,
+          JSON.stringify(WRITING_TASK_KINDS));
       this.db.exec('COMMIT');
       return result.changes === 1;
     } catch (error) {

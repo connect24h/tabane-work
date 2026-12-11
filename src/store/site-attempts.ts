@@ -3,7 +3,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
 import { DEFAULT_WORK_LIMITS } from '../config/local-config.ts';
 import { TASK_CATEGORIES, TASK_RISKS } from '../domain/autonomy.ts';
-import { TASK_KINDS, WORKER_NAMES, type WorkerName } from '../domain/budget.ts';
+import { TASK_KINDS, WORKER_NAMES, WRITING_TASK_KINDS, type WorkerName } from '../domain/budget.ts';
 import { orderReadyTasks } from '../services/allocation.ts';
 import type { SiteRecord } from './sites.ts';
 import type { TaskRecord, WorkDb } from './work-db.ts';
@@ -65,7 +65,16 @@ const claimedTaskSchema = z.object({
   id: z.number().int(), projectId: z.string(), title: z.string(), description: z.string(),
   kind: z.enum(TASK_KINDS), category: z.enum(TASK_CATEGORIES), risk: z.enum(TASK_RISKS),
   assignedWorker: z.enum(WORKER_NAMES).nullish(),
+  reviewNotes: z.string().optional(),
 });
+function claimTask(task: TaskRecord | null, assignedWorker = task?.assignedWorker) {
+  if (!task) throw new Error('The claimed task is missing.');
+  return claimedTaskSchema.parse({
+    ...task, assignedWorker,
+    reviewNotes: task.reviewRounds > 0 ? task.reviewNotes ?? undefined : undefined,
+  });
+}
+
 const attemptRowSchema = z.object({
   id: siteAttemptIdSchema, task_id: z.number().int(), site_id: z.string(), generation,
   base_ref: z.string(), status: z.enum(['running', 'expired', 'reported', 'released']),
@@ -228,7 +237,7 @@ export class SiteAttemptStore {
     if (site.accounts[worker] === undefined) {
       this.audit({ siteId, action: 'quota_unknown', detail: { attemptId: attempt.id, generation: attempt.generation } }, now);
     }
-    return { kind: 'claimed', claim: { task: claimedTaskSchema.parse({ ...task, assignedWorker: worker }), attempt } };
+    return { kind: 'claimed', claim: { task: claimTask(task, worker), attempt } };
   }
 
   private resumeClaim(siteId: string, now: Date): SiteOperationReply | null {
@@ -238,7 +247,7 @@ export class SiteAttemptStore {
     `).get(siteId);
     if (!row) return null;
     const { id, taskId, generation, expiresAt } = mapAttempt(row);
-    const task = claimedTaskSchema.parse(this.work.getTask(taskId));
+    const task = claimTask(this.work.getTask(taskId));
     this.audit({ siteId, action: 'claim_resume', detail: { attemptId: id, generation } }, now);
     return { kind: 'claimed', claim: { task, attempt: { id, generation, expiresAt } } };
   }
@@ -249,11 +258,13 @@ export class SiteAttemptStore {
     const eligible = new Set(this.db.prepare(`
       SELECT task.id
       FROM tasks AS task JOIN projects AS project ON project.id = task.project_id
-      WHERE task.status = 'ready' AND task.kind = 'implement' AND task.review_rounds = 0
+      WHERE task.status = 'ready'
+        AND ((project.site_only = 0 AND task.kind = 'implement' AND task.review_rounds = 0)
+          OR (project.site_only = 1 AND task.kind IN (SELECT value FROM json_each(?))))
         AND project.enabled = 1 AND project.id IN (SELECT value FROM json_each(?))
         AND (${PROJECT_SLOT_COUNT_SQL}) < project.concurrency
         AND NOT EXISTS (SELECT 1 FROM site_attempts WHERE task_id = task.id AND status = 'running')
-    `).all(JSON.stringify(site.projects)).map((row) => row.id));
+    `).all(JSON.stringify(WRITING_TASK_KINDS), JSON.stringify(site.projects)).map((row) => row.id));
     if (eligible.size === 0) return { action: 'claim_empty' };
     const history = this.work.listTasks();
     const ready = orderReadyTasks({
