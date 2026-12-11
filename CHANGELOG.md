@@ -17,6 +17,10 @@ dispatches coding CLIs (Codex, Claude Code, agy) to separate git worktrees withi
   tabane's dashboard. The page runs no script.
 - `lang` setting (`en` by default, or `ja`) for the board, task names and the instructions sent to workers.
 - `agyModel` setting: the model is passed to agy only when it is set.
+- `pace` setting (`normal` by default, `turbo` or `conserve`), overridden by `TABANE_WORK_PACE`. `turbo` stops
+  at 90% of each weekly quota. `conserve` keeps `dispatch` from starting new tasks and automatic scans, while
+  cross-reviews of finished work, `sync` and `board` continue. `budget` and `dispatch --json` report the pace
+  and its source; an unknown `TABANE_WORK_PACE` value is an error.
 - `task diff` shows a finished task's changes without following its worktree's `.git` file.
 - `cleanup` removes the checkouts of finished tasks and their merged runner branches. It asks before
   deleting, or needs `--yes` when not run in a terminal. It keeps checkouts with changes and unmerged branches.
@@ -25,8 +29,9 @@ dispatches coding CLIs (Codex, Claude Code, agy) to separate git worktrees withi
 
 ### Security
 
-- Proposals from workers, and rework requests, need human approval. `task approve` shows the full request
-  and the review findings, with terminal control characters escaped, and asks for confirmation.
+- Proposals from workers, and rework requests, need human approval. `task approve` shows the exact prompt
+  the worker will receive, including the review findings, with terminal control characters escaped, and asks
+  for confirmation.
 - Git runs on worktrees only through the registered admin directory. `commondir` and `gitdir` are checked
   before every call, and git runs on a private copy of `HEAD` and the index. Hooks, filesystem monitors,
   external diff drivers and inherited `GIT_*` variables are disabled.
@@ -34,6 +39,13 @@ dispatches coding CLIs (Codex, Claude Code, agy) to separate git worktrees withi
   verification commands must be configured explicitly.
 - State directories that the current user does not own, or that others can write without the sticky bit,
   are refused. Exported patches omit sensitive untracked files.
+- New files are listed with the ignore rules of the base commit only, so a worker cannot hide files from the
+  patch, `task diff` or review by writing a `.gitignore` or `info/exclude`. A change that only adds files is
+  verified and reviewed instead of being marked done. Inspection fails closed past 1,000 new files, 16 MiB
+  of new content, or on a nested Git repository.
+- Verification commands run with an allow-listed environment (`PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`,
+  `LANG`, `LC_*`, `TZ`, `TERM`, `TMPDIR` and `CI`), so code the worker modified cannot read tokens from
+  tabane-work's environment. `TABANE_WORK_VERIFY_ENV_PASSTHROUGH` adds further names.
 
 ### Fixed
 
@@ -44,3 +56,7 @@ dispatches coding CLIs (Codex, Claude Code, agy) to separate git worktrees withi
   commit recorded at dispatch.
 - Quiet hours use the configured time zone. Unknown time zones are rejected with a readable error.
 - Invalid or expired quota timestamps are rejected.
+- `project add` refuses a `--repo` that does not exist or is not a Git work tree.
+- `--help` and `-h` after any command print the usage text instead of failing.
+- Node.js's `ExperimentalWarning` for `node:sqlite` is no longer printed on every command.
+- The example config leaves `timeZone` unset, so the system time zone applies, as documented.

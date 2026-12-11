@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { z } from 'zod';
-import { WORKER_NAMES, type WorkerName } from '../domain/budget.ts';
+import { PACES, WORKER_NAMES, type Pace, type WorkerName } from '../domain/budget.ts';
 
 function isBoardHref(href: string): boolean {
   // Browsers interpret backslashes as slashes in HTTP(S) URLs.
@@ -17,6 +17,27 @@ const boardLinkSchema = z.object({
 });
 
 export type BoardLink = Readonly<z.infer<typeof boardLinkSchema>>;
+
+/** The page and the action endpoint share one origin, so the endpoint is a plain path. */
+const actionPathSchema = z.string().max(200).regex(/^(?:\/[A-Za-z0-9._~-]+)+$/, 'Expected an absolute path such as /tabane/work-api');
+const originSchema = z.string().max(200).refine((value) => {
+  if (!URL.canParse(value)) return false;
+  const url = new URL(value);
+  return url.origin === value && (url.protocol === 'https:' || url.hostname === '127.0.0.1' || url.hostname === 'localhost');
+}, 'Expected an origin such as https://example.com');
+
+const boardActionsSchema = z.object({
+  url: actionPathSchema,
+  origin: originSchema,
+  returnUrl: z.string().min(1).max(256).refine(isBoardHref, 'Expected a relative path or HTTPS URL'),
+  // A port below 1024 keeps unprivileged local users from taking it over while the service is down.
+  port: z.number().int().min(1).max(65535).default(8787),
+  /** File holding the value the reverse proxy sends in X-Tabane-Work-Proxy-Key; requests without it are refused. */
+  proxyKeyFile: z.string().min(1).max(4096).optional(),
+  publishCommand: z.array(z.string().min(1).max(4096)).min(1).max(32).optional(),
+});
+
+export type BoardActionsConfig = Readonly<z.infer<typeof boardActionsSchema>>;
 
 export const LANGS = ['en', 'ja'] as const;
 export type Lang = (typeof LANGS)[number];
@@ -65,11 +86,23 @@ const localConfigSchema = z.object({
   timeZone: z.string().min(1).optional(),
   boardOutputPath: z.string().min(1).optional(),
   boardLinks: z.array(boardLinkSchema).max(6).optional(),
+  boardActions: boardActionsSchema.optional(),
   lang: z.enum(LANGS).default('en'),
   agyModel: z.string().trim().min(1).max(100).optional(),
   workerAccounts: z.partialRecord(z.enum(WORKER_NAMES), z.string().regex(/^[a-z0-9][a-z0-9-]{0,31}$/)).optional(),
   limits: limitsSchema.optional(),
+  pace: z.enum(PACES).optional(),
+  autoApprove: z.boolean().default(false),
+  workers: z.array(z.enum(WORKER_NAMES)).min(1)
+    .refine((list) => new Set(list).size === list.length, 'Expected each worker once').optional(),
+  preferredWorker: z.enum(WORKER_NAMES).optional(),
+  interactiveCap: z.boolean().default(true),
+}).refine((config) => !config.preferredWorker || !config.workers || config.workers.includes(config.preferredWorker), {
+  message: 'preferredWorker must be one of workers', path: ['preferredWorker'],
 });
+
+export const PACE_ENV = 'TABANE_WORK_PACE';
+export type PaceSource = 'default' | 'config' | 'env';
 
 export interface LocalConfig {
   readonly protectedPaths: readonly string[];
@@ -78,6 +111,8 @@ export interface LocalConfig {
   readonly timeZone: string;
   readonly boardOutputPath: string;
   readonly boardLinks: readonly BoardLink[];
+  /** Approve and reject buttons on the board, served by `tabane-work serve`; null hides them. */
+  readonly boardActions: BoardActionsConfig | null;
   /** Language of the board and of the instructions sent to workers. */
   readonly lang: Lang;
   /** Model passed to agy workers and reviewers; agy's own default applies when unset. */
@@ -85,6 +120,17 @@ export interface LocalConfig {
   readonly workerAccounts?: Readonly<Partial<Record<WorkerName, string>>>;
   /** Limits that pause auto-scans and new work; disabled limits are 0. */
   readonly limits: WorkLimits;
+  /** Pace of automatic dispatch; TABANE_WORK_PACE overrides the config file. */
+  readonly pace: Pace;
+  readonly paceSource: PaceSource;
+  /** Approve every proposal of an enabled project at each dispatch, without waiting for a person. */
+  readonly autoApprove: boolean;
+  /** Workers that dispatch may use; null allows all. */
+  readonly workers: readonly WorkerName[] | null;
+  /** Worker tried first for tasks without their own preferred worker, and for scans. */
+  readonly preferredWorker: WorkerName | null;
+  /** Limit a worker that is open in a terminal to one automatic task at a time. */
+  readonly interactiveCap: boolean;
 }
 
 export function defaultConfigPath(env: NodeJS.ProcessEnv = process.env): string {
@@ -108,6 +154,18 @@ function envProtectedPaths(env: NodeJS.ProcessEnv): readonly string[] {
     .filter(Boolean);
 }
 
+function resolvePace(configured: Pace | undefined, env: NodeJS.ProcessEnv): { pace: Pace; paceSource: PaceSource } {
+  const raw = env[PACE_ENV];
+  // An empty value means unset, like the other TABANE_WORK_* variables.
+  if (raw) {
+    if (!(PACES as readonly string[]).includes(raw)) {
+      throw new Error(`Invalid ${PACE_ENV} "${raw}": expected one of ${PACES.join(', ')}`);
+    }
+    return { pace: raw as Pace, paceSource: 'env' };
+  }
+  return configured === undefined ? { pace: 'normal', paceSource: 'default' } : { pace: configured, paceSource: 'config' };
+}
+
 function isTimeZone(timeZone: string): boolean {
   try {
     new Intl.DateTimeFormat('en', { timeZone });
@@ -129,6 +187,7 @@ export function loadLocalConfig(
   if (parsed.timeZone !== undefined && !isTimeZone(parsed.timeZone)) {
     throw new Error(`Invalid timeZone "${parsed.timeZone}" in ${configPath}: expected an IANA time zone such as "Asia/Tokyo"`);
   }
+  const pace = resolvePace(parsed.pace, env);
   return {
     protectedPaths: [...new Set([...parsed.protectedPaths, ...fromEnv])],
     defaultDisabledProjects: parsed.defaultDisabledProjects,
@@ -136,9 +195,15 @@ export function loadLocalConfig(
     timeZone: parsed.timeZone ?? fallbackTz,
     boardOutputPath: parsed.boardOutputPath ?? fallbackBoard,
     boardLinks: parsed.boardLinks ?? [{ label: DEFAULT_BOARD_LINK_LABELS[parsed.lang], href: './' }],
+    boardActions: parsed.boardActions ?? null,
     lang: parsed.lang,
     limits: resolveLimits(parsed.limits),
     ...(parsed.agyModel === undefined ? {} : { agyModel: parsed.agyModel }),
     ...(parsed.workerAccounts === undefined ? {} : { workerAccounts: parsed.workerAccounts }),
+    ...pace,
+    autoApprove: parsed.autoApprove,
+    workers: parsed.workers ?? null,
+    preferredWorker: parsed.preferredWorker ?? null,
+    interactiveCap: parsed.interactiveCap,
   };
 }

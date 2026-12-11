@@ -16,6 +16,8 @@ import {
   selectWorker,
   WORKER_NAMES,
   type BudgetSummary,
+  type Pace,
+  type TaskKind,
   type WorkerName,
 } from '../domain/budget.ts';
 import type { WorkLimits } from '../config/local-config.ts';
@@ -58,7 +60,15 @@ export interface PlanDispatchOptions {
   readonly limits?: WorkLimits;
   /** Free space where worker checkouts are created; a missing reading stops work when the disk limit is on. */
   readonly disks?: readonly DiskReading[];
+  /** Workers that may receive tasks, scans and cross-reviews; all workers when unset. */
+  readonly allowedWorkers?: ReadonlySet<WorkerName>;
+  /** Worker tried first for tasks without their own preferred worker, and for scans. */
+  readonly preferredWorker?: WorkerName;
+  /** Under 'conserve', only cross-reviews of finished implementations are planned. */
+  readonly pace?: Pace;
 }
+
+export const CONSERVE_PACE_REASON = 'pace: conserve: new tasks and auto-scan are paused';
 
 const DEFAULT_SCAN_COOLDOWN_HOURS = 6;
 
@@ -100,6 +110,13 @@ export function planDispatch(db: WorkDb, budget: BudgetSummary, options: PlanDis
 
   const reviewAssignments = assignTasks(db.listTasks({ status: 'review' })
     .filter((task) => task.reviewStatus === 'pending'), state, maxDispatch);
+  if (options.pace === 'conserve') {
+    // Reviews finish work that already ran; new tasks and scans wait for another pace.
+    return {
+      assignments: [], reviewAssignments, autoScanProjects: [], autoScanWorkers: {},
+      skippedReasons: [CONSERVE_PACE_REASON, ...state.skippedReasons],
+    };
+  }
   const remaining = maxDispatch - reviewAssignments.length;
   const ready = db.listTasks({ status: 'ready' }).toSorted((a, b) => {
     const pa = state.projects.get(a.projectId)?.priority ?? 0;
@@ -137,7 +154,7 @@ function assignTasks(tasks: readonly TaskRecord[], state: PlanningState, limit: 
     const budget = availableBudget(state);
     const picked = review
       ? (task.assignedWorker && selectCrossReviewer(budget, task.assignedWorker))
-      : selectWorker(budget, task.kind, task.preferredWorker);
+      : pickWorker(state, budget, task.kind, task.preferredWorker);
     if (!picked) {
       const role = review ? 'cross-reviewer' : 'worker';
       state.skippedReasons.push(`task #${task.id}: no ${role} capacity left under dispatch caps`);
@@ -201,12 +218,39 @@ function planAutoScans(state: PlanningState, limit: number): (readonly [string, 
       continue;
     }
     if (!scanCooldownElapsed(project, now, options.scanCooldownHours ?? DEFAULT_SCAN_COOLDOWN_HOURS)) continue;
-    const picked = selectWorker(availableBudget(state), 'propose');
+    const picked = pickWorker(state, availableBudget(state), 'propose', null);
     if (!picked) break;
     scans.push([project.id, picked.worker]);
     reserveSlot(state, project.id, picked.worker);
   }
   return scans;
+}
+
+/** Tries the task's own worker or the configured preference alone, then any worker with room. */
+function pickWorker(state: PlanningState, budget: BudgetSummary, kind: TaskKind, taskWorker: WorkerName | null) {
+  const preferred = taskWorker ?? state.options.preferredWorker ?? null;
+  if (preferred) {
+    const others = new Set(WORKER_NAMES.filter((name) => name !== preferred));
+    const picked = selectWorker(budget, kind, preferred, others);
+    if (picked) return picked;
+  }
+  return selectWorker(budget, kind, taskWorker);
+}
+
+/** Moves every proposal of an enabled project to ready; returns the approved task ids. */
+export function autoApproveProposals(db: WorkDb, now: Date = new Date()): number[] {
+  const enabled = new Set(db.listProjects().filter((project) => project.enabled).map(({ id }) => id));
+  const approved: number[] = [];
+  for (const task of db.listTasks({ status: 'proposed' })) {
+    if (!enabled.has(task.projectId)) continue;
+    try {
+      db.approveTask(task.id, now);
+      approved.push(task.id);
+    } catch {
+      // Another process changed the task first; it is left as that process wrote it.
+    }
+  }
+  return approved;
 }
 
 function reserveSlot(state: PlanningState, projectId: string, worker: WorkerName): void {
@@ -221,7 +265,8 @@ function availableBudget(state: PlanningState): BudgetSummary {
     const cap = state.options.interactiveWorkers?.has(name)
       ? Math.min(worker.recommendedConcurrency, 1)
       : worker.recommendedConcurrency;
-    const blocked = worker.blocked || (state.runningPerWorker.get(name) ?? 0) >= cap;
+    const allowed = state.options.allowedWorkers?.has(name) ?? true;
+    const blocked = !allowed || worker.blocked || (state.runningPerWorker.get(name) ?? 0) >= cap;
     workers[name] = { ...worker, blocked, recommendedConcurrency: blocked ? 0 : cap };
   }
   return { ...state.budget, workers };
@@ -465,6 +510,7 @@ function verifyWorktree(project: ProjectRecord, tree: TrustedWorktree) {
   try {
     const check = spawnSync('bash', ['-c', project.testCommand], {
       cwd: tree.path,
+      env: verificationEnvironment(),
       encoding: 'utf-8',
       stdio: 'ignore',
       timeout: 300_000,
@@ -474,6 +520,20 @@ function verifyWorktree(project: ProjectRecord, tree: TrustedWorktree) {
   } catch {
     return { passed: false, summary: 'could not verify an approved worktree' };
   }
+}
+
+const VERIFY_ENV_NAMES = new Set(['PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'LANG', 'TZ', 'TERM', 'TMPDIR', 'CI']);
+const envName = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+/**
+ * Verification runs code the worker may have modified, so it gets only basic locale and path variables, plus
+ * the names listed in TABANE_WORK_VERIFY_ENV_PASSTHROUGH. Tokens, NODE_OPTIONS and BASH_ENV stay behind.
+ */
+export function verificationEnvironment(source: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const extra = new Set((source.TABANE_WORK_VERIFY_ENV_PASSTHROUGH ?? '').split(',').map((name) => name.trim())
+    .filter((name) => envName.test(name)));
+  return Object.fromEntries(Object.entries(source).filter(([name, value]) => value !== undefined
+    && (VERIFY_ENV_NAMES.has(name) || name.startsWith('LC_') || extra.has(name))));
 }
 
 function registerProposals(db: WorkDb, sourceTask: TaskRecord, output: string, now: Date): number {

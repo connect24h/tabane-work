@@ -4,7 +4,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { devNull, tmpdir } from 'node:os';
-import { basename, dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, posix, resolve } from 'node:path';
 import { z } from 'zod';
 import type { ProjectRecord, TaskRecord } from '../store/work-db.ts';
 import { SAFE_GIT_ARGS } from './git-safety.ts';
@@ -201,8 +201,86 @@ export function latestReviewBase(project: ProjectRecord): string {
   return newer.status === 0 ? upstream : ref;
 }
 
-function untrackedPaths(tree: TrustedWorktree): readonly string[] {
-  return worktreeGit(tree, ['ls-files', '--others', '--exclude-standard', '-z']).split('\0').filter(Boolean);
+/** Beyond these, files that are new to the base cannot be reviewed, so inspection fails closed. */
+export const MAX_UNTRACKED_FILES = 1000;
+export const MAX_UNTRACKED_BYTES = 16 * 1024 * 1024;
+
+const gitignoreEntry = /^(?:100644|100755) blob ([0-9a-f]{40}|[0-9a-f]{64})\t((?:[^\n\r]*\/)?\.gitignore)$/;
+
+/**
+ * Lists files that are not tracked, honouring only the ignore rules committed in the base. The checkout's own
+ * `.gitignore` files, `info/exclude` and `core.excludesFile` are never read, because the worker can edit them.
+ */
+function untrackedPaths(tree: TrustedWorktree, base: string, enforceLimits = true): readonly string[] {
+  const scratch = mkdtempSync(join(tmpdir(), 'tabane-work-exclude-'));
+  let paths: string[];
+  try {
+    const rules = join(scratch, 'exclude');
+    writeFileSync(rules, baseIgnoreRules(tree, base), { flag: 'wx', mode: 0o600 });
+    paths = worktreeGit(tree, ['ls-files', '--others', `--exclude-from=${rules}`, '-z']).split('\0').filter(Boolean);
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+  if (enforceLimits) assertReviewable(tree, paths);
+  return paths;
+}
+
+/** Every `.gitignore` of the base tree, parents before children so that deeper rules take precedence. */
+function baseIgnoreRules(tree: TrustedWorktree, base: string): string {
+  const listing = worktreeGit(tree, ['ls-tree', '-r', '-z', '--full-tree', '--end-of-options', gitObjectId.parse(base)]);
+  const files = listing.split('\0').flatMap((line) => {
+    const match = gitignoreEntry.exec(line);
+    return match ? [{ blob: match[1]!, dir: posix.dirname(match[2]!) }] : [];
+  });
+  const depth = (dir: string) => (dir === '.' ? 0 : dir.split('/').length);
+  files.sort((a, b) => depth(a.dir) - depth(b.dir) || (a.dir < b.dir ? -1 : a.dir > b.dir ? 1 : 0));
+  return files.flatMap(({ blob, dir }) => worktreeGit(tree, ['cat-file', 'blob', blob]).split('\n')
+    .flatMap((line) => rebaseIgnorePattern(dir === '.' ? '' : dir, line) ?? [])).join('\n') + '\n';
+}
+
+/**
+ * Rewrites one line of `<dir>/.gitignore` so that it means the same from the top level, as `--exclude-from`
+ * patterns do. Patterns with an inner slash are anchored to `<dir>`; others match at any depth below it.
+ */
+export function rebaseIgnorePattern(dir: string, rawLine: string): string | null {
+  if (dir === '') return rawLine;
+  const line = trimTrailingSpaces(rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine);
+  if (line === '' || line.startsWith('#')) return null;
+  const negated = line.startsWith('!');
+  const body = negated ? line.slice(1) : line;
+  if (body === '') return null;
+  const prefix = dir.replace(/[\\*?[\]]/g, '\\$&');
+  const anchored = body.replace(/\/$/, '').includes('/');
+  const rebased = anchored ? `/${prefix}${body.startsWith('/') ? '' : '/'}${body}` : `/${prefix}/**/${body}`;
+  return negated ? `!${rebased}` : rebased;
+}
+
+/** Git drops trailing spaces unless a backslash escapes them. */
+function trimTrailingSpaces(line: string): string {
+  let end = line.length;
+  while (end > 0 && line[end - 1] === ' ') {
+    let escapes = 0;
+    while (end - 2 - escapes >= 0 && line[end - 2 - escapes] === '\\') escapes += 1;
+    if (escapes % 2 === 1) break;
+    end -= 1;
+  }
+  return line.slice(0, end);
+}
+
+/** Fails closed instead of building a patch that is too large to review or that hides a nested repository. */
+function assertReviewable(tree: TrustedWorktree, paths: readonly string[]): void {
+  if (paths.length > MAX_UNTRACKED_FILES) {
+    throw new Error(`untracked files exceed the review limit of ${MAX_UNTRACKED_FILES} files (${paths.length} found)`);
+  }
+  let bytes = 0;
+  for (const file of paths) {
+    const stat = lstatSync(join(tree.path, file), { throwIfNoEntry: false });
+    if (stat?.isDirectory()) throw new Error('an untracked nested repository cannot be reviewed');
+    bytes += stat?.size ?? 0;
+  }
+  if (bytes > MAX_UNTRACKED_BYTES) {
+    throw new Error(`untracked files exceed the review limit of ${MAX_UNTRACKED_BYTES / (1024 * 1024)} MiB`);
+  }
 }
 
 const sensitiveUntrackedName = /^(?:\.env|id_|credentials)|\.(?:pem|key)$/i;
@@ -210,25 +288,29 @@ const sensitiveUntrackedName = /^(?:\.env|id_|credentials)|\.(?:pem|key)$/i;
 export function readWorktreePatch(tree: TrustedWorktree, base: string): string {
   const commit = gitObjectId.parse(base);
   const tracked = worktreeGit(tree, ['diff', ...diffFlags, '--ignore-submodules=all', '--end-of-options', commit, '--']);
-  const untracked = untrackedPaths(tree)
+  const untracked = untrackedPaths(tree, commit)
     .filter((file) => !file.split('/').some((name) => sensitiveUntrackedName.test(name)))
     .map((file) => worktreeGit(tree, ['diff', '--no-index', ...diffFlags, '--', devNull, file], 1));
   return [tracked, ...untracked].join('');
 }
 
-export function readWorktreeDiffStat(tree: TrustedWorktree, base: string): string {
-  const changed = worktreeGit(tree, [
+function changedTrackedPaths(tree: TrustedWorktree, base: string): readonly string[] {
+  return worktreeGit(tree, [
     'diff', '--no-ext-diff', '--no-textconv', '--ignore-submodules=all', '--name-only', '-z',
     '--end-of-options', gitObjectId.parse(base), '--',
-  ]);
-  const count = new Set([...changed.split('\0').filter(Boolean), ...untrackedPaths(tree)]).size;
+  ]).split('\0').filter(Boolean);
+}
+
+/** Counts changed and new files; a change that only adds files is never empty. Fails closed past the limits. */
+export function readWorktreeDiffStat(tree: TrustedWorktree, base: string): string {
+  const count = new Set([...changedTrackedPaths(tree, base), ...untrackedPaths(tree, base)]).size;
   return count === 0 ? '' : `${count} files changed`;
 }
 
-/** True when the checkout has tracked changes against its HEAD or untracked files. */
+/** True when the checkout has tracked changes against its HEAD or untracked files, however many. */
 export function worktreeHasChanges(tree: TrustedWorktree): boolean {
   const head = worktreeGit(tree, ['rev-parse', '--verify', '--end-of-options', 'HEAD^{commit}']).trim();
-  return readWorktreeDiffStat(tree, head) !== '';
+  return changedTrackedPaths(tree, head).length > 0 || untrackedPaths(tree, head, false).length > 0;
 }
 
 /** Removes a checkout whose cleanliness was already checked, so git does not run inside it. */

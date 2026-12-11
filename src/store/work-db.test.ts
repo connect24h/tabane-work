@@ -176,6 +176,11 @@ describe('WorkDb', () => {
       reopened.close();
     }
     expect(db.approveTask(med.id).status).toBe('ready');
+
+    // A guarded reject leaves a task that has moved on untouched; an unguarded one still works as before.
+    expect(() => db.rejectTask(med.id, 'late click', new Date(), 'proposed')).toThrow(/changed status/);
+    expect(db.getTask(med.id)?.status).toBe('ready');
+    expect(db.rejectTask(med.id, 'by hand').status).toBe('rejected');
   });
 
   it('should transition task through claim, review, and done cleanly', () => {

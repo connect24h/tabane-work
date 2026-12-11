@@ -57,6 +57,25 @@ export const DEFAULT_BUDGET_POLICY: BudgetPolicy = {
   maxConcurrencyPerWorker: 3,
 };
 
+/**
+ * External pace setting for automatic dispatch.
+ * - normal: the default policy.
+ * - turbo: the default pacing, but weekly usage is capped at 90% to leave 10% of each weekly quota.
+ * - conserve: the default policy; dispatch starts no new tasks or automatic scans.
+ */
+export const PACES = ['normal', 'turbo', 'conserve'] as const;
+export type Pace = (typeof PACES)[number];
+
+export const TURBO_BUDGET_POLICY: BudgetPolicy = {
+  ...DEFAULT_BUDGET_POLICY,
+  weeklyTargetPercent: 90,
+  weeklyHardStop: 90,
+};
+
+export function budgetPolicyForPace(pace: Pace): BudgetPolicy {
+  return pace === 'turbo' ? TURBO_BUDGET_POLICY : DEFAULT_BUDGET_POLICY;
+}
+
 export interface WorkerBudget {
   readonly worker: WorkerName;
   readonly available: boolean;

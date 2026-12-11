@@ -5,9 +5,11 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_AUTONOMY } from '../domain/autonomy.ts';
-import { evaluateBudget, WORKER_NAMES, type TabaneStatusOutput, type TaskKind, type WorkerName } from '../domain/budget.ts';
+import {
+  budgetPolicyForPace, evaluateBudget, WORKER_NAMES, type TabaneStatusOutput, type TaskKind, type WorkerName,
+} from '../domain/budget.ts';
 import { WorkDb } from '../store/work-db.ts';
-import { executeDispatchPlan, expireStaleLaunches, planDispatch, parseProposalsFromOutput, parseReviewVerdict, syncRunningTasks } from './dispatcher.ts';
+import { autoApproveProposals, executeDispatchPlan, expireStaleLaunches, planDispatch, parseProposalsFromOutput, parseReviewVerdict, syncRunningTasks } from './dispatcher.ts';
 
 import type { DiskReading } from './limits.ts';
 import * as localRunner from './local-runner.ts';
@@ -435,6 +437,52 @@ it('should schedule reviews on focused/active projects only with an existing wor
   expect(plan.skippedReasons).toContainEqual(expect.stringMatching(new RegExp(`#${missing.id}.*worktree`)));
 });
 
+describe('pace', () => {
+  it.each([
+    { pace: 'normal', assigned: 1 },
+    { pace: 'turbo', assigned: 1 },
+    { pace: 'conserve', assigned: 0 },
+  ] as const)('$pace: reviews proceed and $assigned new task(s) start', ({ pace, assigned }) => {
+    addProject('demo');
+    const review = taskInReview();
+    addTask('demo');
+    const budget = evaluateBudget(ABUNDANT_STATUS, NOW, budgetPolicyForPace(pace));
+    const plan = planDispatch(db, budget, { now: NOW, allowAutoScan: true, pace });
+
+    expect(plan.reviewAssignments.map(({ task }) => task.id)).toEqual([review.id]);
+    expect(plan.assignments).toHaveLength(assigned);
+    const paused = expect.stringMatching(/^pace: conserve/);
+    if (pace === 'conserve') expect(plan.skippedReasons).toContainEqual(paused);
+    else expect(plan.skippedReasons).not.toContainEqual(paused);
+  });
+
+  it('conserve: plans no automatic scans even when they are allowed', () => {
+    addProject('demo');
+    expect(planDispatch(db, roomyBudget(), { now: NOW, allowAutoScan: true }).autoScanProjects).toEqual(['demo']);
+
+    const plan = planDispatch(db, roomyBudget(), { now: NOW, allowAutoScan: true, pace: 'conserve' });
+    expect(plan).toMatchObject({ assignments: [], reviewAssignments: [], autoScanProjects: [], autoScanWorkers: {} });
+    expect(plan.skippedReasons).toEqual(['pace: conserve: new tasks and auto-scan are paused']);
+  });
+
+  it('turbo: stops at 90% weekly usage where normal still dispatches', () => {
+    addProject('demo');
+    addTask('demo');
+    const nearCap: TabaneStatusOutput = {
+      ...ABUNDANT_STATUS,
+      windows: ABUNDANT_STATUS.windows.map((window) => window.window === '7d'
+        ? { ...window, usedPercent: 91, resetsAt: '2026-12-05T20:00:00.000Z' }
+        : window),
+    };
+    const normal = planDispatch(db, evaluateBudget(nearCap, NOW, budgetPolicyForPace('normal')), { now: NOW });
+    const turbo = planDispatch(db, evaluateBudget(nearCap, NOW, budgetPolicyForPace('turbo')), { now: NOW, pace: 'turbo' });
+
+    expect(normal.assignments.map(({ worker }) => worker)).toEqual(['codex']);
+    expect(turbo.assignments).toEqual([]);
+    expect(turbo.skippedReasons).toEqual(['all CLI workers reached hard stop threshold']);
+  });
+});
+
 it('should cap automatic scans at one per interactive worker', () => {
   for (let i = 0; i < 6; i++) addProject(`demo-${i}`);
   const plan = planDispatch(db, roomyBudget(), {
@@ -683,6 +731,58 @@ it.each([
   syncRunningTasks(db, { pardevHome: dir, now: NOW });
   expect(db.getTask(task.id)).toMatchObject({ status: 'review', verificationSummary: summary });
   expect(existsSync(join(worktree, 'marker'))).toBe(ran);
+});
+
+function finishedImplementationWithVerification(testCommand: string, change: (worktree: string) => void) {
+  const base = prepareRepo();
+  const worktree = join(dir, 'implementation-checkout');
+  fixtureGit('worktree', 'add', '--detach', worktree, base);
+  fixtureGit('config', 'core.excludesFile', devNull);
+  change(worktree);
+  const project = db.getProject('demo')!;
+  db.upsertProject({ ...project, testCommand, autonomy: { ...project.autonomy, run_tests: 'auto' } });
+  const task = startImplementation(worktree, 'codex');
+  const meta = join(dir, task.pardevRun!, task.pardevTask!);
+  mkdirSync(meta, { recursive: true });
+  writeFileSync(join(meta, 'state'), 'done');
+  writeFileSync(join(meta, 'exit'), '0');
+  return { task, worktree };
+}
+
+it('verifies and sends to review a change of new files that a worker-written .gitignore hides', () => {
+  const { task } = finishedImplementationWithVerification('printf verified > ../verify-marker', (worktree) => {
+    writeFileSync(join(worktree, '.gitignore'), '*\n');
+    writeFileSync(join(worktree, 'payload.sh'), 'echo hidden\n');
+  });
+
+  syncRunningTasks(db, { pardevHome: dir, now: NOW });
+  // Before the fix the change had an empty diff stat and went straight to done, unverified and unreviewed.
+  expect(db.getTask(task.id)).toMatchObject({ status: 'review', verificationSummary: 'configured verification passed' });
+  expect(readFileSync(join(dir, 'verify-marker'), 'utf-8')).toBe('verified');
+});
+
+it('runs verification with an allow-listed environment and explicit pass-through names only', () => {
+  const { task, worktree } = finishedImplementationWithVerification('env > verify-env', (checkout) => {
+    writeFileSync(join(checkout, 'tracked'), 'changed\n');
+  });
+  try {
+    vi.stubEnv('TABANE_WORK_FIXTURE_SECRET', 'fixture-secret-value');
+    vi.stubEnv('NODE_OPTIONS', '--no-warnings');
+    vi.stubEnv('BASH_ENV', join(dir, 'missing-bash-env'));
+    vi.stubEnv('LC_ALL', 'C');
+    vi.stubEnv('TABANE_WORK_FIXTURE_EXTRA', 'fixture-extra-value');
+    vi.stubEnv('TABANE_WORK_VERIFY_ENV_PASSTHROUGH', ' TABANE_WORK_FIXTURE_EXTRA , not-a-name,');
+    syncRunningTasks(db, { pardevHome: dir, now: NOW });
+  } finally {
+    vi.unstubAllEnvs();
+  }
+  expect(db.getTask(task.id)).toMatchObject({ status: 'review', verificationSummary: 'configured verification passed' });
+  const names = readFileSync(join(worktree, 'verify-env'), 'utf-8').split('\n').map((line) => line.split('=')[0]);
+  expect(names).toEqual(expect.arrayContaining(['PATH', 'LC_ALL', 'TABANE_WORK_FIXTURE_EXTRA']));
+  expect(readFileSync(join(worktree, 'verify-env'), 'utf-8')).not.toContain('fixture-secret-value');
+  for (const name of ['TABANE_WORK_FIXTURE_SECRET', 'NODE_OPTIONS', 'BASH_ENV', 'TABANE_WORK_VERIFY_ENV_PASSTHROUGH']) {
+    expect(names).not.toContain(name);
+  }
 });
 
 function prepareReviewFixture(author: WorkerName) {
@@ -1323,4 +1423,74 @@ it.each([
   } finally {
     vi.unstubAllEnvs();
   }
+});
+
+describe('worker policy and auto-approval', () => {
+  function addOpenTask(projectId: string, proposed = false) {
+    return db.createTask({
+      projectId, title: 'Open change', description: 'Original request',
+      kind: 'implement', category: 'feature', risk: 'medium', priority: 50,
+      proposed, preferredWorker: null, createdBy: 'auto-scan:codex',
+    }, NOW);
+  }
+  const claudeAndCodex = new Set<WorkerName>(['claude', 'codex']);
+
+  it('should use only the allowed workers for tasks, scans and cross-reviews', () => {
+    addProject('demo');
+    for (let i = 0; i < 8; i++) addOpenTask('demo');
+    const codexReview = taskInReview(dir, 'codex');
+    for (let i = 0; i < 4; i++) addProject(`scan-${i}`);
+    const plan = planDispatch(db, roomyBudget(), {
+      now: NOW, allowAutoScan: true, maxDispatch: 20, allowedWorkers: claudeAndCodex,
+    });
+
+    const used = [
+      ...plan.assignments.map(({ worker }) => worker),
+      ...plan.reviewAssignments.map(({ worker }) => worker),
+      ...Object.values(plan.autoScanWorkers ?? {}),
+    ];
+    expect(used.length).toBeGreaterThan(0);
+    expect(used).not.toContain('agy');
+    expect(plan.reviewAssignments.map(({ task, worker }) => [task.id, worker])).toEqual([[codexReview.id, 'claude']]);
+  });
+
+  it('should fill the preferred worker first and fall back when it is full', () => {
+    addProject('demo');
+    for (let i = 0; i < 8; i++) addOpenTask('demo');
+    const budget = roomyBudget();
+    const plan = planDispatch(db, budget, {
+      now: NOW, maxDispatch: 20, allowedWorkers: claudeAndCodex, preferredWorker: 'claude',
+    });
+
+    const workers = plan.assignments.map(({ worker }) => worker);
+    const claudeSlots = budget.workers.claude.recommendedConcurrency;
+    expect(claudeSlots).toBeGreaterThan(0);
+    expect(workers.slice(0, claudeSlots)).toEqual(Array(claudeSlots).fill('claude'));
+    expect(workers.slice(claudeSlots).length).toBeGreaterThan(0);
+    expect(new Set(workers.slice(claudeSlots))).toEqual(new Set(['codex']));
+  });
+
+  it('should keep a task-level worker ahead of the configured preference', () => {
+    addProject('demo');
+    const rework = addTask('demo', 'codex');
+    const plan = planDispatch(db, roomyBudget(), {
+      now: NOW, allowedWorkers: claudeAndCodex, preferredWorker: 'claude',
+    });
+
+    expect(plan.assignments.map(({ task, worker }) => [task.id, worker])).toEqual([[rework.id, 'codex']]);
+  });
+
+  it('should approve proposals of enabled projects only', () => {
+    addProject('demo');
+    addProject('off');
+    db.setProjectEnabled('off', false);
+    const proposal = addOpenTask('demo', true);
+    const disabled = addOpenTask('off', true);
+    const ready = addOpenTask('demo');
+
+    expect(autoApproveProposals(db, NOW)).toEqual([proposal.id]);
+    expect(db.getTask(proposal.id)?.status).toBe('ready');
+    expect(db.getTask(disabled.id)?.status).toBe('proposed');
+    expect(db.getTask(ready.id)?.status).toBe('ready');
+  });
 });

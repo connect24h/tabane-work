@@ -85,6 +85,25 @@ describe('loadLocalConfig', () => {
     expect(() => loadLocalConfig(file, {})).toThrow(/boardLinks/);
   });
 
+  it('leaves board actions off by default and reads them with a default port', () => {
+    const file = join(dir, 'config.json');
+    expect(loadLocalConfig(join(dir, 'missing.json'), {}).boardActions).toBeNull();
+    const boardActions = { url: '/tabane/work-api', origin: 'https://board.example', returnUrl: '/tabane/work.html' };
+    writeFileSync(file, JSON.stringify({ boardActions: { ...boardActions, publishCommand: ['/usr/bin/true'] } }));
+    expect(loadLocalConfig(file, {}).boardActions).toEqual({ ...boardActions, port: 8787, publishCommand: ['/usr/bin/true'] });
+  });
+
+  it.each([
+    { url: 'tabane/work-api' }, { url: '/tabane/work-api/' }, { url: '//evil/x' }, { url: '/a b' }, { url: 'https://x.example/api' },
+    { origin: 'http://board.example' }, { origin: 'https://board.example/' }, { origin: 'https://board.example/path' },
+    { returnUrl: 'javascript:void(0)' }, { port: 0 }, { port: 70000 }, { publishCommand: [] },
+  ])('rejects an invalid board action setting %j', (override) => {
+    const file = join(dir, 'config.json');
+    const base = { url: '/tabane/work-api', origin: 'https://board.example', returnUrl: '/tabane/work.html' };
+    writeFileSync(file, JSON.stringify({ boardActions: { ...base, ...override } }));
+    expect(() => loadLocalConfig(file, {})).toThrow(/boardActions/);
+  });
+
   it('should reject an unknown time zone with a readable error', () => {
     const file = join(dir, 'config.json');
     writeFileSync(file, JSON.stringify({ timeZone: 'Mars/Olympus' }));
@@ -128,5 +147,56 @@ describe('loadLocalConfig', () => {
 
     writeFileSync(file, JSON.stringify({ lang: 'fr' }));
     expect(() => loadLocalConfig(file, {})).toThrow();
+  });
+
+  it('defaults the pace to normal and reads it from the config file', () => {
+    const file = join(dir, 'config.json');
+    expect(loadLocalConfig(join(dir, 'missing.json'), {})).toMatchObject({ pace: 'normal', paceSource: 'default' });
+
+    writeFileSync(file, JSON.stringify({ pace: 'turbo' }));
+    expect(loadLocalConfig(file, {})).toMatchObject({ pace: 'turbo', paceSource: 'config' });
+
+    writeFileSync(file, JSON.stringify({ pace: 'fast' }));
+    expect(() => loadLocalConfig(file, {})).toThrow(/pace/);
+  });
+
+  it('reads the dispatch worker policy with safe defaults', () => {
+    const file = join(dir, 'config.json');
+    expect(loadLocalConfig(join(dir, 'missing.json'), {})).toMatchObject({
+      autoApprove: false, workers: null, preferredWorker: null, interactiveCap: true,
+    });
+
+    writeFileSync(file, JSON.stringify({
+      autoApprove: true, workers: ['claude', 'codex'], preferredWorker: 'claude', interactiveCap: false,
+    }));
+    expect(loadLocalConfig(file, {})).toMatchObject({
+      autoApprove: true, workers: ['claude', 'codex'], preferredWorker: 'claude', interactiveCap: false,
+    });
+
+    for (const bad of [
+      { workers: [] },
+      { workers: ['claude', 'claude'] },
+      { workers: ['gpt'] },
+      { workers: ['codex'], preferredWorker: 'claude' },
+      { autoApprove: 'yes' },
+    ]) {
+      writeFileSync(file, JSON.stringify(bad));
+      expect(() => loadLocalConfig(file, {}), JSON.stringify(bad)).toThrow();
+    }
+  });
+
+  it('lets TABANE_WORK_PACE override the config file', () => {
+    const file = join(dir, 'config.json');
+    writeFileSync(file, JSON.stringify({ pace: 'turbo' }));
+    expect(loadLocalConfig(file, { TABANE_WORK_PACE: 'conserve' })).toMatchObject({ pace: 'conserve', paceSource: 'env' });
+    expect(loadLocalConfig(file, { TABANE_WORK_PACE: 'normal' })).toMatchObject({ pace: 'normal', paceSource: 'env' });
+    // An empty value means unset, like the other TABANE_WORK_* variables.
+    expect(loadLocalConfig(file, { TABANE_WORK_PACE: '' })).toMatchObject({ pace: 'turbo', paceSource: 'config' });
+  });
+
+  it.each(['fast', 'Turbo', ' conserve'])('rejects TABANE_WORK_PACE=%j and lists the allowed values', (value) => {
+    expect(() => loadLocalConfig(join(dir, 'missing.json'), { TABANE_WORK_PACE: value })).toThrow(
+      `Invalid TABANE_WORK_PACE "${value}": expected one of normal, turbo, conserve`,
+    );
   });
 });

@@ -11,5 +11,5 @@ it('keeps the Japanese README in step with the English sections', () => {
 it.each(['README.md', 'README.ja.md'])('documents every example config key in %s', (name) => {
   const keys = Object.keys(JSON.parse(read('examples/config.example.json')) as Record<string, unknown>);
   const text = read(name);
-  for (const key of [...keys, 'agyModel', 'workerAccounts']) expect(text).toContain(`\`${key}\``);
+  for (const key of [...keys, 'timeZone', 'agyModel', 'workerAccounts']) expect(text).toContain(`\`${key}\``);
 });

@@ -1,8 +1,16 @@
 // Design tokens copied from tabane docs/design-tokens.md (tabane commit f9e9fe3); keep names and values in sync.
 import type { BoardLink, Lang } from '../config/local-config.ts';
 import type { BudgetSummary, WorkerBudget } from '../domain/budget.ts';
+import type { BoardAction } from '../services/board-actions.ts';
 import type { LimitScope, LimitStop } from '../services/limits.ts';
 import type { ProjectRecord, TaskRecord } from '../store/work-db.ts';
+
+/** Approve and reject buttons, posted to `tabane-work serve` on the same origin as the board. */
+export interface BoardActions {
+  /** Absolute path of the action endpoint, such as `/tabane/work-api`. */
+  readonly url: string;
+  readonly token: (taskId: number, action: BoardAction) => string;
+}
 
 export interface BoardInput {
   readonly budget: BudgetSummary;
@@ -15,6 +23,7 @@ export interface BoardInput {
   readonly lang?: Lang;
   /** Limits that currently stop new work, shown at the top of the board. */
   readonly limitStops?: readonly LimitStop[];
+  readonly actions?: BoardActions | null;
 }
 
 interface Lane {
@@ -61,6 +70,11 @@ interface BoardMessages {
   readonly noProjects: string;
   readonly limitsHeading: string;
   readonly limitScopes: Readonly<Record<LimitScope, string>>;
+  readonly approve: string;
+  readonly reject: string;
+  readonly rejectReason: string;
+  readonly actionsLabel: (id: number) => string;
+  readonly approveInCli: string;
 }
 
 /** Board columns follow `lanes` in workflow order; rejected tasks stay off the board as before. */
@@ -109,6 +123,11 @@ const MESSAGES: Readonly<Record<Lang, BoardMessages>> = {
     noProjects: 'No projects registered',
     limitsHeading: 'Stopped by limits',
     limitScopes: { all: 'All new work', 'auto-scan': 'Auto-scan', implement: 'New implementations' },
+    approve: 'Implement',
+    reject: 'Reject',
+    rejectReason: 'Reason (optional)',
+    actionsLabel: (id) => `Decide on task #${id}`,
+    approveInCli: 'Approve medium- and high-risk proposals with the command above, after reading the full worker prompt.',
   },
   ja: {
     locale: 'ja-JP',
@@ -154,6 +173,11 @@ const MESSAGES: Readonly<Record<Lang, BoardMessages>> = {
     noProjects: 'プロジェクト未登録',
     limitsHeading: '上限で止まっている項目',
     limitScopes: { all: '新しい作業すべて', 'auto-scan': '自動スキャン', implement: '新しい実装' },
+    approve: '実装する',
+    reject: '拒否する',
+    rejectReason: '理由（任意）',
+    actionsLabel: (id) => `タスク #${id} の判断`,
+    approveInCli: '中・高リスクの提案は、上のコマンドで作業役に渡す指示の全文を確かめてから承認してください。',
   },
 };
 
@@ -394,6 +418,23 @@ function taskTimestamp(task: TaskRecord): string {
   return task.createdAt;
 }
 
+/** Plain form posts keep the page free of scripts; the server checks the token, origin and status. */
+function renderTaskActions(task: TaskRecord, input: BoardInput, t: BoardMessages): string {
+  if (!input.actions || task.status !== 'proposed') return '';
+  const action = (name: BoardAction) => escapeHtml(`${input.actions!.url}/tasks/${task.id}/${name}`);
+  const token = (name: BoardAction) => `<input type="hidden" name="token" value="${escapeHtml(input.actions!.token(task.id, name))}">`;
+  // The button skips the CLI's full-prompt preview, so it is offered only where little can go wrong.
+  const approve = task.risk === 'low'
+    ? `<form method="post" action="${action('approve')}">${token('approve')}<button type="submit" class="btn primary">${escapeHtml(t.approve)}</button></form>`
+    : `<p class="sub">${escapeHtml(t.approveInCli)}</p>`;
+  return `<div class="task-actions" role="group" aria-label="${escapeHtml(t.actionsLabel(task.id))}">
+      ${approve}
+      <details class="reject"><summary class="btn">${escapeHtml(t.reject)}</summary>
+        <form method="post" action="${action('reject')}">${token('reject')}<label>${escapeHtml(t.rejectReason)}<input type="text" name="reason" maxlength="500" autocomplete="off"></label><button type="submit" class="btn danger">${escapeHtml(t.reject)}</button></form>
+      </details>
+    </div>`;
+}
+
 function renderTaskCard(task: TaskRecord, lane: Lane, input: BoardInput, t: BoardMessages): string {
   const at = taskTimestamp(task);
   const cmd = nextCommand(task);
@@ -410,6 +451,7 @@ function renderTaskCard(task: TaskRecord, lane: Lane, input: BoardInput, t: Boar
     ${review}
     ${task.verificationSummary ? `<div class="verify sub">${escapeHtml(task.verificationSummary)}</div>` : ''}
     ${cmd ? `<code>${escapeHtml(cmd)}</code>` : ''}
+    ${renderTaskActions(task, input, t)}
     <div class="task-foot"><span class="worker-name">${worker ? workerName(worker) : 'auto'}</span><time datetime="${escapeHtml(at)}" title="${escapeHtml(formatTime(new Date(at), input.timeZone, t))}">${lane.since} ${elapsedLabel(at, input.generatedAt, t)}</time></div>
   </article></li>`;
 }
@@ -518,6 +560,19 @@ const BOARD_STYLE = `<style>
   .task-foot { padding-top:var(--space-1); color:var(--faint); font-size:var(--text-xs); }
   .worker-name { display:inline-flex; align-items:center; gap:6px; color:var(--muted); font-weight:var(--weight-medium); }
   .task code { justify-self:start; max-width:100%; white-space:normal; }
+  .task-actions { display:flex; flex-wrap:wrap; align-items:flex-start; gap:var(--space-2); }
+  .task-actions form { margin:0; }
+  .btn { display:inline-flex; align-items:center; min-height:32px; padding:0 12px; border:0; border-radius:var(--radius-md); font:inherit; font-size:var(--text-sm); font-weight:var(--weight-medium); color:var(--text); background:var(--surface-3); cursor:pointer; list-style:none; }
+  .btn::-webkit-details-marker { display:none; }
+  .btn:hover { background:var(--border-strong); }
+  .btn.primary { color:var(--accent-text); background:var(--accent); }
+  .btn.primary:hover { opacity:.88; }
+  .btn.danger { color:var(--accent-text); background:var(--crit); }
+  details.reject[open] { flex-basis:100%; }
+  details.reject form { display:grid; gap:var(--space-2); margin-top:var(--space-2); }
+  details.reject label { display:grid; gap:var(--space-1); color:var(--muted); font-size:var(--text-sm); }
+  details.reject input { min-height:32px; padding:0 var(--space-2); border:1px solid var(--border-strong); border-radius:var(--radius-sm); font:inherit; color:var(--text); background:var(--surface); }
+  details.reject .btn { justify-self:start; }
   .empty { margin:0; padding:var(--space-3); border:1px dashed var(--border-strong); border-radius:var(--radius-md); color:var(--faint); font-size:var(--text-sm); text-align:center; }
   .more { margin:var(--space-2) var(--space-1) 0; }
   .limits { box-shadow:inset 3px 0 0 var(--warn), var(--shadow-card); }
@@ -560,7 +615,7 @@ export function renderWorkBoard(input: BoardInput): string {
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action ${input.actions ? "'self'" : "'none'"}">
 <title>${escapeHtml(t.title)}</title>
 ${BOARD_STYLE}
 </head>
