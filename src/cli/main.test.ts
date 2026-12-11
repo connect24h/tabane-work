@@ -71,6 +71,8 @@ describe('tabane-work CLI', () => {
     dir = mkdtempSync(join(tmpdir(), 'tabane-work-cli-'));
     dbPath = join(dir, 'work.db');
     vi.stubEnv('TABANE_WORK_CONFIG', join(dir, 'config.json'));
+    vi.stubEnv('PARDEV_BIN', undefined);
+    vi.stubEnv('PARDEV_HOME', join(dir, 'runs'));
   });
 
   afterEach(() => {
@@ -88,10 +90,96 @@ describe('tabane-work CLI', () => {
       readStatus: () => MOCK_STATUS,
       now: () => new Date('2026-12-05T02:36:00.000Z'),
       isInteractive: false,
+      measureDisk: (path) => ({ path, freeBytes: 100 * 1024 ** 3 }),
       ...overrides,
     });
     return { code, out, err };
   }
+
+  it('reports limits, current counts and stopped items as JSON for external importers', () => {
+    writeFileSync(join(dir, 'config.json'), JSON.stringify({ limits: { maxProposedPerProject: 2, maxReviewWaitingPerProject: 0 } }));
+    exec(['project', 'add', '--id', 'demo', '--repo', join(dir, 'repo')]);
+    exec(['project', 'add', '--id', 'open', '--repo', join(dir, 'other')]);
+    exec(['task', 'propose', '--project', 'demo', '--title', 'First idea']);
+    exec(['task', 'propose', '--project', 'demo', '--title', 'Second idea']);
+
+    const res = exec(['limits', '--json'], { measureDisk: (path) => ({ path, freeBytes: 20 * 1024 ** 3 }) });
+    expect(res.code).toBe(0);
+    expect(JSON.parse(res.out)).toMatchObject({
+      limits: { maxProposedPerProject: 2, maxProposedTotal: 20, maxReviewWaitingPerProject: 0, minFreeDiskGB: 15 },
+      current: {
+        proposedTotal: 2, freeDiskGB: 20, diskPath: join(dir, 'runs'),
+        disks: [{ path: join(dir, 'runs'), freeBytes: 20 * 1024 ** 3 }],
+        projects: [{ id: 'demo', proposed: 2, reviewWaiting: 0 }, { id: 'open', proposed: 0, reviewWaiting: 0 }],
+      },
+      stopped: [{ scope: 'auto-scan', project: 'demo', reason: 'project demo has 2 proposals awaiting approval (limit 2)' }],
+      acceptingProposals: true,
+      acceptingProposalsByProject: { demo: false, open: true },
+    });
+    expect(exec(['limits']).out).toContain('stopped auto-scan: project demo has 2 proposals awaiting approval (limit 2)');
+  });
+
+  it.each(['low space', 'statfs failure'])('uses all checkout paths with an external runner (%s)', (condition) => {
+    vi.stubEnv('PARDEV_BIN', 'fixture-pardev');
+    const home = join(dir, 'runs');
+    const first = join(dir, 'one', '.pardev-wt', 'repo');
+    const second = join(dir, 'two', '.pardev-wt', 'repo');
+    exec(['project', 'add', '--id', 'one', '--repo', join(dir, 'one', 'repo')]);
+    exec(['project', 'add', '--id', 'two', '--repo', join(dir, 'two', 'repo')]);
+    const measureDisk = vi.fn((path: string) => condition === 'statfs failure' && path === first
+      ? { path, error: 'EIO' }
+      : { path, freeBytes: (condition === 'low space' && path === second ? 10 : 20) * 1024 ** 3 });
+    const blockedPath = condition === 'low space' ? second : first;
+
+    const plan = JSON.parse(exec(['dispatch', '--dry-run', '--allow-auto-scan', '--json'], { measureDisk }).out).plan;
+    expect(plan.autoScanProjects).toEqual([]);
+    expect(plan.skippedReasons).toEqual([expect.stringContaining(blockedPath)]);
+    expect(measureDisk.mock.calls.flat()).toEqual([home, first, second]);
+    measureDisk.mockClear();
+
+    expect(JSON.parse(exec(['limits', '--json'], { measureDisk }).out)).toMatchObject({
+      current: { diskPath: blockedPath, disks: [{ path: home }, { path: first }, { path: second }] },
+      stopped: [{ scope: 'all', reason: plan.skippedReasons[0] }],
+      acceptingProposals: false,
+      acceptingProposalsByProject: { one: false, two: false },
+    });
+    expect(measureDisk.mock.calls.flat()).toEqual([home, first, second]);
+    measureDisk.mockClear();
+
+    const htmlPath = join(dir, 'work.html');
+    expect(exec(['board', '-o', htmlPath], { measureDisk }).code).toBe(0);
+    expect(readFileSync(htmlPath, 'utf-8')).toContain(plan.skippedReasons[0]);
+    expect(measureDisk.mock.calls.flat()).toEqual([home, first, second]);
+  });
+
+  it('escapes control characters in a dispatch dry-run disk stop', () => {
+    vi.stubEnv('PARDEV_HOME', join(dir, 'runs\n\x1b[31m'));
+    const measureDisk = (path: string) => ({ path, freeBytes: 0 });
+    const res = exec(['dispatch', '--dry-run'], { measureDisk });
+
+    expect(res.code).toBe(0);
+    expect(res.out.trimEnd().split('\n')).toHaveLength(5);
+    expect(res.out).toContain('runs\\n\\x1b[31m is 0 GB');
+  });
+
+  it('stops dispatch and shows the stop on the board when free space cannot be measured', () => {
+    exec(['project', 'add', '--id', 'demo', '--repo', join(dir, 'repo')]);
+    exec(['task', 'add', '--project', 'demo', '--title', 'Waits for disk']);
+    const measureDisk = (path: string) => ({ path, error: 'EIO: i/o error' });
+
+    const plan = JSON.parse(exec(['dispatch', '--dry-run', '--json'], { measureDisk }).out).plan;
+    expect(plan.assignments).toEqual([]);
+    expect(plan.skippedReasons).toEqual([expect.stringMatching(/could not measure free disk space.*EIO/)]);
+    expect(JSON.parse(exec(['limits', '--json'], { measureDisk }).out)).toMatchObject({
+      acceptingProposals: false, stopped: [{ scope: 'all', project: null }],
+    });
+
+    const htmlPath = join(dir, 'work.html');
+    exec(['board', '-o', htmlPath], { measureDisk });
+    expect(readFileSync(htmlPath, 'utf-8')).toMatch(/Stopped by limits[\s\S]*All new work[\s\S]*could not measure free disk space/);
+    exec(['board', '-o', htmlPath]);
+    expect(readFileSync(htmlPath, 'utf-8')).not.toContain('Stopped by limits');
+  });
 
   it('should output JSON budget with recommended worker', () => {
     const res = exec(['budget', '--kind', 'implement', '--json']);

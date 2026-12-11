@@ -62,6 +62,7 @@ tabane-work board
 `tabane-work cleanup` は、終わったタスクの変更の残っていない checkout とランナーのブランチを一覧にし、確かめてから消します（端末でない時は `--yes`）。
 変更の残る checkout と、既定のブランチに取り込まれていないブランチは残します。
 互換性のある外部の `pardev` を使う場合は、`PARDEV_BIN` で指定します。
+`research`、`audit`、`review` には、`PARDEV_BIN` の設定時も内蔵ランナーの読み取り専用モードを使います。
 `edit_worktree: deny` または `edit_worktree: approval` の場合、実装とスキャンには内蔵ランナーの読み取り専用モードを使います。
 `local_commit`、`push_branch`、`open_pr`、`merge_pr`、`deploy`、`run_migration`、`delete_external_resource`、`send_external_message` は予約項目です。tabane-work 本体はこれらの操作を行いません。ワーカーが実行できる操作はプロバイダーの権限設定に従います。
 
@@ -77,6 +78,20 @@ tabane-work board
 - `agyModel`：agy に `--model` で渡すモデル。省略すると agy の既定のモデルを使います。
 - `workerAccounts`：ローカルのワーカーがログインしている、CLIごとのアカウント。
 - `boardOutputPath` と `boardLinks`：`board` がHTMLを書き出す場所と、見出しに置く最大6件の相対パスまたはHTTPSのリンク。
+- `limits`：提案やレビューの滞留、空き容量が上限に達したら、`dispatch` は新しい作業を始めません。省略した項目は既定値を使い、`0` か負の値はその上限を使わないことを表します。
+  - `maxProposedPerProject`（既定 `5`）：承認待ちの提案がこの件数以上あるプロジェクトは、自動スキャンしません。
+  - `maxProposedTotal`（既定 `20`）：全体の承認待ちの提案がこの件数以上なら、自動スキャンをすべて止めます。
+  - `maxReviewWaitingPerProject`（既定 `3`）は、`review` のタスクがこの件数以上あるプロジェクトの `implement`、`verify`、`design` の着手を止めます。
+    読み取り専用のタスクと相互レビューは引き続き起動できます。
+  - `minFreeDiskGB`（既定 `15`、1 GB = 1024³ バイト）は、checkout の作成先の空き容量が一箇所でも下限未満か、`statfs` で測定できなければ、新規着手、自動スキャン、相互レビューをすべて止めます。
+    測定先は `PARDEV_HOME`（既定は `~/.local/state/pardev`）と、`PARDEV_BIN` の設定時に各有効プロジェクトのリポジトリと同じ親ディレクトリに置く `.pardev-wt/<リポジトリ名>` です。
+    測定先が存在しない場合は、存在する最も近い親を測ります。
+
+  止めた理由は `dispatch --dry-run` とボードの上部に出ます。
+  `tabane-work limits --json` は上限値、現在の件数、停止項目、`current.disks` に各測定先の容量を返します。
+  外部の取り込みスクリプトは、`acceptingProposals` で全体の提案件数と空き容量の制限を確認し、`acceptingProposalsByProject[projectId]` で取り込み先の制限も確認します。
+  `stopped` を直接読む場合は、`scope: "all"` に加え、`scope: "auto-scan"` かつ `project` が `null`（全体）か取り込み先のプロジェクトIDの項目を確認します。
+  上限で提案を却下したり、既存のタスクの状態を変えたりはしません。
 
 `TABANE_WORK_CONFIG` と `TABANE_WORK_STATE_DIR` で既定のパスを変えられます。
 `tabane` を `PATH` の外に置いた場合は、`TABANE_CORE_BIN` または `TABANE_CORE_SCRIPT` を設定します。

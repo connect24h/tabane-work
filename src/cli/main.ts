@@ -29,6 +29,9 @@ import {
   syncRunningTasks,
 } from '../services/dispatcher.ts';
 import { applyCleanup, describeCleanupItem, planCleanup } from '../services/cleanup.ts';
+import {
+  evaluateLimits, measureCheckoutDisks, type DiskReading, type LimitsReport,
+} from '../services/limits.ts';
 import { importPlatformManifests } from '../services/importer.ts';
 import { detectInteractiveWorkers, isRepoRecentlyActive } from '../services/interactive.ts';
 import { implementationBase, openTrustedWorktree, readWorktreePatch } from '../services/pardev-worktree.ts';
@@ -47,6 +50,33 @@ export interface CliRuntime {
   /** Whether a person can answer prompts. Defaults to whether stdin and stdout are terminals. */
   readonly isInteractive?: boolean;
   readonly confirm?: (question: string) => boolean;
+  /** Measures free space where worker checkouts are created; defaults to statfs. */
+  readonly measureDisk?: (path: string) => DiskReading;
+}
+
+function readLimits(db: WorkDb, cfg: LocalConfig, rt: CliRuntime): LimitsReport {
+  const projects = db.listProjects();
+  const disks = measureCheckoutDisks(projects, rt.measureDisk);
+  return evaluateLimits({ limits: cfg.limits, projects, tasks: db.listTasks(), disks });
+}
+
+function describeLimits(report: LimitsReport): string {
+  const { limits, current } = report;
+  const limit = (value: number): string => (value > 0 ? String(value) : 'off');
+  return [
+    `proposed: ${current.proposedTotal} (total limit ${limit(limits.maxProposedTotal)}, per project ${limit(limits.maxProposedPerProject)})`,
+    `review waiting per project limit: ${limit(limits.maxReviewWaitingPerProject)}`,
+    `free disk: ${current.freeDiskGB ?? 'unknown'} GB (minimum ${limit(limits.minFreeDiskGB)})`,
+    ...current.projects.map((p) => `  ${terminalSafe(p.id).padEnd(16)} proposed:${p.proposed} review:${p.reviewWaiting}`),
+    ...(report.stopped.length === 0 ? ['nothing stopped'] : report.stopped.map((s) => `stopped ${s.scope}: ${terminalSafe(s.reason)}`)),
+  ].join('\n');
+}
+
+function handleLimits(args: readonly string[], db: WorkDb, { cfg, rt }: ProjectCliContext): number {
+  const { values } = parseArgs({ args: [...args], options: { json: { type: 'boolean', default: false } } });
+  const report = readLimits(db, cfg, rt);
+  writeOut(rt, report, Boolean(values.json), describeLimits(report));
+  return 0;
 }
 
 const HELP = `Usage: tabane-work <command> [options]
@@ -63,6 +93,7 @@ Workspace commands (tabane-work):
   sync [--json]                         Harvest finished pardev runs and run verification
   board [-o <path>]                     Render HTML project & task board
   cleanup [--yes] [--json]              Remove clean checkouts of finished tasks and merged runner branches
+  limits [--json]                       Show backlog and disk limits, current counts and what they stop
 `;
 
 function defaultDbPath(): string {
@@ -449,15 +480,18 @@ function handleDispatch(args: readonly string[], db: WorkDb, { cfg, rt }: Projec
   // Claims left by a dispatcher that stopped before launching would otherwise hold project slots forever.
   if (!values['dry-run']) expireStaleLaunches(db, { now });
   const budget: BudgetSummary = evaluateBudget(status, now);
+  const projects = db.listProjects();
   const plan = planDispatch(db, budget, {
     now,
     timeZone: cfg.timeZone,
     ...(values.max === undefined ? {} : { maxDispatch: z.coerce.number().int().min(1).max(100).parse(values.max) }),
     allowAutoScan: Boolean(values['allow-auto-scan']),
     interactiveWorkers: detectInteractiveWorkers(),
-    activeRepoIds: new Set(db.listProjects()
+    activeRepoIds: new Set(projects
       .filter((project) => project.enabled && isRepoRecentlyActive(project.repoPath, now))
       .map((project) => project.id)),
+    limits: cfg.limits,
+    disks: measureCheckoutDisks(projects, rt.measureDisk),
   });
 
   if (values['dry-run']) {
@@ -466,7 +500,7 @@ function handleDispatch(args: readonly string[], db: WorkDb, { cfg, rt }: Projec
       `assignments: ${plan.assignments.map((a) => `#${a.task.id}->${a.worker}`).join(', ') || 'none'}`,
       `reviews: ${plan.reviewAssignments.map((a) => `#${a.task.id}->${a.worker}`).join(', ') || 'none'}`,
       `autoScan: ${plan.autoScanProjects.join(', ') || 'none'}`,
-      ...plan.skippedReasons,
+      ...plan.skippedReasons.map(terminalSafe),
       ...status.failures,
     ].join('\n');
     writeOut(rt, { budget, plan, executed: [] }, Boolean(values.json), text);
@@ -515,6 +549,7 @@ function handleBoard(args: readonly string[], db: WorkDb, cfg: LocalConfig, rt: 
     timeZone: cfg.timeZone,
     links: cfg.boardLinks,
     lang: cfg.lang,
+    limitStops: readLimits(db, cfg, rt).stopped,
   });
   writePrivateState(values.output, html);
   rt.stdout.write(`Board: ${values.output}\n`);
@@ -549,6 +584,8 @@ export function runCli(argv: readonly string[], rt: CliRuntime): number {
         return handleBoard(argv.slice(1), db, cfg, rt);
       case 'cleanup':
         return handleCleanup(argv.slice(1), db, rt);
+      case 'limits':
+        return handleLimits(argv.slice(1), db, { cfg, rt });
       default:
         rt.stderr.write(`Unknown command: ${cmd}\n`);
         return 2;

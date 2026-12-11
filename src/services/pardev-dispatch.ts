@@ -1,9 +1,8 @@
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, realpathSync, writeFileSync } from 'node:fs';
-import { homedir } from 'node:os';
-import { basename, dirname, join, resolve, sep } from 'node:path';
-import { selectWorker, type BudgetSummary, type WorkerName } from '../domain/budget.ts';
+import { join, resolve, sep } from 'node:path';
+import { isReadOnlyTaskKind, selectWorker, type BudgetSummary, type WorkerName } from '../domain/budget.ts';
 import { defaultStateDir, type Lang } from '../config/local-config.ts';
 import { ensurePrivateDirectory } from '../store/private-state.ts';
 import type { WorkDb } from '../store/work-db.ts';
@@ -17,6 +16,7 @@ import {
 import { LOCAL_REVIEW_PATCH, startLocalWorker } from './local-runner.ts';
 import { ExecutableNotFoundError, resolveExecutable } from './executable.ts';
 import { SAFE_GIT_ARGS } from './git-safety.ts';
+import { checkoutRoot, externalCheckoutRoot } from './limits.ts';
 
 export interface ExecutedTask {
   readonly taskId: number;
@@ -60,7 +60,7 @@ export function executeDispatchPlan(db: WorkDb, plan: DispatchPlan, options: Dis
     lang: options.lang ?? 'en',
     agyModel: options.agyModel,
     pardevBin: options.pardevBin ?? process.env.PARDEV_BIN,
-    pardevHome: resolve(options.pardevHome ?? process.env.PARDEV_HOME ?? join(homedir(), '.local/state/pardev')),
+    pardevHome: checkoutRoot(options.pardevHome),
     artifactDir: join(stateDir, 'prompts', runId),
     runId, now,
   };
@@ -116,8 +116,10 @@ function tryLaunchImplementation(
     return null;
   }
   try {
-    // A legacy runner has no read-only implementation contract.
-    const runner = item.project.autonomy.edit_worktree === 'auto' ? ctx : { ...ctx, pardevBin: undefined };
+    // The external runner cannot guarantee read-only tasks stay review-free. Scans already finish without review.
+    const requiresReadOnly = item.project.autonomy.edit_worktree !== 'auto'
+      || (item.task.kind !== 'propose' && isReadOnlyTaskKind(item.task.kind));
+    const runner = requiresReadOnly ? { ...ctx, pardevBin: undefined } : ctx;
     return launchImplementation(db, item, runner);
   } catch (error) {
     if (error instanceof StartedWorkerError) {
@@ -161,7 +163,7 @@ function launchImplementation(
   const prompt = item.prompt ?? buildTaskPrompt(project, task, ctx.lang);
   const result = startPardev(safeItem, ctx, {
     slug, base, prompt, env,
-    readOnly: project.autonomy.edit_worktree !== 'auto' || ['propose', 'research', 'review', 'audit'].includes(task.kind),
+    readOnly: project.autonomy.edit_worktree !== 'auto' || isReadOnlyTaskKind(task.kind),
     ...(patchPath === undefined ? {} : { patchPath }),
   });
   try {
@@ -185,8 +187,7 @@ function containedWorktree(ctx: LaunchContext, repo: string, slug: string, repor
   const home = realpathSync(ctx.pardevHome);
   if (ctx.pardevBin === undefined) return join(home, ctx.runId, slug, 'worktree-checkout');
   const { path } = openTrustedWorktree(repo, reported);
-  // pardev places checkouts beside the repository: <parent>/.pardev-wt/<name>/<run>/<task>.
-  const roots = [home, join(realpathSync(dirname(repo)), '.pardev-wt', basename(repo))];
+  const roots = [home, externalCheckoutRoot(repo)];
   if (!roots.some((root) => path.startsWith(root + sep))) throw new Error('Worker checkout is outside the run directories.');
   return path;
 }

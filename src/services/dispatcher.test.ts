@@ -5,10 +5,11 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_AUTONOMY } from '../domain/autonomy.ts';
-import { evaluateBudget, WORKER_NAMES, type TabaneStatusOutput, type WorkerName } from '../domain/budget.ts';
+import { evaluateBudget, WORKER_NAMES, type TabaneStatusOutput, type TaskKind, type WorkerName } from '../domain/budget.ts';
 import { WorkDb } from '../store/work-db.ts';
 import { executeDispatchPlan, expireStaleLaunches, planDispatch, parseProposalsFromOutput, parseReviewVerdict, syncRunningTasks } from './dispatcher.ts';
 
+import type { DiskReading } from './limits.ts';
 import * as localRunner from './local-runner.ts';
 
 const NOW = new Date('2026-12-05T02:36:00.000Z'); // 11:36 JST
@@ -357,10 +358,10 @@ function addProject(id: string, repoPath = join(dir, id)) {
   });
 }
 
-function addTask(projectId: string, worker: WorkerName = 'codex') {
+function addTask(projectId: string, worker: WorkerName = 'codex', kind: TaskKind = 'implement') {
   return db.createTask({
     projectId, title: 'Implement change', description: 'Original request',
-    kind: 'implement', category: 'feature', risk: 'medium', priority: 50,
+    kind, category: 'feature', risk: 'medium', priority: 50,
     proposed: false, preferredWorker: worker, createdBy: 'user',
   }, NOW);
 }
@@ -441,6 +442,114 @@ it('should cap automatic scans at one per interactive worker', () => {
   });
   expect(plan.autoScanProjects).toHaveLength(3);
   expect(new Set(Object.values(plan.autoScanWorkers ?? {}))).toEqual(new Set(WORKER_NAMES));
+});
+
+describe('planDispatch limits', () => {
+  const GB = 1024 ** 3;
+  const OFF = { maxProposedPerProject: 0, maxProposedTotal: 0, maxReviewWaitingPerProject: 0, minFreeDiskGB: 0 };
+  const roomyDisk = { path: '/tmp/runs', freeBytes: 100 * GB };
+
+  function addProposals(projectId: string, count: number) {
+    return Array.from({ length: count }, (_, i) => db.createTask({
+      projectId, title: `Proposal ${projectId} ${i}`, description: '', kind: 'implement', category: 'feature',
+      risk: 'medium', priority: 50, proposed: true, createdBy: 'auto-scan:codex',
+    }, NOW));
+  }
+
+  const plan = (limits: typeof OFF, disk: DiskReading = roomyDisk) =>
+    planDispatch(db, roomyBudget(), { now: NOW, allowAutoScan: true, maxDispatch: 6, limits, disks: [disk] });
+
+  it('skips the auto-scan of a project at its proposal limit and scans one just below it', () => {
+    addProject('full');
+    addProject('below');
+    addProposals('full', 2);
+    addProposals('below', 1);
+    const result = plan({ ...OFF, maxProposedPerProject: 2 });
+
+    expect(result.autoScanProjects).toEqual(['below']);
+    expect(result.skippedReasons).toContain('auto-scan: project full has 2 proposals awaiting approval (limit 2)');
+  });
+
+  it('skips every auto-scan at the total proposal limit and resumes one below it', () => {
+    addProject('a');
+    addProject('b');
+    const [first] = addProposals('a', 2);
+    addProposals('b', 1);
+    const atLimit = plan({ ...OFF, maxProposedTotal: 3 });
+    expect(atLimit.autoScanProjects).toEqual([]);
+    expect(atLimit.skippedReasons).toContain('auto-scan: 3 proposals await approval in total (limit 3)');
+
+    db.rejectTask(first!.id, 'fixture');
+    expect(plan({ ...OFF, maxProposedTotal: 3 }).autoScanProjects).toHaveLength(2);
+  });
+
+  it('treats 0 as no proposal limit', () => {
+    addProject('demo');
+    addProposals('demo', 30);
+    expect(plan(OFF).autoScanProjects).toEqual(['demo']);
+  });
+
+  it('holds new implementations at the review-waiting limit but still starts cross-reviews', () => {
+    addProject('demo');
+    taskInReview();
+    taskInReview();
+    const ready = addTask('demo');
+    const atLimit = plan({ ...OFF, maxReviewWaitingPerProject: 2 });
+
+    expect(atLimit.assignments).toEqual([]);
+    expect(atLimit.reviewAssignments).toHaveLength(2);
+    expect(atLimit.skippedReasons).toContain(`task #${ready.id}: project demo has 2 tasks waiting for review (limit 2)`);
+
+    const below = plan({ ...OFF, maxReviewWaitingPerProject: 3 });
+    expect(below.assignments.map(({ task }) => task.id)).toEqual([ready.id]);
+    expect(plan(OFF).assignments.map(({ task }) => task.id)).toEqual([ready.id]);
+  });
+
+  it.each(['research', 'audit', 'review', 'propose', 'verify', 'design'] as const)(
+    'applies the review limit to %s according to whether it can produce a review', (kind) => {
+      addProject('demo');
+      taskInReview();
+      const ready = addTask('demo', 'codex', kind);
+      const result = plan({ ...OFF, maxReviewWaitingPerProject: 1 });
+
+      const canChangeCheckout = kind === 'verify' || kind === 'design';
+      expect(result.assignments.map(({ task }) => task.id)).toEqual(canChangeCheckout ? [] : [ready.id]);
+    },
+  );
+
+  it('allows scans at the free-disk minimum and stops them one byte below it', () => {
+    addProject('demo');
+    const limits = { ...OFF, minFreeDiskGB: 15 };
+    const atMinimum = plan(limits, { path: '/tmp/runs', freeBytes: 15 * GB });
+    expect(atMinimum).toMatchObject({ assignments: [], reviewAssignments: [], autoScanProjects: ['demo'] });
+
+    const below = plan(limits, { path: '/tmp/runs', freeBytes: 15 * GB - 1 });
+    expect(below).toMatchObject({ assignments: [], reviewAssignments: [], autoScanProjects: [] });
+    expect(below.skippedReasons).toEqual([expect.stringMatching(/\/tmp\/runs is 14\.9 GB, below the 15 GB minimum/)]);
+  });
+
+  it('stops scans when statfs fails and allows them when the disk limit is disabled', () => {
+    addProject('demo');
+    const failed = { path: '/tmp/runs', error: 'EIO: i/o error' };
+    const stopped = plan({ ...OFF, minFreeDiskGB: 15 }, failed);
+    expect(stopped).toMatchObject({ assignments: [], reviewAssignments: [], autoScanProjects: [] });
+    expect(stopped.skippedReasons).toEqual([expect.stringMatching(/could not measure free disk space.*EIO/)]);
+
+    const off = plan(OFF, failed);
+    expect(off.autoScanProjects).toEqual(['demo']);
+  });
+
+  it('stops implementations and cross-reviews when a checkout disk is short', () => {
+    addProject('demo');
+    taskInReview();
+    addTask('demo');
+    const limits = { ...OFF, minFreeDiskGB: 15 };
+    const atMinimum = plan(limits, { path: '/tmp/runs', freeBytes: 15 * GB });
+    expect(atMinimum.assignments).toHaveLength(1);
+    expect(atMinimum.reviewAssignments).toHaveLength(1);
+    expect(plan(limits, { path: '/tmp/runs', freeBytes: 15 * GB - 1 }))
+      .toMatchObject({ assignments: [], reviewAssignments: [], autoScanProjects: [] });
+  });
 });
 
 function verdict(verdict: 'PASS' | 'NEEDS_FIX') {
@@ -693,6 +802,21 @@ it.each(['deny', 'approval'] as const)('uses a read-only built-in worker for edi
   const project = db.getProject('demo')!;
   db.upsertProject({ ...project, autonomy: { ...project.autonomy, edit_worktree: editWorktree } });
   const task = addTask('demo');
+  const runner = vi.spyOn(localRunner, 'startLocalWorker').mockImplementation(() => {});
+  try {
+    const plan = planDispatch(db, roomyBudget(), { now: NOW });
+    expect(executeDispatchPlan(db, plan, {
+      orchestrator: 'test', pardevBin: 'unused-fixture-runner', pardevHome: dir, stateDir: dir, now: NOW,
+    })).toMatchObject([{ taskId: task.id }]);
+    expect(runner).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ readOnly: true }));
+  } finally {
+    runner.mockRestore();
+  }
+});
+
+it.each(['research', 'audit', 'review'] as const)('runs %s read-only even with an external runner configured', (kind) => {
+  prepareRepo();
+  const task = addTask('demo', 'codex', kind);
   const runner = vi.spyOn(localRunner, 'startLocalWorker').mockImplementation(() => {});
   try {
     const plan = planDispatch(db, roomyBudget(), { now: NOW });

@@ -62,6 +62,7 @@ Review the worktree and tests before integrating changes. Merge, push and deploy
 `tabane-work cleanup` lists clean checkouts of finished tasks and their runner branches, and removes them after confirmation (`--yes` without a terminal).
 It keeps checkouts with changes and branches that are not merged into the default branch.
 You can opt into a compatible external `pardev` executable with `PARDEV_BIN`.
+Tasks of kind `research`, `audit` and `review` use the built-in runner's read-only mode even when `PARDEV_BIN` is set.
 With `edit_worktree: deny` or `edit_worktree: approval`, implementation and scan tasks use the built-in runner's read-only mode.
 The autonomy fields `local_commit`, `push_branch`, `open_pr`, `merge_pr`, `deploy`, `run_migration`, `delete_external_resource` and `send_external_message` are reserved. The orchestrator itself never performs those actions. Provider permissions govern what workers can do.
 
@@ -77,6 +78,18 @@ Use the [example config](examples/config.example.json) in `~/.config/tabane-work
 - `agyModel`: the model passed to agy with `--model`. Without it, agy uses its own default.
 - `workerAccounts`: the account of each provider that the local worker is signed into.
 - `boardOutputPath` and `boardLinks`: where `board` writes the HTML, and up to six relative or HTTPS links in its header.
+- `limits`: when the backlog or the disk reaches a limit, dispatch stops starting new work. Omitted keys use the defaults, and `0` or a negative value turns a limit off.
+  - `maxProposedPerProject` (default `5`): no auto-scan of a project with this many proposals awaiting approval.
+  - `maxProposedTotal` (default `20`): no auto-scan at all with this many proposals awaiting approval across projects.
+  - `maxReviewWaitingPerProject` (default `3`) pauses `implement`, `verify` and `design` tasks in a project with this many tasks in `review`. Read-only tasks and cross-reviews can still start.
+  - `minFreeDiskGB` (default `15`, 1 GB = 1024³ bytes) stops all new work, including auto-scans and cross-reviews, if any checkout location has less free space or cannot be measured with `statfs`.
+    Dispatch checks `PARDEV_HOME` (default `~/.local/state/pardev`) and, with `PARDEV_BIN`, each enabled project's sibling `.pardev-wt/<repo-name>` location.
+    For a missing directory, it measures the nearest existing parent.
+
+  The reasons appear in `dispatch --dry-run` and at the top of the board. `tabane-work limits --json` reports the limits, current counts, stopped items and all disk readings in `current.disks`.
+  External importers use `acceptingProposals` to check the global proposal and disk limits and `acceptingProposalsByProject[projectId]` to check a destination project as well.
+  When consuming `stopped` directly, check for `scope: "all"` and for `scope: "auto-scan"` entries whose `project` is `null` (all projects) or the destination project ID.
+  Limits never reject proposals or change existing tasks.
 
 `TABANE_WORK_CONFIG` and `TABANE_WORK_STATE_DIR` override the default paths.
 Set `TABANE_CORE_BIN` or `TABANE_CORE_SCRIPT` if `tabane` is installed outside `PATH`.

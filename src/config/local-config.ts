@@ -26,6 +26,38 @@ const DEFAULT_BOARD_LINK_LABELS: Readonly<Record<Lang, string>> = {
   ja: '← 使用量ダッシュボード (tabane)',
 };
 
+/** Backlog and disk limits that pause new work; 0 or a negative value turns a limit off. */
+export interface WorkLimits {
+  readonly maxProposedPerProject: number;
+  readonly maxProposedTotal: number;
+  readonly maxReviewWaitingPerProject: number;
+  readonly minFreeDiskGB: number;
+}
+
+export const DEFAULT_WORK_LIMITS: WorkLimits = {
+  maxProposedPerProject: 5,
+  maxProposedTotal: 20,
+  maxReviewWaitingPerProject: 3,
+  minFreeDiskGB: 15,
+};
+
+const limitsSchema = z.strictObject({
+  maxProposedPerProject: z.number().int().optional(),
+  maxProposedTotal: z.number().int().optional(),
+  maxReviewWaitingPerProject: z.number().int().optional(),
+  minFreeDiskGB: z.number().finite().optional(),
+});
+
+function resolveLimits(raw: z.infer<typeof limitsSchema> | undefined): WorkLimits {
+  const pick = (key: keyof WorkLimits): number => Math.max(0, raw?.[key] ?? DEFAULT_WORK_LIMITS[key]);
+  return {
+    maxProposedPerProject: pick('maxProposedPerProject'),
+    maxProposedTotal: pick('maxProposedTotal'),
+    maxReviewWaitingPerProject: pick('maxReviewWaitingPerProject'),
+    minFreeDiskGB: pick('minFreeDiskGB'),
+  };
+}
+
 const localConfigSchema = z.object({
   protectedPaths: z.array(z.string().min(1)).default([]),
   defaultDisabledProjects: z.array(z.string().min(1)).default([]),
@@ -36,6 +68,7 @@ const localConfigSchema = z.object({
   lang: z.enum(LANGS).default('en'),
   agyModel: z.string().trim().min(1).max(100).optional(),
   workerAccounts: z.partialRecord(z.enum(WORKER_NAMES), z.string().regex(/^[a-z0-9][a-z0-9-]{0,31}$/)).optional(),
+  limits: limitsSchema.optional(),
 });
 
 export interface LocalConfig {
@@ -50,6 +83,8 @@ export interface LocalConfig {
   /** Model passed to agy workers and reviewers; agy's own default applies when unset. */
   readonly agyModel?: string;
   readonly workerAccounts?: Readonly<Partial<Record<WorkerName, string>>>;
+  /** Limits that pause auto-scans and new work; disabled limits are 0. */
+  readonly limits: WorkLimits;
 }
 
 export function defaultConfigPath(env: NodeJS.ProcessEnv = process.env): string {
@@ -102,6 +137,7 @@ export function loadLocalConfig(
     boardOutputPath: parsed.boardOutputPath ?? fallbackBoard,
     boardLinks: parsed.boardLinks ?? [{ label: DEFAULT_BOARD_LINK_LABELS[parsed.lang], href: './' }],
     lang: parsed.lang,
+    limits: resolveLimits(parsed.limits),
     ...(parsed.agyModel === undefined ? {} : { agyModel: parsed.agyModel }),
     ...(parsed.workerAccounts === undefined ? {} : { workerAccounts: parsed.workerAccounts }),
   };

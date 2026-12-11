@@ -6,6 +6,10 @@ export type WorkerName = (typeof WORKER_NAMES)[number];
 export const TASK_KINDS = ['implement', 'research', 'verify', 'audit', 'design', 'review', 'propose'] as const;
 export type TaskKind = (typeof TASK_KINDS)[number];
 
+export function isReadOnlyTaskKind(kind: TaskKind): boolean {
+  return kind === 'research' || kind === 'audit' || kind === 'review' || kind === 'propose';
+}
+
 export const tabaneWindowSchema = z.object({
   source: z.string(),
   window: z.string(),

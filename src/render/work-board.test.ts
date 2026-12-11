@@ -62,6 +62,22 @@ describe('renderWorkBoard', () => {
     expect(html).toContain('未観測');
   });
 
+  it('lists limits that stop new work above the pacing section, and nothing when none apply', () => {
+    const limitStops = [
+      { scope: 'all', project: null, reason: 'free disk space under /tmp/<runs> is 9 GB, below the 15 GB minimum' },
+      { scope: 'implement', project: 'demo', reason: 'project demo has 3 tasks waiting for review (limit 3)' },
+    ] as const;
+    const html = renderWorkBoard(board({ limitStops, lang: 'ja' }));
+
+    expect(html).toMatch(/上限で止まっている項目 <span class="count">2<\/span>[\s\S]*pacing-heading/);
+    expect(html).toContain('新しい作業すべて');
+    expect(html).toContain('新しい実装');
+    expect(html).toContain('/tmp/&lt;runs&gt;');
+    expect(html).not.toContain('/tmp/<runs>');
+    expect(renderWorkBoard(board())).not.toContain('limits-heading');
+    expect(renderWorkBoard(board({ limitStops: [] }))).not.toContain('limits-heading');
+  });
+
   it('shows the escaped full request of tasks awaiting approval', () => {
     const task = {
       id: 7, projectId: 'demo', title: 'Harmless title', kind: 'implement', category: 'docs', risk: 'low',

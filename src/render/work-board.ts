@@ -1,6 +1,7 @@
 // Design tokens copied from tabane docs/design-tokens.md (tabane commit f9e9fe3); keep names and values in sync.
 import type { BoardLink, Lang } from '../config/local-config.ts';
 import type { BudgetSummary, WorkerBudget } from '../domain/budget.ts';
+import type { LimitScope, LimitStop } from '../services/limits.ts';
 import type { ProjectRecord, TaskRecord } from '../store/work-db.ts';
 
 export interface BoardInput {
@@ -12,6 +13,8 @@ export interface BoardInput {
   readonly links: readonly BoardLink[];
   /** Interface language, `en` by default. */
   readonly lang?: Lang;
+  /** Limits that currently stop new work, shown at the top of the board. */
+  readonly limitStops?: readonly LimitStop[];
 }
 
 interface Lane {
@@ -56,6 +59,8 @@ interface BoardMessages {
   readonly projectsHeading: string;
   readonly projectHeaders: readonly string[];
   readonly noProjects: string;
+  readonly limitsHeading: string;
+  readonly limitScopes: Readonly<Record<LimitScope, string>>;
 }
 
 /** Board columns follow `lanes` in workflow order; rejected tasks stay off the board as before. */
@@ -102,6 +107,8 @@ const MESSAGES: Readonly<Record<Lang, BoardMessages>> = {
     projectsHeading: 'Projects',
     projectHeaders: ['Project', 'Status', 'Priority', 'Concurrency', 'Running', 'Ready', 'Review', 'Proposed'],
     noProjects: 'No projects registered',
+    limitsHeading: 'Stopped by limits',
+    limitScopes: { all: 'All new work', 'auto-scan': 'Auto-scan', implement: 'New implementations' },
   },
   ja: {
     locale: 'ja-JP',
@@ -145,6 +152,8 @@ const MESSAGES: Readonly<Record<Lang, BoardMessages>> = {
     projectsHeading: 'プロジェクト一覧',
     projectHeaders: ['プロジェクト', '状態', '優先度', '並列', '実行中', '待機', 'レビュー', '提案'],
     noProjects: 'プロジェクト未登録',
+    limitsHeading: '上限で止まっている項目',
+    limitScopes: { all: '新しい作業すべて', 'auto-scan': '自動スキャン', implement: '新しい実装' },
   },
 };
 
@@ -421,6 +430,15 @@ function renderLane(lane: Lane, input: BoardInput, t: BoardMessages): string {
   </section>`;
 }
 
+function renderLimitStops(stops: readonly LimitStop[], t: BoardMessages): string {
+  if (stops.length === 0) return '';
+  const items = stops.map((stop) => `<li><span class="badge ${stop.scope === 'all' ? 'bad' : 'warn'}">${escapeHtml(t.limitScopes[stop.scope])}</span><span>${escapeHtml(stop.reason)}</span></li>`);
+  return `<section class="card limits" role="status" aria-labelledby="limits-heading">
+    <h2 id="limits-heading">${t.limitsHeading} <span class="count">${stops.length}</span></h2>
+    <ul>${items.join('')}</ul>
+  </section>`;
+}
+
 const BOARD_STYLE = `<style>
   :root { ${declarations(BOARD_TOKENS.shared)} ${declarations(BOARD_TOKENS.light)} color-scheme:light; }
   @media (prefers-color-scheme: dark) { :root { ${declarations(BOARD_TOKENS.dark)} color-scheme:dark; } }
@@ -502,6 +520,10 @@ const BOARD_STYLE = `<style>
   .task code { justify-self:start; max-width:100%; white-space:normal; }
   .empty { margin:0; padding:var(--space-3); border:1px dashed var(--border-strong); border-radius:var(--radius-md); color:var(--faint); font-size:var(--text-sm); text-align:center; }
   .more { margin:var(--space-2) var(--space-1) 0; }
+  .limits { box-shadow:inset 3px 0 0 var(--warn), var(--shadow-card); }
+  .limits h2 { margin-bottom:var(--space-2); }
+  .limits ul { list-style:none; margin:0; padding:0; display:grid; gap:var(--space-1); font-size:var(--text-md); }
+  .limits li { display:flex; align-items:baseline; flex-wrap:wrap; gap:var(--space-2); }
   details.table-view { margin-top:var(--space-3); }
   details.table-view summary { cursor:pointer; color:var(--muted); font-size:var(--text-sm); font-weight:var(--weight-medium); width:max-content; max-width:100%; padding:var(--space-1) var(--space-2); border-radius:var(--radius-sm); }
   details.table-view summary:hover { color:var(--text); background:var(--surface-3); }
@@ -554,6 +576,7 @@ ${BOARD_STYLE}
 </header>
 
 <main>
+  ${renderLimitStops(input.limitStops ?? [], t)}
   <section aria-labelledby="pacing-heading">
     <h2 id="pacing-heading">${t.pacingHeading}</h2>
     <div class="grid">${workers.map((worker) => renderWorkerCard(worker, t)).join('')}</div>

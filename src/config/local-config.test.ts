@@ -93,6 +93,28 @@ describe('loadLocalConfig', () => {
     );
   });
 
+  it('uses the default work limits when none are configured', () => {
+    expect(loadLocalConfig(join(dir, 'missing.json'), {}).limits).toEqual({
+      maxProposedPerProject: 5, maxProposedTotal: 20, maxReviewWaitingPerProject: 3, minFreeDiskGB: 15,
+    });
+  });
+
+  it('merges configured limits over the defaults and turns 0 or negative limits off', () => {
+    const file = join(dir, 'config.json');
+    writeFileSync(file, JSON.stringify({ limits: { maxProposedPerProject: 2, maxProposedTotal: 0, minFreeDiskGB: -1 } }));
+    expect(loadLocalConfig(file, {}).limits).toEqual({
+      maxProposedPerProject: 2, maxProposedTotal: 0, maxReviewWaitingPerProject: 3, minFreeDiskGB: 0,
+    });
+  });
+
+  it.each([
+    { maxProposedTotal: 1.5 }, { maxReviewWaitingPerProject: '3' }, { minFreeDiskGB: null }, { unknownLimit: 1 },
+  ])('rejects invalid limits %j', (limits) => {
+    const file = join(dir, 'config.json');
+    writeFileSync(file, JSON.stringify({ limits }));
+    expect(() => loadLocalConfig(file, {})).toThrow(/limits/);
+  });
+
   it('should default to English and accept Japanese for the interface language', () => {
     const file = join(dir, 'config.json');
     const missing = loadLocalConfig(join(dir, 'missing.json'), {});

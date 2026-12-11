@@ -11,17 +11,23 @@ import {
   type TaskRisk,
 } from '../domain/autonomy.ts';
 import {
+  isReadOnlyTaskKind,
   selectCrossReviewer,
   selectWorker,
   WORKER_NAMES,
   type BudgetSummary,
   type WorkerName,
 } from '../domain/budget.ts';
+import type { WorkLimits } from '../config/local-config.ts';
 import { assertPrivateDirectory } from '../store/private-state.ts';
 import type { ProjectRecord, TaskRecord, WorkDb } from '../store/work-db.ts';
 import {
   implementationBase, openTrustedWorktree, readMetadata, readWorktreeDiffStat, type TrustedWorktree,
 } from './pardev-worktree.ts';
+import {
+  countBacklog, diskStopReason, leastFreeDisk, projectProposalStopReason, reviewWaitingStopReason, totalProposalStopReason,
+  type BacklogCounts, type DiskReading,
+} from './limits.ts';
 
 export { executeDispatchPlan, type ExecutedTask } from './pardev-dispatch.ts';
 
@@ -48,6 +54,10 @@ export interface PlanDispatchOptions {
   readonly scanCooldownHours?: number;
   readonly interactiveWorkers?: ReadonlySet<WorkerName>;
   readonly activeRepoIds?: ReadonlySet<string>;
+  /** Backlog and disk limits; none apply when omitted. */
+  readonly limits?: WorkLimits;
+  /** Free space where worker checkouts are created; a missing reading stops work when the disk limit is on. */
+  readonly disks?: readonly DiskReading[];
 }
 
 const DEFAULT_SCAN_COOLDOWN_HOURS = 6;
@@ -66,6 +76,7 @@ interface PlanningState {
   readonly runningPerProject: Map<string, number>;
   readonly runningPerWorker: Map<WorkerName, number>;
   readonly skippedReasons: string[];
+  readonly backlog: BacklogCounts | null;
 }
 
 export function planDispatch(db: WorkDb, budget: BudgetSummary, options: PlanDispatchOptions = {}): DispatchPlan {
@@ -78,12 +89,13 @@ export function planDispatch(db: WorkDb, budget: BudgetSummary, options: PlanDis
     runningPerProject: new Map(projects.map(({ id }) => [id, db.countRunningTasksByProject(id)])),
     runningPerWorker: new Map(WORKER_NAMES.map((worker) => [worker, db.countRunningTasksByWorker(worker)])),
     skippedReasons: [],
+    backlog: options.limits ? countBacklog(db.listTasks()) : null,
   };
-  if (budget.mode === 'stop') {
-    return {
-      assignments: [], reviewAssignments: [], autoScanProjects: [], autoScanWorkers: {},
-      skippedReasons: ['all CLI workers reached hard stop threshold'],
-    };
+  const stop = budget.mode === 'stop'
+    ? 'all CLI workers reached hard stop threshold'
+    : options.limits && diskStopReason(options.limits, leastFreeDisk(options.disks));
+  if (stop) {
+    return { assignments: [], reviewAssignments: [], autoScanProjects: [], autoScanWorkers: {}, skippedReasons: [stop] };
   }
 
   const reviewAssignments = assignTasks(db.listTasks({ status: 'review' })
@@ -110,7 +122,9 @@ function assignTasks(tasks: readonly TaskRecord[], state: PlanningState, limit: 
     if (assignments.length >= limit) break;
     const project = state.projects.get(task.projectId);
     const review = task.status === 'review';
-    const skip = project ? projectSkipReason(project, state, review) : `project ${task.projectId} is missing`;
+    const skip = project
+      ? projectSkipReason(project, state, review) ?? (review ? null : backlogSkipReason(task, state))
+      : `project ${task.projectId} is missing`;
     if (!project || skip) {
       state.skippedReasons.push(`task #${task.id}: ${skip}`);
       continue;
@@ -155,14 +169,33 @@ function projectSkipReason(project: ProjectRecord, state: PlanningState, review 
   return null;
 }
 
+/** Work that can end in review waits while the project's review queue is at its limit; cross-reviews still run. */
+function backlogSkipReason(task: TaskRecord, state: PlanningState): string | null {
+  if (!state.options.limits || !state.backlog || isReadOnlyTaskKind(task.kind)) return null;
+  return reviewWaitingStopReason(state.options.limits, state.backlog, task.projectId);
+}
+
+function proposalSkipReason(state: PlanningState, projectId: string | null): string | null {
+  const { limits } = state.options;
+  if (!limits || !state.backlog) return null;
+  return projectId === null
+    ? totalProposalStopReason(limits, state.backlog)
+    : projectProposalStopReason(limits, state.backlog, projectId);
+}
+
 function planAutoScans(state: PlanningState, limit: number): (readonly [string, WorkerName])[] {
   const { options, budget, now } = state;
   const scans: (readonly [string, WorkerName])[] = [];
   if (!options.allowAutoScan || (budget.mode !== 'accelerate' && budget.totalSlack < 15)) return scans;
+  const totalStop = proposalSkipReason(state, null);
+  if (totalStop) {
+    state.skippedReasons.push(`auto-scan: ${totalStop}`);
+    return scans;
+  }
 
   for (const project of state.projects.values()) {
     if (scans.length >= limit) break;
-    const skip = projectSkipReason(project, state);
+    const skip = projectSkipReason(project, state) ?? proposalSkipReason(state, project.id);
     if (skip) {
       state.skippedReasons.push(`auto-scan: ${skip}`);
       continue;
