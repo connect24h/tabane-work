@@ -105,6 +105,27 @@ describe('tabane-work CLI', () => {
     return path;
   }
 
+  it('registers and lists a project with --site-only', () => {
+    const args = ['project', 'add', '--id', 'demo', '--repo', gitRepo()];
+    const added = exec([...args, '--site-only', '--json']);
+    expect(added.code).toBe(0);
+    expect(JSON.parse(added.out)).toMatchObject({ id: 'demo', siteOnly: true });
+    expect(exec(args).code).toBe(0);
+    expect(exec(['project', 'list']).out).toContain('site-only');
+    expect(JSON.parse(exec(['project', 'list', '--json']).out)).toMatchObject([{ id: 'demo', siteOnly: true }]);
+  });
+
+  it('toggles site-only for an existing project and rejects invalid input', () => {
+    expect(exec(['project', 'add', '--id', 'demo', '--repo', gitRepo()]).code).toBe(0);
+    const toggle = (id: string, state: string) => exec(['project', 'site-only', id, state]);
+    expect(toggle('demo', 'on')).toMatchObject({ code: 0, out: expect.stringContaining('site-only on') });
+    expect(toggle('demo', 'off')).toMatchObject({ code: 0, out: expect.stringContaining('site-only off') });
+    expect(() => toggle('missing', 'on')).toThrow(/Project not found: missing/);
+    expect(() => toggle('demo', 'maybe')).toThrow(/Usage: project site-only <id> on\|off/);
+    expect(JSON.parse(exec(['project', 'list', '--json']).out)).toMatchObject([{ id: 'demo', siteOnly: false }]);
+    expect(exec(['--help']).out).toContain('project site-only <id> on|off');
+  });
+
   it('reports limits, current counts and stopped items as JSON for external importers', () => {
     writeFileSync(join(dir, 'config.json'), JSON.stringify({ limits: { maxProposedPerProject: 2, maxReviewWaitingPerProject: 0 } }));
     exec(['project', 'add', '--id', 'demo', '--repo', gitRepo()]);

@@ -10,6 +10,8 @@ export function isReadOnlyTaskKind(kind: TaskKind): boolean {
   return kind === 'research' || kind === 'audit' || kind === 'review' || kind === 'propose';
 }
 
+export const WRITING_TASK_KINDS = TASK_KINDS.filter((kind) => !isReadOnlyTaskKind(kind));
+
 export const tabaneWindowSchema = z.object({
   source: z.string(),
   window: z.string(),

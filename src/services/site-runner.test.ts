@@ -329,9 +329,22 @@ describe('site runner with the central API', () => {
     expect(git(remote, 'for-each-ref', '--format=%(refname)')).toBe('refs/heads/tw/base/demo');
   });
 
-  it.each(['codex', 'claude'] as const)('launches a fixture for %s with restricted flags and no site token', async (worker) => {
+  it.each([
+    { worker: 'codex', reviewNotes: '', name: 'launches Codex with restricted flags and no site token' },
+    { worker: 'claude', reviewNotes: '', name: 'launches Claude with restricted flags and no site token' },
+    { worker: 'codex', reviewNotes: 'Fix the boundary', name: 'passes review notes to the site-only rework worker' },
+  ] as const)('$name', async ({ worker, reviewNotes }) => {
     makeRepository();
-    createTask();
+    const taskId = createTask();
+    if (reviewNotes) {
+      db.setProjectSiteOnly('demo', true, now);
+      const raw = new DatabaseSync(dbPath);
+      try {
+        raw.prepare('UPDATE tasks SET review_notes = ?, review_rounds = ? WHERE id = ?').run(reviewNotes, 1, taskId);
+      } finally {
+        raw.close();
+      }
+    }
     vi.stubEnv('TABANE_WORK_SITE_TOKEN', token);
     const expected = worker === 'codex'
       ? ['--sandbox', 'workspace-write', '--ask-for-approval', 'never']
@@ -342,7 +355,8 @@ describe('site runner with the central API', () => {
       "const fs = require('node:fs');",
       `const expected = ${JSON.stringify(expected)};`,
       "if (process.env.TABANE_WORK_SITE_TOKEN || !expected.every((arg) => process.argv.includes(arg))) process.exit(1);",
-      "if (!fs.readFileSync(0, 'utf8').includes('Details')) process.exit(2);",
+      "const prompt = fs.readFileSync(0, 'utf8');",
+      `if (!prompt.includes('Details') || !prompt.includes(${JSON.stringify(reviewNotes)})) process.exit(2);`,
       "fs.writeFileSync('tracked', 'fixture worker edit');",
     ].join('\n'), { mode: 0o700 });
     const testScript = [

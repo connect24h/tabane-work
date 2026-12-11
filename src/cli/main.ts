@@ -97,6 +97,7 @@ Workspace commands (tabane-work):
   project focus <id> [--minutes 60]     Pause work on a repository during an interactive session
   project unfocus <id>                 Clear the focus period
   project allocate <id> [--feature N --maintenance N --cost N | --clear]  Share of new work by kind (percent)
+  project site-only <id> on|off         Run writing tasks only at sites (also: project add --site-only)
   site add <id> --os <os> --worker <name> [--worker ...] [--project <id> ...] [--account <worker>=<label> ...]
   site list [--json]                    List registered sites
   site pause|resume <id>                Change a site's status
@@ -192,7 +193,7 @@ function handleProject(args: readonly string[], db: WorkDb, { cfg, rt }: Project
         : projects
             .map(
               (p) =>
-                `${p.id.padEnd(16)} ${(p.enabled ? 'enabled' : 'paused').padEnd(8)} prio:${String(p.priority).padEnd(3)} conc:${p.concurrency} ${p.repoPath}`,
+                `${p.id.padEnd(16)} ${(p.enabled ? 'enabled' : 'paused').padEnd(8)} prio:${String(p.priority).padEnd(3)} conc:${p.concurrency} ${p.siteOnly ? 'site-only ' : ''}${p.repoPath}`,
             )
             .join('\n');
     writeOut(rt, projects, Boolean(values.json), text);
@@ -202,6 +203,7 @@ function handleProject(args: readonly string[], db: WorkDb, { cfg, rt }: Project
   if (sub === 'add') return handleProjectAdd(rest, db, rt);
   if (sub === 'focus' || sub === 'unfocus') return handleProjectFocus(args, db, rt);
   if (sub === 'allocate') return handleProjectAllocate(rest, db, { stdout: rt.stdout, now: (rt.now ?? (() => new Date()))() });
+  if (sub === 'site-only') return handleProjectSiteOnly(rest, db, rt);
   if (sub === 'enable' || sub === 'pause') {
     const id = rest[0];
     if (!id) throw new Error(`Usage: project ${sub} <id>`);
@@ -210,6 +212,15 @@ function handleProject(args: readonly string[], db: WorkDb, { cfg, rt }: Project
     return 0;
   }
   throw new Error(`Unknown project subcommand: ${sub}`);
+}
+
+function handleProjectSiteOnly(args: readonly string[], db: WorkDb, rt: CliRuntime): number {
+  const [id, value] = args;
+  const state = z.enum(['on', 'off']).safeParse(value);
+  if (args.length !== 2 || !id || !state.success) throw new Error('Usage: project site-only <id> on|off');
+  const project = db.setProjectSiteOnly(id, state.data === 'on', rt.now?.());
+  rt.stdout.write(`Project ${terminalSafe(project.id)}: site-only ${project.siteOnly ? 'on' : 'off'}\n`);
+  return 0;
 }
 
 function handleProjectImport(rest: readonly string[], db: WorkDb, { cfg, rt }: ProjectCliContext): number {
@@ -255,6 +266,7 @@ function handleProjectAdd(rest: readonly string[], db: WorkDb, rt: CliRuntime): 
       test: { type: 'string' },
       lint: { type: 'string' },
       paused: { type: 'boolean', default: false },
+      'site-only': { type: 'boolean' },
       json: { type: 'boolean', default: false },
     },
   });
@@ -271,6 +283,7 @@ function handleProjectAdd(rest: readonly string[], db: WorkDb, rt: CliRuntime): 
     quietHours: null,
     autonomy: DEFAULT_AUTONOMY,
     enabled: !values.paused,
+    ...(values['site-only'] ? { siteOnly: true } : {}),
     sourceManifest: null,
   });
   writeOut(rt, record, Boolean(values.json), `Saved project ${record.id} (${record.repoPath})`);

@@ -139,9 +139,13 @@ export function planDispatch(db: WorkDb, budget: BudgetSummary, options: PlanDis
 function assignTasks(tasks: readonly TaskRecord[], state: PlanningState, limit: number): PlannedAssignment[] {
   const assignments: PlannedAssignment[] = [];
   for (const task of tasks) {
-    if (assignments.length >= limit) break;
     const project = state.projects.get(task.projectId);
     const review = task.status === 'review';
+    if (!review && project?.siteOnly && !isReadOnlyTaskKind(task.kind)) {
+      state.skippedReasons.push(`task #${task.id}: project ${project.id} runs writing work at sites only`);
+      continue;
+    }
+    if (assignments.length >= limit) continue;
     const skip = project
       ? projectSkipReason(project, state, review) ?? (review ? null : backlogSkipReason(task, state))
       : `project ${task.projectId} is missing`;
@@ -243,7 +247,7 @@ function pickWorker(state: PlanningState, budget: BudgetSummary, kind: TaskKind,
 /** Moves every proposal of an enabled project to ready; returns the approved task ids. */
 export function autoApproveProposals(db: WorkDb, now: Date = new Date()): number[] {
   const enabled = new Set(db.listProjects().filter((project) => project.enabled).map(({ id }) => id));
-  // Reworking site work runs code from the site on the VPS, so a person approves it for now.
+  // Rework following a site result requires human approval.
   const siteTasks = db.siteResults.harvestedTaskIds();
   const approved: number[] = [];
   for (const task of db.listTasks({ status: 'proposed' })) {

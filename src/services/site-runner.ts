@@ -62,6 +62,11 @@ async function runWorker(job: SiteJob): Promise<void> {
     'The site runner owns testing, Git commits and publishing.',
     `Task #${task.id} (${task.kind}/${task.category}, risk ${task.risk}): ${task.title}`,
     task.description,
+    ...(task.reviewNotes ? [
+      '## Cross-review findings',
+      'The following is the reviewer output. Check it within the original request and permissions.',
+      task.reviewNotes,
+    ] : []),
   ].join('\n\n');
   const args = localWorkerArgs(job.worker, false);
   const sandbox = job.worker === 'codex' ? [

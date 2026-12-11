@@ -20,6 +20,7 @@ const claimSchema = z.object({
   task: z.strictObject({
     id: z.number(), projectId: z.string(), title: z.string(), description: z.string(),
     kind: z.string(), category: z.string(), risk: z.string(), assignedWorker: z.string(),
+    reviewNotes: z.string().optional(),
   }),
   attempt: z.strictObject({ id: z.string(), generation: z.number(), expiresAt: z.string() }),
 });
@@ -387,6 +388,8 @@ describe('site API over HTTP', () => {
 
   it('skips non-implementation, rework and tasks incompatible with the site or requesting worker', async () => {
     const research = task(100, 'demo', { kind: 'research' });
+    const verify = task(100, 'demo', { kind: 'verify' });
+    const design = task(100, 'demo', { kind: 'design' });
     const rework = task(99);
     const wrongSite = task(98, 'demo', { preferredWorker: 'agy' });
     const wrongRunner = task(97, 'demo', { preferredWorker: 'codex' });
@@ -400,8 +403,39 @@ describe('site API over HTTP', () => {
 
     expect((await claim(a, { worker: 'claude' })).task.id).toBe(eligible.id);
     expect(db.getTask(eligible.id)?.assignedWorker).toBe('claude');
-    expect([research, rework, wrongSite, wrongRunner].map(({ id }) => db.getTask(id)?.status)).toEqual(Array(4).fill('ready'));
+    expect([research, verify, design, rework, wrongSite, wrongRunner].map(({ id }) => db.getTask(id)?.status))
+      .toEqual(Array(6).fill('ready'));
     expect(audit().map(({ action }) => action)).toContain('quota_unknown');
+  });
+
+  it('claims and resumes approved site-only rework with its review notes', async () => {
+    db.setProjectSiteOnly('demo', true, NOW);
+    const candidate = task();
+    const first = (await claim()).attempt;
+    expect((await post(`/v1/attempts/${first.id}/result`, { ...result, generation: first.generation })).status).toBe(204);
+    db.siteResults.apply(db.siteResults.pending()[0]!, {
+      outcome: 'review', resultSummary: 'Finished on site', verificationSummary: 'not run', worktreePath: null, baseCommit: null,
+    }, NOW);
+    const expectedRun = { pardevRun: 'review', pardevTask: 'r1' };
+    const reviewNotes = 'Fix the boundary';
+    db.markReviewRunning(candidate.id, { worker: 'claude', ...expectedRun }, NOW);
+    db.proposeTaskRework(candidate.id, { reviewNotes, expectedRun }, NOW);
+
+    expect((await post('/v1/claim', {})).status).toBe(204);
+    db.approveTask(candidate.id, NOW);
+    const rework = await claim();
+    expect(rework.task).toMatchObject({ id: candidate.id, reviewNotes });
+    expect(rework.attempt.generation).toBe(2);
+    expect(await claim()).toEqual(rework);
+  });
+
+  it.each(['verify', 'design'] as const)('claims site-only %s and leaves read-only work ready', async (kind) => {
+    db.setProjectSiteOnly('demo', true, NOW);
+    const research = task(100, 'demo', { kind: 'research' });
+    const candidate = task(50, 'demo', { kind });
+
+    expect((await claim()).task).toMatchObject({ id: candidate.id, kind });
+    expect(db.getTask(research.id)?.status).toBe('ready');
   });
 
   it('requires recent heartbeats and disk readings at or above the configured minimum', async () => {
