@@ -94,11 +94,17 @@ function launchChild(script: string, metadata: string): void {
   }
 }
 
+// Named on every run so a model change in the Codex config file cannot stop the workers.
+const DEFAULT_CODEX_MODEL = 'gpt-6.2-sol';
+
 /** Selects provider-specific permission flags, independently of local legacy runner settings. */
 export function localWorkerArgs(worker: WorkerName, readOnly: boolean, agyModel?: string): readonly string[] {
   switch (worker) {
     case 'codex':
-      return ['--ask-for-approval', 'never', 'exec', '--sandbox', readOnly ? 'read-only' : 'workspace-write', '-'];
+      return [
+        '--ask-for-approval', 'never', 'exec', '-m', process.env.CODEX_MODEL || DEFAULT_CODEX_MODEL,
+        '--sandbox', readOnly ? 'read-only' : 'workspace-write', '-',
+      ];
     case 'claude':
       return [
         '--print', '--restricted', '--strict-mcp-config', '--permission-mode', readOnly ? 'dontAsk' : 'acceptEdits',

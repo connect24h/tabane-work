@@ -78,3 +78,18 @@ it('passes a configured agy model and otherwise leaves the model to agy', () => 
   expect(args.slice(args.indexOf('--model'), args.indexOf('--model') + 2)).toEqual(['--model', 'Fixture Model']);
   expect(localWorkerArgs('codex', false, 'Fixture Model')).not.toContain('--model');
 });
+
+it('names the Codex model explicitly instead of relying on the Codex config file', () => {
+  vi.stubEnv('CODEX_MODEL', '');
+  try {
+    const args = localWorkerArgs('codex', true);
+    expect(args.slice(args.indexOf('-m'), args.indexOf('-m') + 2)).toEqual(['-m', 'gpt-6.2-sol']);
+    expect(args.indexOf('-m')).toBeGreaterThan(args.indexOf('exec'));
+    vi.stubEnv('CODEX_MODEL', 'fixture-model');
+    const override = localWorkerArgs('codex', false);
+    expect(override.slice(override.indexOf('-m'), override.indexOf('-m') + 2)).toEqual(['-m', 'fixture-model']);
+    expect(override.at(-1)).toBe('-');
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
