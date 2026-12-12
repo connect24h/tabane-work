@@ -35,7 +35,7 @@ export function importPlatformManifests(
       priority: existing?.priority ?? manifest.priority,
       concurrency: manifest.concurrency,
       testCommand: (existing?.repoPath === manifest.repoPath ? existing.testCommand : null) ?? manifest.testCommand,
-      lintCommand: existing?.lintCommand ?? manifest.lintCommand,
+      lintCommand: (existing?.repoPath === manifest.repoPath ? existing.lintCommand : null) ?? manifest.lintCommand,
       slackChannel: manifest.slackChannel,
       quietHours: manifest.quietHours,
       autonomy: manifest.autonomy,
