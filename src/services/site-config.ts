@@ -1,5 +1,5 @@
-import { closeSync, constants, fstatSync, openSync, readFileSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { closeSync, constants, fstatSync, openSync, readFileSync, statSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { z } from 'zod';
 import { assertSafeRepoPath } from '../domain/autonomy.ts';
@@ -25,12 +25,15 @@ const configSchema = z.strictObject({
   siteId: siteIdSchema,
   worker: z.enum(['codex', 'claude']),
   tokenFile: pathSchema.optional(),
+  workDir: pathSchema.optional(),
   projects: z.record(projectIdSchema, projectSchema).refine((projects) => Object.keys(projects).length > 0),
 });
 
 export type SiteProject = z.infer<typeof projectSchema>;
-export type SiteRunConfig = Omit<z.infer<typeof configSchema>, 'tokenFile' | 'projects'> & {
+export type SiteRunConfig = Omit<z.infer<typeof configSchema>, 'tokenFile' | 'projects' | 'workDir'> & {
   readonly token: string;
+  /** Where checkouts are created and free disk is measured; the system temp directory when unset. */
+  readonly workDir: string;
   readonly projects: ReadonlyMap<string, SiteProject>;
 };
 
@@ -47,7 +50,7 @@ function readConfig(path: string): z.infer<typeof configSchema> {
   }
   const parsed = configSchema.safeParse(json);
   if (!parsed.success) {
-    throw new Error('Invalid site runner config. Expected baseUrl, siteId, worker and projects, with optional tokenFile.');
+    throw new Error('Invalid site runner config. Expected baseUrl, siteId, worker and projects, with optional tokenFile and workDir.');
   }
   return parsed.data;
 }
@@ -72,7 +75,7 @@ export function loadSiteRunConfig(
   env: NodeJS.ProcessEnv = process.env,
   protectedPaths: readonly string[] = [],
 ): SiteRunConfig {
-  const { tokenFile, projects, ...config } = readConfig(path);
+  const { tokenFile, workDir, projects, ...config } = readConfig(path);
   const directory = dirname(resolve(path));
   const token = siteTokenSchema.safeParse(tokenFile === undefined
     ? env[SITE_TOKEN_ENV] : readTokenFile(resolve(directory, tokenFile)));
@@ -86,5 +89,15 @@ export function loadSiteRunConfig(
       throw new Error('Invalid or protected site project repository path.');
     }
   }
-  return { ...config, token: token.data, projects: mappings };
+  return {
+    ...config, token: token.data, projects: mappings,
+    workDir: workDir === undefined ? tmpdir() : existingDirectory(resolve(directory, workDir)),
+  };
+}
+
+function existingDirectory(path: string): string {
+  if (!statSync(path, { throwIfNoEntry: false })?.isDirectory()) {
+    throw new Error('Site workDir must be an existing directory.');
+  }
+  return path;
 }

@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { EventEmitter, once } from 'node:events';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -538,6 +538,31 @@ describe('site runner with the central API', () => {
     expect(fetch.mock.calls.filter(([input]) => String(input).endsWith('/progress'))).toHaveLength(1);
     expect(fetch.mock.calls.filter(([input]) => String(input).endsWith('/result'))).toHaveLength(0);
     expect(log).toHaveBeenCalledWith(expect.stringContaining('409'));
+  });
+
+  it('measures free disk and creates checkouts under the configured workDir', async () => {
+    makeRepository();
+    createTask();
+    mkdirSync(join(dir, 'work'));
+    writeConfig({ workDir: 'work' });
+    const workDir = realpathSync(join(dir, 'work'));
+    const worker = vi.fn(async ({ cwd }: { cwd: string }) => {
+      expect(cwd.startsWith(`${workDir}/tabane-work-site-`)).toBe(true);
+      writeFileSync(join(cwd, 'tracked'), 'worker edit\n');
+    });
+
+    expect(await runSite(loadConfig(), { once: true, worker, tests: async () => {} })).toBe(0);
+    expect(worker).toHaveBeenCalledOnce();
+    expect(limits.measureFreeDisk).toHaveBeenCalledWith(join(dir, 'work'));
+    expect(limits.measureFreeDisk).not.toHaveBeenCalledWith(tmpdir());
+  });
+
+  it('rejects a workDir that is not an existing directory', () => {
+    writeConfig({ workDir: 'missing-work' });
+    expect(() => loadConfig()).toThrow(/workDir/);
+    writeFileSync(join(dir, 'not-a-dir'), '');
+    writeConfig({ workDir: 'not-a-dir' });
+    expect(() => loadConfig()).toThrow(/workDir/);
   });
 
   it('rejects a loose token file and reads a mode 0600 token file', () => {

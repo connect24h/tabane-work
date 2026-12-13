@@ -1,4 +1,3 @@
-import { tmpdir } from 'node:os';
 import type { z } from 'zod';
 import {
   siteClaimReplySchema, siteClaimSchema, siteHeartbeatSchema, siteProgressSchema, siteResultSchema,
@@ -72,7 +71,7 @@ async function parseClaim(response: Response): Promise<SiteClaim | null> {
 export function createSiteClient(config: SiteRunConfig) {
   return {
     async heartbeat(signal: AbortSignal): Promise<void> {
-      const reading = measureFreeDisk(tmpdir());
+      const reading = measureFreeDisk(config.workDir);
       const freeDiskGb = 'freeBytes' in reading ? reading.freeBytes / BYTES_PER_GB : null;
       await post(config, {
         path: '/v1/heartbeat', body: siteHeartbeatSchema.parse({ freeDiskGb }), signal, statuses: [204],

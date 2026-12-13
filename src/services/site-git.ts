@@ -1,5 +1,4 @@
 import { existsSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { z } from 'zod';
 import { siteAttemptIdSchema } from '../store/site-attempts.ts';
@@ -47,6 +46,7 @@ interface Checkout extends TrustedWorktree {
 interface CheckoutRequest extends PushIdentity {
   readonly repoPath: string;
   readonly projectId: string;
+  readonly workDir: string;
   readonly signal: AbortSignal;
   readonly onCleanupFailure: () => void;
 }
@@ -88,7 +88,7 @@ async function addCheckout(request: CheckoutRequest, path: string): Promise<Chec
 export async function withSiteCheckout<T>(
   request: CheckoutRequest, use: (checkout: Checkout) => Promise<T>,
 ): Promise<T> {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'tabane-work-site-')));
+  const root = realpathSync(mkdtempSync(join(request.workDir, 'tabane-work-site-')));
   const path = join(root, 'checkout');
   let registered = false;
   try {

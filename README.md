@@ -148,6 +148,8 @@ Use the central API's HTTPS origin for `baseUrl`. Loopback HTTP is available for
 
 Set `TABANE_WORK_SITE_TOKEN` in the environment, or set `tokenFile` in the config to read a file with mode `0600`. The runner creates a temporary worktree from `tw/base/<project>` on `origin` and executes `testCommand` as an argument array. It pushes to the attempt's work branch after the tests pass.
 
+The temporary worktree is created in the system temp directory, and free disk is measured there for the central API's minimum. When that directory is a small in-memory filesystem, set `workDir` to an existing directory on disk; a relative `workDir` is resolved from the configuration file's directory.
+
 ## Configuration and state
 
 Use the [example config](examples/config.example.json) in `~/.config/tabane-work/config.json`. All keys are optional.

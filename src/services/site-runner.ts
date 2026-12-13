@@ -122,7 +122,7 @@ async function performAttempt(context: RunContext, claim: SiteClaim): Promise<At
   let failure: string | null = 'Could not prepare the site checkout.';
   try {
     return await withSiteCheckout({
-      ...identity, repoPath: project.repoPath, projectId: claim.task.projectId, signal,
+      ...identity, repoPath: project.repoPath, projectId: claim.task.projectId, workDir: config.workDir, signal,
       onCleanupFailure: () => options.log?.('Could not clean up a site checkout or temporary ref.'),
     }, async (checkout) => {
       const job: SiteJob = {
