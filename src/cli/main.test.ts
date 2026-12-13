@@ -316,6 +316,40 @@ describe('tabane-work CLI', () => {
     ]);
   });
 
+  it('reports an existing database in Japanese Markdown and JSON without initializing absent state', () => {
+    vi.stubEnv('PARDEV_HOME', join(dir, 'missing-runner'));
+    expect(exec(['--help']).out).toContain('report [--since');
+    expect(() => exec(['report'])).toThrow();
+    expect(existsSync(dbPath)).toBe(false);
+
+    new WorkDb(dbPath).close();
+    const before = readFileSync(dbPath);
+    const markdown = exec(['report']);
+    expect(markdown.code).toBe(0);
+    expect(markdown.out).toContain('# 運用レポート');
+    expect(markdown.out).toContain('該当なし');
+    expect(markdown.out).toContain('不明');
+    const json = exec(['report', '--since', '2026-12-01', '--stale-days', '45', '--json']);
+    expect(JSON.parse(json.out)).toMatchObject({
+      period: { since: '2026-12-01T00:00:00.000Z', until: '2026-12-05T02:36:00.000Z' },
+      staleDays: 45, staleProposals: [], overall: { done: 0, medianExecutionMs: null },
+    });
+    expect(JSON.parse(exec(['report', '--days', '2', '--json']).out)).toMatchObject({
+      period: { since: '2026-12-03T02:36:00.000Z', until: '2026-12-05T02:36:00.000Z' },
+    });
+    expect(readFileSync(dbPath)).toEqual(before);
+  });
+
+  it.each([
+    ['--since', '2026-11-31'],
+    ['--since', '2026-12-06'],
+    ['--days', '0'],
+    ['--stale-days', '1.5'],
+  ])('rejects invalid report input %s %s before opening the database', (flag, value) => {
+    expect(() => exec(['report', flag, value])).toThrow(flag);
+    expect(existsSync(dbPath)).toBe(false);
+  });
+
   it('uses the locally configured navigation on the generated board', () => {
     writeFileSync(join(dir, 'config.json'), JSON.stringify({ boardLinks: [{ label: 'Usage', href: '../usage/' }] }));
     const htmlPath = join(dir, 'work.html');

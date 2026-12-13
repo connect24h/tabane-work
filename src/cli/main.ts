@@ -1,6 +1,8 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, readSync, statSync } from 'node:fs';
 import type { Server } from 'node:http';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { z } from 'zod';
 import { defaultDbPath, defaultStateDir, loadLocalConfig, type LocalConfig } from '../config/local-config.ts';
@@ -44,6 +46,8 @@ import {
 import { importPlatformManifests } from '../services/importer.ts';
 import { detectInteractiveWorkers, isRepoRecentlyActive } from '../services/interactive.ts';
 import { implementationBase, openTrustedWorktree, readWorktreePatch } from '../services/pardev-worktree.ts';
+import { collectReport, reportOptions } from '../services/report.ts';
+import { formatReport } from '../services/report-markdown.ts';
 import { readTabaneStatus } from '../services/tabane-status.ts';
 import { TASK_STATUSES, WorkDb, type TaskRecord, type TaskStatus } from '../store/work-db.ts';
 import { writePrivateState } from '../store/private-state.ts';
@@ -115,6 +119,7 @@ Workspace commands (tabane-work):
   goal list|add|update|close            Manage project goals: metric, baseline, target, current value, due date
   dispatch [--dry-run] [--allow-auto-scan] [--max N] [--orchestrator <cli>] [--json]
   sync [--json]                         Harvest finished pardev runs and run verification
+  report [--since <ISO date>] [--days 7] [--stale-days 30] [--json]  Show weekly operating metrics
   board [-o <path>]                     Render HTML project & task board
   serve [--port N]                      Serve the board's approve/reject buttons on 127.0.0.1 (needs boardActions)
   cleanup [--yes] [--json]              Remove clean checkouts of finished tasks and merged runner branches
@@ -608,6 +613,29 @@ function handleSync(args: readonly string[], db: WorkDb, rt: CliRuntime): number
   return 0;
 }
 
+function handleReport(args: readonly string[], rt: CliRuntime): number {
+  const { values } = parseArgs({
+    args: [...args],
+    options: {
+      since: { type: 'string' },
+      days: { type: 'string' },
+      'stale-days': { type: 'string' },
+      json: { type: 'boolean', default: false },
+    },
+  });
+  const options = reportOptions({
+    ...(values.since === undefined ? {} : { since: values.since }),
+    ...(values.days === undefined ? {} : { days: values.days }),
+    ...(values['stale-days'] === undefined ? {} : { staleDays: values['stale-days'] }),
+  }, (rt.now ?? (() => new Date()))());
+  const report = collectReport(rt.dbPath ?? defaultDbPath(), options, {
+    worktreeRoot: process.env.PARDEV_HOME ?? join(homedir(), '.local/state/pardev'),
+    protectedPaths: loadLocalConfig().protectedPaths,
+  });
+  writeOut(rt, report, values.json, values.json ? '' : formatReport(report));
+  return 0;
+}
+
 function writeBoard(db: WorkDb, cfg: LocalConfig, rt: CliRuntime, output: string): void {
   const now = (rt.now ?? (() => new Date()))();
   const budget = evaluatePacedBudget((rt.readStatus ?? readTabaneStatus)(), now, cfg);
@@ -703,6 +731,7 @@ export function runCli(argv: readonly string[], rt: CliRuntime): number {
     return 0;
   }
   if (cmd === 'budget') return handleBudget(argv.slice(1), { cfg: loadLocalConfig(), rt });
+  if (cmd === 'report') return handleReport(argv.slice(1), rt);
 
   const cfg = loadLocalConfig();
   const db = new WorkDb(rt.dbPath ?? defaultDbPath(), cfg.protectedPaths);

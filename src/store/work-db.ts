@@ -360,6 +360,78 @@ function mapTask(row: Record<string, unknown>): TaskRecord {
   };
 }
 
+export interface ReportTask extends Pick<TaskRecord,
+  'id' | 'projectId' | 'status' | 'worktreePath' | 'reviewStatus' | 'reviewRounds' |
+  'reviewPardevRun' | 'reviewPardevTask' | 'createdBy' | 'createdAt' | 'updatedAt' | 'startedAt' | 'finishedAt'> {
+  readonly kind: string;
+  readonly runCount: number;
+  readonly firstRunAt: string | null;
+  readonly lastRunAt: string | null;
+}
+
+interface ReportSnapshot {
+  readonly projects: readonly Pick<ProjectRecord, 'id' | 'repoPath'>[];
+  readonly tasks: readonly ReportTask[];
+}
+
+/** Uses one read snapshot without opening the write connection or initializing the schema. */
+export function readReportSnapshot(dbPath: string, until: string): ReportSnapshot {
+  const db = new (process.getBuiltinModule('node:sqlite').DatabaseSync)(dbPath, { readOnly: true });
+  try {
+    db.exec('PRAGMA busy_timeout = 5000; BEGIN');
+    const projects = db.prepare('SELECT id, repo_path FROM projects ORDER BY id').all()
+      .map((row) => ({ id: str(row.id), repoPath: str(row.repo_path) }));
+    return { projects, tasks: readReportTasks(db, until) };
+  } finally {
+    db.close();
+  }
+}
+
+function readReportTasks(db: DatabaseSync, until: string): readonly ReportTask[] {
+  // Older schemas can be read in place, with absent review data treated as pending.
+  const columns = new Set(db.prepare('PRAGMA table_info(tasks)').all().map((row) => row.name));
+  const reviewStatus = columns.has('review_status') ? 't.review_status' : "'pending'";
+  const reviewRounds = columns.has('review_rounds') ? 't.review_rounds' : '0';
+  const reviewRun = columns.has('review_pardev_run') ? 't.review_pardev_run' : 'NULL';
+  const reviewTask = columns.has('review_pardev_task') ? 't.review_pardev_task' : 'NULL';
+  const hasSiteAttempts = db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'site_attempts'").get();
+  const siteStarts = hasSiteAttempts ? 'UNION ALL SELECT task_id, claimed_at FROM site_attempts' : '';
+  return db.prepare(`
+    WITH starts AS (
+      SELECT task_id, started_at FROM runs
+      ${siteStarts}
+    ), run_totals AS (
+      SELECT task_id, COUNT(*) AS run_count, MIN(started_at) AS first_run_at, MAX(started_at) AS last_run_at
+      FROM starts WHERE started_at <= ? GROUP BY task_id
+    )
+    SELECT t.id, t.project_id, t.kind, t.status, t.worktree_path, t.created_by,
+           t.created_at, t.updated_at, t.started_at, t.finished_at,
+           ${reviewStatus} AS review_status, ${reviewRounds} AS review_rounds,
+           ${reviewRun} AS review_pardev_run, ${reviewTask} AS review_pardev_task,
+           r.run_count, r.first_run_at, r.last_run_at
+    FROM tasks AS t LEFT JOIN run_totals AS r ON t.id = r.task_id
+    WHERE t.created_at <= ?
+  `).all(until, until).map((row) => ({
+    id: num(row.id),
+    projectId: str(row.project_id),
+    kind: str(row.kind),
+    status: str(row.status) as TaskStatus,
+    worktreePath: optStr(row.worktree_path),
+    reviewStatus: str(row.review_status) as ReviewStatus,
+    reviewRounds: num(row.review_rounds),
+    reviewPardevRun: optStr(row.review_pardev_run),
+    reviewPardevTask: optStr(row.review_pardev_task),
+    createdBy: str(row.created_by),
+    createdAt: str(row.created_at),
+    updatedAt: str(row.updated_at),
+    startedAt: optStr(row.started_at),
+    finishedAt: optStr(row.finished_at),
+    runCount: num(row.run_count),
+    firstRunAt: optStr(row.first_run_at),
+    lastRunAt: optStr(row.last_run_at),
+  }));
+}
+
 export class WorkDb {
   private readonly db: DatabaseSync;
   private readonly protectedPaths: readonly string[];

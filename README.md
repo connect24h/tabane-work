@@ -150,6 +150,28 @@ Set `TABANE_WORK_SITE_TOKEN` in the environment, or set `tokenFile` in the confi
 
 The temporary worktree is created in the system temp directory, and free disk is measured there for the central API's minimum. When that directory is a small in-memory filesystem, set `workDir` to an existing directory on disk; a relative `workDir` is resolved from the configuration file's directory.
 
+## Weekly operating report
+
+```sh
+tabane-work report
+tabane-work report --days 14 --json
+tabane-work report --since 2026-12-04 --stale-days 45
+```
+
+`report` opens the existing database in read-only mode and prints Japanese Markdown by default.
+The period runs through the current time. It starts seven 24-hour days earlier by default.
+`--since` overrides `--days` and accepts an ISO date at midnight UTC or an ISO timestamp with a time zone offset.
+The approval and review queues are snapshots at report time. The monthly inventory lists proposals still awaiting approval for at least `--stale-days` days (default 30), oldest first.
+
+- Counts and medians use the currently stored task rows. The last update is used for done and rejected decisions, and the finish time for failures and execution durations. Review wait is measured from finish to the done or rejected decision. Later changes such as cleanup can shift the observed decision date. Scan failures are stored as `propose` and shown as `scan`.
+- A rerun is a task with at least two recorded starts and a repeat start in the period. Each site attempt counts as a start at its claim time. The rework rate covers tasks with review results and a last update in the period, including prior returns recorded in the task's review counter.
+- Acceptance uses the first recorded start or the last update as a proxy for the decision date. Directly added ready tasks count as accepted, and a rejection before the first start is counted as a declined proposal. Scan jobs are excluded from acceptance. Free-text source names are grouped under a private source label.
+- Disk usage sums the allocated space of distinct, registered worktrees referenced by tasks, including built-in review checkouts. Missing checkouts are skipped. If an existing checkout cannot be measured, total usage is unknown. Free space is the lowest reading from the worktree filesystems that could be measured. If none yields a reading, the report measures the runner directory (`PARDEV_HOME`, default `~/.local/state/pardev`). Both are point-in-time measurements.
+
+Markdown shows `該当なし` for empty counts and samples and `不明` when disk measurements are unavailable.
+In JSON, durations are in milliseconds, storage sizes are in bytes and rates are fractions from 0 to 1.
+Counts with no matches are zero and missing measurements or rates are `null`.
+
 ## Configuration and state
 
 Use the [example config](examples/config.example.json) in `~/.config/tabane-work/config.json`. All keys are optional.
