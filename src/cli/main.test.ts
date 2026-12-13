@@ -265,6 +265,18 @@ describe('tabane-work CLI', () => {
     expect(exec(['task', 'list', '--json']).out).toContain('"status": "ready"');
   });
 
+  it('says why nothing was dispatched in a real run, as the dry run does', () => {
+    vi.stubEnv('TABANE_WORK_STATE_DIR', join(dir, 'state'));
+    writeFileSync(join(dir, 'config.json'), JSON.stringify({ limits: { minFreeDiskGB: 20 } }));
+    exec(['project', 'add', '--id', 'demo', '--repo', gitRepo()]);
+    exec(['task', 'add', '--project', 'demo', '--title', 'Wait for disk space']);
+    const measureDisk = (path: string) => ({ path, freeBytes: 18 * 1024 ** 3 });
+
+    const lines = exec(['dispatch'], { measureDisk }).out.trimEnd().split('\n');
+    expect(lines[0]).toMatch(/^No tasks dispatched \(mode: \w+, pace: \w+\)\.$/);
+    expect(lines.slice(1)).toEqual([expect.stringContaining('below the 20 GB minimum')]);
+  });
+
   it('approves proposals at dispatch when autoApprove is on, but not in a dry run', () => {
     vi.stubEnv('TABANE_WORK_STATE_DIR', join(dir, 'state'));
     vi.stubEnv('TABANE_WORK_PACE', 'conserve');

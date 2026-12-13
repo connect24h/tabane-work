@@ -589,6 +589,9 @@ function handleDispatch(args: readonly string[], db: WorkDb, { cfg, rt }: Projec
       ? [`No tasks dispatched (mode: ${budget.mode}, pace: ${cfg.pace}).`]
       : executed.map((e) => `started #${e.taskId} (${e.projectId}) on ${e.worker} -> ${e.pardevRun}/${e.pardevTask}`)),
     ...(cfg.pace === 'conserve' ? [CONSERVE_PACE_REASON] : []),
+    // The journal is where unattended runs are read, so it needs the same reasons as the dry run.
+    ...plan.skippedReasons.filter((reason) => reason !== CONSERVE_PACE_REASON).map(terminalSafe),
+    ...status.failures,
   ].join('\n');
   writeOut(rt, { ...pace, budget, plan, executed }, Boolean(values.json), text);
   return 0;
