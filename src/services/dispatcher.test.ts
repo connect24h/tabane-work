@@ -10,6 +10,7 @@ import {
 } from '../domain/budget.ts';
 import { WorkDb } from '../store/work-db.ts';
 import { autoApproveProposals, executeDispatchPlan, expireStaleLaunches, planDispatch, parseProposalsFromOutput, parseReviewVerdict, syncRunningTasks } from './dispatcher.ts';
+import { SAFE_GIT_ARGS } from './git-safety.ts';
 
 import type { DiskReading } from './limits.ts';
 import * as localRunner from './local-runner.ts';
@@ -733,7 +734,7 @@ describe('cross-review collection', () => {
 });
 
 function fixtureGit(...args: string[]): string {
-  return execFileSync('git', ['-C', dir, ...args], {
+  return execFileSync('git', [...SAFE_GIT_ARGS, '-C', dir, ...args], {
     encoding: 'utf-8',
     env: { ...process.env, GIT_AUTHOR_DATE: NOW.toISOString(), GIT_COMMITTER_DATE: NOW.toISOString() },
   }).trim();

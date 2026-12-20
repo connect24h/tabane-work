@@ -824,9 +824,10 @@ export class WorkDb {
   }
 
   /** Forgets the checkout of a finished task after `cleanup` removed it. */
-  clearTaskWorktree(id: number, now: Date = new Date()): void {
-    this.db.prepare(`UPDATE tasks SET worktree_path = NULL, updated_at = ?
-      WHERE id = ? AND status IN ('done', 'failed', 'rejected')`).run(now.toISOString(), id);
+  /** Housekeeping only: updated_at keeps the closing time that the results summary counts by. */
+  clearTaskWorktree(id: number, _now: Date = new Date()): void {
+    this.db.prepare(`UPDATE tasks SET worktree_path = NULL
+      WHERE id = ? AND status IN ('done', 'failed', 'rejected')`).run(id);
   }
 
   /** Returns a claimed task to the queue when its worker never started. */

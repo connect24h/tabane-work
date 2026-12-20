@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TabaneStatusOutput } from '../domain/budget.ts';
 import { terminalSafe } from '../render/terminal-text.ts';
 import { buildTaskPrompt } from '../services/dispatch-prompts.ts';
+import { SAFE_GIT_ARGS } from '../services/git-safety.ts';
 import { WorkDb } from '../store/work-db.ts';
 import { runCli, startServe, type CliRuntime } from './main.ts';
 
@@ -720,7 +721,7 @@ describe('tabane-work CLI', () => {
 
   function implementationInReview() {
     const repo = join(dir, 'repo');
-    const git = (...args: string[]) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf-8' }).trim();
+    const git = (...args: string[]) => execFileSync('git', [...SAFE_GIT_ARGS, '-C', repo, ...args], { encoding: 'utf-8' }).trim();
     execFileSync('git', ['init', '-q', '-b', 'main', repo]);
     writeFileSync(join(repo, 'tracked'), 'original\n');
     git('add', 'tracked');

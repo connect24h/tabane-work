@@ -109,6 +109,7 @@ The autonomy fields `local_commit`, `push_branch`, `open_pr`, `merge_pr`, `deplo
 | `site attempt release <attempt-id>` | Return the task to `ready`. `--yes` skips confirmation and is required without a terminal. |
 | `task add`, `task propose` | `--project` and `--title` (required), `--desc`, `--kind` (default `implement`), `--category` (default `feature`), `--risk` (`low`, `medium` (default) or `high`), `--priority` (default 50), `--worker` (`claude`, `codex`, `agy` or `auto`) |
 | `task list` | `--project`, `--status` (`proposed`, `ready`, `running`, `review`, `done`, `rejected` or `failed`) |
+| `results` | Summarize project outcomes and waiting tasks. Use `--days N` to change the 7-day window and `--json` for the ledger format. |
 | `budget` | `--kind` (default `implement`), `--preferred <worker>` to favour that worker in the recommendation |
 | `dispatch` | `--dry-run`, `--max <n>`, `--allow-auto-scan` to run read-only scans that propose tasks when no task starts and quota is spare, `--orchestrator <label>` |
 
@@ -149,6 +150,14 @@ Use the central API's HTTPS origin for `baseUrl`. Loopback HTTP is available for
 Set `TABANE_WORK_SITE_TOKEN` in the environment, or set `tokenFile` in the config to read a file with mode `0600`. The runner creates a temporary worktree from `tw/base/<project>` on `origin` and executes `testCommand` as an argument array. It pushes to the attempt's work branch after the tests pass.
 
 The temporary worktree is created in the system temp directory, and free disk is measured there for the central API's minimum. When that directory is a small in-memory filesystem, set `workDir` to an existing directory on disk; a relative `workDir` is resolved from the configuration file's directory.
+
+## Publish environment results
+
+```sh
+tabane-work results --json | tabane work-results publish
+```
+
+`results` reads this environment’s task database and uses the board’s results summary. It includes enabled projects and paused projects with task activity in the window. JSON includes up to 100 projects and the 20 newest outcomes per project. Invalid project IDs are skipped with a warning on stderr.
 
 ## Weekly operating report
 
