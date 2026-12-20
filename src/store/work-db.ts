@@ -28,7 +28,7 @@ export const TASK_STATUSES = [
 ] as const;
 export type TaskStatus = (typeof TASK_STATUSES)[number];
 
-export type ReviewStatus = 'pending' | 'running' | 'passed' | 'needs_fix';
+export type ReviewStatus = 'pending' | 'running' | 'passed' | 'needs_fix' | 'error';
 
 export interface ProjectRecord {
   readonly id: string;
@@ -324,6 +324,16 @@ function mapProject(row: Record<string, unknown>): ProjectRecord {
   };
 }
 
+// Older dispatchers stored these operational failures as needs_fix. Read them in place,
+// including in the read-only report, so existing databases need no backfill.
+const legacyReviewFailure = /^(?:cross-review could not start: [^\r\n]*|cross-review returned no valid verdict|cross-review worker (?:PID [0-9]+ no longer exists|did not register its process metadata|exited [^\r\n]*))$/u;
+
+function readReviewStatus(row: Record<string, unknown>): ReviewStatus {
+  const status = str(row.review_status) as ReviewStatus;
+  return status === 'needs_fix' && row.status === 'review' && legacyReviewFailure.test(str(row.review_notes))
+    ? 'error' : status;
+}
+
 function mapTask(row: Record<string, unknown>): TaskRecord {
   return {
     id: num(row.id),
@@ -346,7 +356,7 @@ function mapTask(row: Record<string, unknown>): TaskRecord {
     goalId: row.goal_id === null || row.goal_id === undefined ? null : num(row.goal_id),
     resultSummary: optStr(row.result_summary),
     verificationSummary: optStr(row.verification_summary),
-    reviewStatus: str(row.review_status) as ReviewStatus,
+    reviewStatus: readReviewStatus(row),
     reviewWorker: optStr(row.review_worker) as WorkerName | null,
     reviewNotes: optStr(row.review_notes),
     reviewRounds: num(row.review_rounds),
@@ -391,6 +401,7 @@ function readReportTasks(db: DatabaseSync, until: string): readonly ReportTask[]
   // Older schemas can be read in place, with absent review data treated as pending.
   const columns = new Set(db.prepare('PRAGMA table_info(tasks)').all().map((row) => row.name));
   const reviewStatus = columns.has('review_status') ? 't.review_status' : "'pending'";
+  const reviewNotes = columns.has('review_notes') ? 't.review_notes' : 'NULL';
   const reviewRounds = columns.has('review_rounds') ? 't.review_rounds' : '0';
   const reviewRun = columns.has('review_pardev_run') ? 't.review_pardev_run' : 'NULL';
   const reviewTask = columns.has('review_pardev_task') ? 't.review_pardev_task' : 'NULL';
@@ -406,7 +417,7 @@ function readReportTasks(db: DatabaseSync, until: string): readonly ReportTask[]
     )
     SELECT t.id, t.project_id, t.kind, t.status, t.worktree_path, t.created_by,
            t.created_at, t.updated_at, t.started_at, t.finished_at,
-           ${reviewStatus} AS review_status, ${reviewRounds} AS review_rounds,
+           ${reviewStatus} AS review_status, ${reviewNotes} AS review_notes, ${reviewRounds} AS review_rounds,
            ${reviewRun} AS review_pardev_run, ${reviewTask} AS review_pardev_task,
            r.run_count, r.first_run_at, r.last_run_at
     FROM tasks AS t LEFT JOIN run_totals AS r ON t.id = r.task_id
@@ -417,7 +428,7 @@ function readReportTasks(db: DatabaseSync, until: string): readonly ReportTask[]
     kind: str(row.kind),
     status: str(row.status) as TaskStatus,
     worktreePath: optStr(row.worktree_path),
-    reviewStatus: str(row.review_status) as ReviewStatus,
+    reviewStatus: readReviewStatus(row),
     reviewRounds: num(row.review_rounds),
     reviewPardevRun: optStr(row.review_pardev_run),
     reviewPardevTask: optStr(row.review_pardev_task),
@@ -829,28 +840,42 @@ export class WorkDb {
   /** Reserves the review and its project slot in the same SQLite update. */
   markReviewRunning(
     id: number,
-    meta: ReviewRun & { readonly worker: WorkerName; readonly expectedRound?: number },
+    meta: ReviewRun & {
+      readonly worker: WorkerName;
+      readonly expectedRound?: number;
+      readonly retryOf?: Pick<TaskRecord, 'reviewPardevRun' | 'reviewPardevTask' | 'reviewNotes'>;
+    },
     now: Date = new Date(),
   ): TaskRecord {
+    const previous = meta.retryOf;
+    const current = previous ? this.getTask(id) : null;
+    if (previous && current?.reviewStatus !== 'error') {
+      throw new Error(`Task #${id} has no failed review to retry`);
+    }
     const updated = this.db.prepare(`
       UPDATE tasks SET review_status = 'running', review_worker = ?, review_notes = NULL,
         review_pardev_run = ?, review_pardev_task = ?, updated_at = ?
-      WHERE id = ? AND status = 'review' AND review_status = 'pending'
+      WHERE id = ? AND status = 'review'
+        AND ((? = 0 AND review_status = 'pending')
+          OR (? = 1 AND review_status IN ('error', 'needs_fix') AND review_pardev_run IS ?
+            AND review_pardev_task IS ? AND review_notes IS ?))
         AND assigned_worker <> ? AND review_rounds = COALESCE(?, review_rounds)
         AND (SELECT COUNT(*) FROM tasks AS other WHERE other.project_id = tasks.project_id
           AND (other.status = 'running' OR (other.status = 'review' AND other.review_status = 'running')))
           < (SELECT concurrency FROM projects WHERE projects.id = tasks.project_id)
       RETURNING *
-    `).get(meta.worker, meta.pardevRun, meta.pardevTask, now.toISOString(), id, meta.worker, meta.expectedRound ?? null);
+    `).get(meta.worker, meta.pardevRun, meta.pardevTask, now.toISOString(), id,
+      Number(Boolean(previous)), Number(Boolean(previous)), previous?.reviewPardevRun ?? null,
+      previous?.reviewPardevTask ?? null, previous?.reviewNotes ?? null, meta.worker, meta.expectedRound ?? null);
     if (!updated) throw new Error(`Task #${id} could not reserve a review slot for ${meta.worker}`);
     return mapTask(updated);
   }
 
   markReviewFinished(
     id: number,
-    meta: ReviewFeedback & { readonly reviewStatus: 'passed' | 'needs_fix' },
+    meta: ReviewFeedback & { readonly reviewStatus: 'passed' | 'needs_fix' | 'error' },
     now: Date = new Date(),
-  ): TaskRecord {
+  ): TaskRecord | null {
     const updated = this.db.prepare(`
       UPDATE tasks SET review_status = ?, review_notes = ?, updated_at = ?
       WHERE id = ? AND status = 'review' AND review_status = 'running'
@@ -859,11 +884,12 @@ export class WorkDb {
       RETURNING *
     `).get(meta.reviewStatus, meta.reviewNotes, now.toISOString(), id,
       meta.expectedRun?.pardevRun ?? null, meta.expectedRun?.pardevTask ?? null);
+    if (!updated && meta.expectedRun) return null;
     if (!updated) throw new Error(`Task #${id} does not have a matching running review`);
     return mapTask(updated);
   }
 
-  proposeTaskRework(id: number, meta: ReviewFeedback, now: Date = new Date()): TaskRecord {
+  proposeTaskRework(id: number, meta: ReviewFeedback, now: Date = new Date()): TaskRecord | null {
     const updated = this.db.prepare(`
       UPDATE tasks SET status = 'proposed', review_status = 'needs_fix', preferred_worker = 'codex',
         review_notes = ?, review_rounds = review_rounds + 1,
@@ -875,6 +901,7 @@ export class WorkDb {
       RETURNING *
     `).get(meta.reviewNotes, now.toISOString(), id,
       meta.expectedRun?.pardevRun ?? null, meta.expectedRun?.pardevTask ?? null);
+    if (!updated && meta.expectedRun) return null;
     if (!updated) throw new Error(`Task #${id} does not have a matching review eligible for rework`);
     return mapTask(updated);
   }

@@ -5,7 +5,7 @@ import { join, resolve, sep } from 'node:path';
 import { isReadOnlyTaskKind, selectWorker, type BudgetSummary, type WorkerName } from '../domain/budget.ts';
 import { defaultStateDir, type Lang } from '../config/local-config.ts';
 import { ensurePrivateDirectory } from '../store/private-state.ts';
-import type { WorkDb } from '../store/work-db.ts';
+import type { TaskRecord, WorkDb } from '../store/work-db.ts';
 import {
   autoScanTask, buildAutoScanPrompt, buildCrossReviewPrompt, buildTaskPrompt, crossReviewPreface,
 } from './dispatch-prompts.ts';
@@ -196,12 +196,29 @@ function shellQuote(value: string): string {
   return "'" + value.replaceAll("'", "'\"'\"'") + "'";
 }
 
+const MAX_REVIEW_RETRIES = 2;
+
+function reviewRetries(task: TaskRecord): number {
+  // The run's task slug persists the retry index without a schema migration.
+  return Number(/-retry([1-9][0-9]*)$/.exec(task.reviewPardevTask ?? '')?.[1] ?? 0);
+}
+
+export function canDispatchReview(task: TaskRecord): boolean {
+  return task.reviewStatus === 'pending'
+    || (task.reviewStatus === 'error' && reviewRetries(task) < MAX_REVIEW_RETRIES);
+}
+
 function launchReview(db: WorkDb, item: PlannedAssignment, ctx: LaunchContext): ExecutedTask | null {
   const { task, worker, project } = item;
-  const slug = `r${task.id}-${task.reviewRounds}`;
+  if (!canDispatchReview(task)) return null;
+  const retryOf = task.reviewStatus === 'error' ? task : undefined;
+  const suffix = retryOf ? `-retry${reviewRetries(task) + 1}` : '';
+  const slug = `r${task.id}-${task.reviewRounds}${suffix}`;
   const run = { pardevRun: ctx.runId, pardevTask: slug };
   try {
-    db.markReviewRunning(task.id, { ...run, worker, expectedRound: task.reviewRounds }, ctx.now);
+    db.markReviewRunning(task.id, {
+      ...run, worker, expectedRound: task.reviewRounds, ...(retryOf && { retryOf }),
+    }, ctx.now);
   } catch {
     return null; // The planned review or its project slot may already have been claimed.
   }
@@ -228,7 +245,7 @@ function launchReview(db: WorkDb, item: PlannedAssignment, ctx: LaunchContext): 
   } catch (error) {
     const detail = error instanceof Error ? error.message.split('\n')[0] : String(error);
     db.markReviewFinished(task.id, {
-      reviewStatus: 'needs_fix', reviewNotes: `cross-review could not start: ${detail}`, expectedRun: run,
+      reviewStatus: 'error', reviewNotes: `cross-review could not start: ${detail}`, expectedRun: run,
     }, ctx.now);
     return null;
   }

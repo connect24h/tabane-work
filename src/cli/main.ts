@@ -34,6 +34,7 @@ import {
   executeDispatchPlan,
   expireStaleLaunches,
   planDispatch,
+  syncRunningReviews,
   syncRunningTasks,
 } from '../services/dispatcher.ts';
 import { boardActionToken, createBoardActionsServer, loadBoardActionsSecret } from '../services/board-actions.ts';
@@ -465,6 +466,9 @@ function handleTask(args: readonly string[], db: WorkDb, { cfg, rt }: ProjectCli
         : tasks
             .map((t) => [
               `#${String(t.id).padEnd(4)} ${terminalSafe(t.projectId).padEnd(14)} ${t.status.padEnd(9)} ${t.category}/${t.risk} prio:${t.priority} ${t.goalId === null ? '' : `goal:#${t.goalId} `}${terminalSafe(t.title)}`,
+              ...(t.reviewStatus === 'error'
+                ? [`      ${cfg.lang === 'ja' ? 'レビュー未実施' : 'Review incomplete'}${t.reviewNotes ? ` (${terminalSafe(t.reviewNotes)})` : ''}`]
+                : t.reviewStatus === 'needs_fix' ? [cfg.lang === 'ja' ? '      要修正' : '      Needs fix'] : []),
               // Approval sends this request to a worker, so show all of it before `task approve`.
               ...(awaitsApproval(t) ? approvalRequestLines(t) : []),
             ].join('\n'))
@@ -550,7 +554,10 @@ function handleDispatch(args: readonly string[], db: WorkDb, { cfg, rt }: Projec
   const status = bindWorkerAccounts((rt.readStatus ?? readTabaneStatus)(), cfg.workerAccounts);
   const now = (rt.now ?? (() => new Date()))();
   // Claims left by a dispatcher that stopped before launching would otherwise hold project slots forever.
-  if (!values['dry-run']) expireStaleLaunches(db, { now });
+  if (!values['dry-run']) {
+    expireStaleLaunches(db, { now });
+    syncRunningReviews(db, { now });
+  }
   const autoApproved = cfg.autoApprove && !values['dry-run'] ? autoApproveProposals(db, now) : [];
   const budget = evaluatePacedBudget(status, now, cfg);
   const pace = { pace: cfg.pace, paceSource: cfg.paceSource };

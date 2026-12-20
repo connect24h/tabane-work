@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
 import { devNull, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -712,7 +712,7 @@ describe('cross-review collection', () => {
     expect(db.getTask(task.id)?.reviewNotes).toContain('Add boundary test');
   });
 
-  it('should escalate invalid output and a dead reviewer without spending a rework round', () => {
+  it('should record errors for invalid output and a dead reviewer without spending a rework round', () => {
     const invalid = taskInReview();
     complete(review(invalid.id, 0), 'invalid');
     const dead = taskInReview();
@@ -727,8 +727,8 @@ describe('cross-review collection', () => {
     } finally {
       probe.mockRestore();
     }
-    expect(db.getTask(invalid.id)).toMatchObject({ reviewStatus: 'needs_fix', reviewRounds: 0, reviewNotes: expect.stringMatching(/verdict/) });
-    expect(db.getTask(dead.id)).toMatchObject({ reviewStatus: 'needs_fix', reviewRounds: 0, reviewNotes: expect.stringMatching(/PID/) });
+    expect(db.getTask(invalid.id)).toMatchObject({ reviewStatus: 'error', reviewRounds: 0, reviewNotes: expect.stringMatching(/verdict/) });
+    expect(db.getTask(dead.id)).toMatchObject({ reviewStatus: 'error', reviewRounds: 0, reviewNotes: expect.stringMatching(/PID/) });
   });
 });
 
@@ -1315,6 +1315,78 @@ it('launches a task once when two dispatchers planned it concurrently', () => {
     vi.unstubAllEnvs();
     other.close();
   }
+});
+
+it('records a review launch error and retries at most twice across dispatches', () => {
+  const { task } = prepareReviewFixture('codex');
+  const options = { orchestrator: 'test', pardevHome: dir, stateDir: dir, now: NOW };
+  vi.stubEnv('PARDEV_BIN', undefined);
+  const runner = vi.spyOn(localRunner, 'startLocalWorker').mockImplementation(() => {
+    throw new Error('runner unavailable');
+  });
+  try {
+    const plan = () => planDispatch(db, roomyBudget(), { now: NOW, maxDispatch: 1 });
+    for (const launches of [1, 2, 3]) {
+      const planned = plan();
+      expect(planned.reviewAssignments.map((item) => item.task.id)).toEqual([task.id]);
+      expect(executeDispatchPlan(db, planned, options)).toEqual([]);
+      expect(executeDispatchPlan(db, planned, options)).toEqual([]);
+      expect(runner).toHaveBeenCalledTimes(launches);
+      expect(db.getTask(task.id)).toMatchObject({
+        status: 'review', reviewStatus: 'error', reviewRounds: 0,
+        reviewNotes: 'cross-review could not start: runner unavailable',
+      });
+    }
+    expect(plan().reviewAssignments).toEqual([]);
+  } finally {
+    runner.mockRestore();
+    vi.unstubAllEnvs();
+  }
+});
+
+it('retries a legacy review error in place and records a later PASS', () => {
+  const { task } = prepareReviewFixture('codex');
+  const legacyRun = { pardevRun: 'old-run', pardevTask: `r${task.id}-0` };
+  db.markReviewRunning(task.id, { ...legacyRun, worker: 'agy' }, NOW);
+  db.markReviewFinished(task.id, {
+    reviewStatus: 'needs_fix', reviewNotes: 'cross-review returned no valid verdict',
+  }, NOW);
+
+  const options = { orchestrator: 'test', pardevHome: dir, stateDir: dir, now: NOW };
+  const runner = vi.spyOn(localRunner, 'startLocalWorker').mockImplementation(() => {});
+  vi.stubEnv('PARDEV_BIN', undefined);
+  try {
+    const plan = planDispatch(db, roomyBudget(), { now: NOW, maxDispatch: 1 });
+    const [retry] = executeDispatchPlan(db, plan, options);
+    expect(retry?.pardevTask).toBe(`r${task.id}-0-retry1`);
+    expect(db.markReviewFinished(task.id, {
+      reviewStatus: 'error', reviewNotes: 'late failure', expectedRun: legacyRun,
+    }, NOW)).toBeNull();
+    const meta = join(dir, retry!.pardevRun, retry!.pardevTask);
+    mkdirSync(meta, { recursive: true });
+    writeFileSync(join(meta, 'state'), 'done');
+    writeFileSync(join(meta, 'exit'), '0');
+    writeFileSync(join(meta, 'result.md'), verdict('PASS'));
+    expect(syncRunningTasks(db, options)).toEqual([{ taskId: task.id, status: 'review', reviewStatus: 'passed' }]);
+    expect(db.getTask(task.id)?.reviewRounds).toBe(0);
+  } finally {
+    runner.mockRestore();
+    vi.unstubAllEnvs();
+  }
+});
+
+it('records the size limit when review startup encounters a new file larger than 32 MiB', () => {
+  const { task, worktree } = prepareReviewFixture('codex');
+  const generated = join(worktree, 'generated.txt');
+  writeFileSync(generated, '');
+  truncateSync(generated, 33 * 1024 * 1024);
+
+  const plan = planDispatch(db, roomyBudget(), { now: NOW, maxDispatch: 1 });
+  expect(executeDispatchPlan(db, plan, { orchestrator: 'test', pardevHome: dir, stateDir: dir, now: NOW })).toEqual([]);
+  expect(db.getTask(task.id)).toMatchObject({
+    status: 'review', reviewStatus: 'error', reviewRounds: 0,
+    reviewNotes: expect.stringMatching(/could not start: untracked files exceed the review limit of 16 MiB/),
+  });
 });
 
 it.each(['an implementation', 'another review'] as const)('leaves a planned review pending after %s fills the project slot', (occupant) => {

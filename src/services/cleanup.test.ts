@@ -1,11 +1,12 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { DEFAULT_AUTONOMY } from '../domain/autonomy.ts';
 import { WorkDb } from '../store/work-db.ts';
 import { applyCleanup, describeCleanupItem, planCleanup } from './cleanup.ts';
+import { LOCAL_REVIEW_PATCH } from './local-runner.ts';
 
 let dir: string;
 let repo: string;
@@ -99,20 +100,94 @@ it('skips a checkout whose .git no longer points to its registered admin dir', (
   expect(branches()).toContain('pardev/run/t1');
 });
 
-it('removes the built-in runner review checkout of a finished task', () => {
-  const finished = task('running', 'pardev/run/t1');
-  db.markTaskFinished(finished, { status: 'review', resultSummary: '', verificationSummary: '', exitCode: 0, diffStat: '1 files changed' });
-  db.markReviewRunning(finished.id, { worker: 'agy', pardevRun: 'review', pardevTask: `r${finished.id}-0` });
-  db.markReviewFinished(finished.id, { reviewStatus: 'passed', reviewNotes: 'ok' });
-  db.markTaskDone(finished.id);
-  const review = join(dir, 'runs', 'review', `r${finished.id}-0`, 'worktree-checkout');
-  git('worktree', 'add', '-q', '-b', `pardev/review/r${finished.id}-0`, review, 'main');
+function reviewCheckout() {
+  const implementation = task('running', 'pardev/run/t1');
+  db.markTaskFinished(implementation, { status: 'review', resultSummary: '', verificationSummary: '', exitCode: 0, diffStat: '1 files changed' });
+  const slug = `r${implementation.id}-0`;
+  db.markReviewRunning(implementation.id, { worker: 'agy', pardevRun: 'review', pardevTask: slug });
+  const branch = `pardev/review/${slug}`;
+  const review = join(dir, 'runs', 'review', slug, 'worktree-checkout');
+  git('worktree', 'add', '-q', '-b', branch, review, 'main');
+  writeFileSync(join(review, LOCAL_REVIEW_PATCH), 'review patch\n');
+  return { implementation, review, branch };
+}
 
+function finishedReview() {
+  const fixture = reviewCheckout();
+  db.markReviewFinished(fixture.implementation.id, { reviewStatus: 'passed', reviewNotes: 'ok' });
+  db.markTaskDone(fixture.implementation.id);
+  return fixture;
+}
+
+it('removes a review checkout that only holds the patch the built-in runner placed there', () => {
+  const { implementation, review } = finishedReview();
   const plan = planCleanup(db, { pardevHome: join(dir, 'runs') });
-  expect(plan.map(({ worktree }) => worktree)).toEqual([finished.worktree, review]);
+  expect(plan.map(({ worktree }) => worktree)).toEqual([implementation.worktree, review]);
+  expect(plan.find(({ kind }) => kind === 'review')).toMatchObject({ removeWorktree: true, deleteBranch: true });
   applyCleanup(db, plan);
   expect(existsSync(review)).toBe(false);
   expect(branches()).toEqual(['main']);
+});
+
+it('plans to keep a running review when its task was manually marked done', () => {
+  const { implementation, review } = reviewCheckout();
+  db.markTaskDone(implementation.id);
+
+  const plan = planCleanup(db, { pardevHome: join(dir, 'runs') });
+  expect(plan.find(({ kind }) => kind === 'review')).toMatchObject({
+    worktree: review, removeWorktree: false, deleteBranch: false, reason: 'the review is still running',
+  });
+});
+
+it('keeps a running review when applying a previously approved removal', () => {
+  const { implementation, review, branch } = reviewCheckout();
+  db.markTaskDone(implementation.id);
+
+  applyCleanup(db, [{
+    taskId: implementation.id, kind: 'review', worktree: review, branch, removeWorktree: true, deleteBranch: true,
+  }]);
+  expect(existsSync(review)).toBe(true);
+  expect(branches()).toContain(branch);
+});
+
+it.each([
+  ['another untracked file', (review: string) => writeFileSync(join(review, 'notes'), 'reviewer output\n')],
+  ['a tracked change', (review: string) => writeFileSync(join(review, 'tracked'), 'edited\n')],
+  ['the patch staged for commit', (review: string) => git('-C', review, 'add', '--', LOCAL_REVIEW_PATCH)],
+  ['a staged change reverted in the checkout', (review: string) => {
+    writeFileSync(join(review, 'tracked'), 'staged edit\n');
+    git('-C', review, 'add', '--', 'tracked');
+    writeFileSync(join(review, 'tracked'), 'original\n');
+  }],
+  ['the patch name in a subdirectory', (review: string) => {
+    mkdirSync(join(review, 'sub'));
+    writeFileSync(join(review, 'sub', LOCAL_REVIEW_PATCH), 'nested\n');
+  }],
+  ['the patch name replaced by a symlink', (review: string) => {
+    rmSync(join(review, LOCAL_REVIEW_PATCH));
+    symlinkSync('tracked', join(review, LOCAL_REVIEW_PATCH));
+  }],
+] as const)('keeps a review checkout with %s at planning and removal', (_label, change) => {
+  const { review, branch } = finishedReview();
+  const options = { pardevHome: join(dir, 'runs') };
+  const cleanPlan = planCleanup(db, options);
+  expect(cleanPlan.find(({ kind }) => kind === 'review')).toMatchObject({ removeWorktree: true, deleteBranch: true });
+
+  change(review);
+
+  const plan = planCleanup(db, options);
+  expect(plan.find(({ kind }) => kind === 'review')).toMatchObject({ removeWorktree: false, deleteBranch: false });
+  applyCleanup(db, cleanPlan);
+  expect(existsSync(review)).toBe(true);
+  expect(branches()).toContain(branch);
+});
+
+it('does not treat the review patch name as placed in an implementation checkout', () => {
+  const finished = task('done', 'pardev/run/t1');
+  writeFileSync(join(finished.worktree, LOCAL_REVIEW_PATCH), 'worker output\n');
+
+  const [item] = planCleanup(db, { pardevHome: join(dir, 'runs') });
+  expect(item).toMatchObject({ taskId: finished.id, kind: 'implementation', removeWorktree: false });
 });
 
 it('escapes control characters from worker- and git-supplied values in the human-readable plan', () => {

@@ -41,6 +41,7 @@ function formatMetrics(metrics: WorkReport['overall']): string[] {
     `- 承認待ち数 ${count(approvalPending.count)}`,
     `- 最古の承認待ち ${approvalPending.oldestAt ?? NONE}`,
     `- レビュー待ち数 ${count(metrics.reviewPending)}`,
+    `- レビュー未実施数 ${count(metrics.reviewIncomplete)}`,
     `- 作業ツリーの使用容量 ${bytes(disk.worktreeBytes, NONE)}`,
     `- ファイルシステムの空き容量 ${bytes(disk.availableBytes, '0 B')}`,
     `- 提案元ごとの採択率${metrics.acceptanceBySource.length ? '' : ` ${NONE}`}`,

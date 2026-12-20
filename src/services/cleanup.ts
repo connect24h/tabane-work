@@ -3,6 +3,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { terminalSafe } from '../render/terminal-text.ts';
 import type { ProjectRecord, TaskRecord, WorkDb } from '../store/work-db.ts';
+import { LOCAL_REVIEW_PATCH } from './local-runner.ts';
 import {
   branchExists, branchMergedInto, deleteBranch, openTrustedWorktree, removeWorktree, worktreeHasChanges,
   type TrustedWorktree,
@@ -28,6 +29,11 @@ interface Candidate {
   readonly kind: CleanupItem['kind'];
   readonly worktree: string;
   readonly branch: string | null;
+}
+
+function checkoutHasChanges(tree: TrustedWorktree, kind: CleanupItem['kind']): boolean {
+  // The built-in runner reserves this path for input to its read-only review.
+  return worktreeHasChanges(tree, kind === 'review' ? LOCAL_REVIEW_PATCH : undefined);
 }
 
 /** Lists checkouts and branches of finished tasks that can be removed. Nothing is changed. */
@@ -59,10 +65,11 @@ function planItem(db: WorkDb, { task, project, kind, worktree, branch }: Candida
   const keep = (reason: string): CleanupItem => ({
     taskId: task.id, kind, worktree, branch, removeWorktree: false, deleteBranch: false, reason,
   });
+  if (kind === 'review' && task.reviewStatus === 'running') return keep('the review is still running');
   let tree: TrustedWorktree;
   try {
     tree = openTrustedWorktree(db.validateRepoPath(project.repoPath), db.validateRepoPath(worktree));
-    if (worktreeHasChanges(tree)) return keep('the checkout has uncommitted changes or untracked files');
+    if (checkoutHasChanges(tree, kind)) return keep('the checkout has uncommitted changes or untracked files');
   } catch (error) {
     return keep(`not a trusted checkout: ${error instanceof Error ? error.message : String(error)}`);
   }
@@ -84,9 +91,10 @@ export function applyCleanup(db: WorkDb, items: readonly CleanupItem[]): void {
     const task = db.getTask(item.taskId);
     const project = task && db.getProject(task.projectId);
     if (!task || !project || !FINISHED_STATUSES.has(task.status)) continue;
+    if (item.kind === 'review' && task.reviewStatus === 'running') continue;
     const repo = db.validateRepoPath(project.repoPath);
     const tree = openTrustedWorktree(repo, db.validateRepoPath(item.worktree));
-    if (worktreeHasChanges(tree)) continue;
+    if (checkoutHasChanges(tree, item.kind)) continue;
     removeWorktree(repo, tree);
     if (item.kind === 'implementation') db.clearTaskWorktree(task.id);
     if (item.deleteBranch && item.branch && branchMergedInto(repo, item.branch, project.defaultBranch)) {

@@ -112,7 +112,7 @@ const MESSAGES: Readonly<Record<Lang, BoardMessages>> = {
       { status: 'done', label: 'Done', since: 'Done', limit: 6 },
       { status: 'failed', label: 'Failed', since: 'Finished' },
     ],
-    review: { pending: 'Not reviewed', running: 'Reviewing', passed: 'Reviewed', needs_fix: 'Needs fix' },
+    review: { pending: 'Not reviewed', running: 'Reviewing', passed: 'Reviewed', needs_fix: 'Needs fix', error: 'Review incomplete' },
     empty: 'None',
     more: (count) => `${count} more`,
     pacingHeading: 'Pacing toward the 95% target',
@@ -162,7 +162,7 @@ const MESSAGES: Readonly<Record<Lang, BoardMessages>> = {
       { status: 'done', label: '完了', since: '完了から', limit: 6 },
       { status: 'failed', label: '失敗', since: '終了から' },
     ],
-    review: { pending: 'レビュー前', running: 'レビュー中', passed: 'レビュー済み', needs_fix: '要修正' },
+    review: { pending: 'レビュー前', running: 'レビュー中', passed: 'レビュー済み', needs_fix: '要修正', error: 'レビュー未実施' },
     empty: 'なし',
     more: (count) => `ほか ${count}件`,
     pacingHeading: '95% 目標ペーシング状況',
@@ -397,7 +397,7 @@ function nextCommand(task: TaskRecord): string {
   return '';
 }
 
-function renderTaskRow(task: TaskRecord): string {
+function renderTaskRow(task: TaskRecord, t: BoardMessages): string {
   const cmd = nextCommand(task);
   return `<tr>
     <td class="nowrap">#${task.id}</td>
@@ -406,7 +406,7 @@ function renderTaskRow(task: TaskRecord): string {
     <td><strong>${escapeHtml(task.title)}</strong>${approvalRequest(task)}${task.verificationSummary ? `<div class="sub">${escapeHtml(task.verificationSummary)}</div>` : ''}</td>
     <td class="nowrap">${escapeHtml(task.category)} / ${escapeHtml(task.risk)}</td>
     <td class="nowrap">${escapeHtml(task.assignedWorker ?? task.preferredWorker ?? 'auto')}</td>
-    <td><span class="pill">${escapeHtml(task.reviewStatus)}</span>
+    <td><span class="pill">${escapeHtml(t.review[task.reviewStatus] ?? task.reviewStatus)}</span>
       ${task.reviewWorker ? `<div class="sub">${escapeHtml(task.reviewWorker)}</div>` : ''}
       ${task.reviewNotes ? `<div class="review-notes sub">${escapeHtml(task.reviewNotes)}</div>` : ''}
     </td>
@@ -651,7 +651,7 @@ ${BOARD_STYLE}
       <div class="scroll-x" role="region" aria-label="${t.tableRegion}" tabindex="0">
       <table>
       <thead><tr>${t.taskHeaders.map((header) => `<th>${header}</th>`).join('')}</tr></thead>
-      <tbody>${activeTasks.length > 0 ? activeTasks.map(renderTaskRow).join('') : `<tr><td colspan="8" class="meta">${t.noActiveTasks}</td></tr>`}</tbody>
+      <tbody>${activeTasks.length > 0 ? activeTasks.map((task) => renderTaskRow(task, t)).join('') : `<tr><td colspan="8" class="meta">${t.noActiveTasks}</td></tr>`}</tbody>
       </table>
       </div>
     </details>

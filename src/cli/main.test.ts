@@ -700,7 +700,10 @@ describe('tabane-work CLI', () => {
     expect(exec(['cleanup']).out).toContain('Nothing to clean up.');
   });
 
-  it('should show the reviewer and escaped review notes on the board', () => {
+  it.each([
+    ['passed', 'Reviewed'],
+    ['error', 'Review incomplete'],
+  ] as const)('should show %s and escaped review notes on the board', (reviewStatus, label) => {
     exec(['project', 'add', '--id', 'demo', '--repo', gitRepo()]);
     exec(['task', 'add', '--project', 'demo', '--title', 'Review my diff']);
     const db = new WorkDb(dbPath);
@@ -713,7 +716,7 @@ describe('tabane-work CLI', () => {
         status: 'review', resultSummary: 'Done', verificationSummary: 'Verified', exitCode: 0, diffStat: '1 file changed',
       });
       db.markReviewRunning(id, { worker: 'agy', pardevRun: 'test', pardevTask: 'r1-0' });
-      db.markReviewFinished(id, { reviewStatus: 'passed', reviewNotes: 'Check <tag> & whitespace' });
+      db.markReviewFinished(id, { reviewStatus, reviewNotes: 'Check <tag> & whitespace' });
     } finally {
       db.close();
     }
@@ -721,8 +724,12 @@ describe('tabane-work CLI', () => {
     const htmlPath = join(dir, 'work.html');
     exec(['board', '-o', htmlPath]);
     const html = readFileSync(htmlPath, 'utf-8');
-    expect(html).toMatch(/<span class="pill">passed<\/span>\s+<div class="sub">agy<\/div>/);
+    expect(html).toContain(`<span class="pill">${label}</span>`);
+    expect(html).toContain('<div class="sub">agy</div>');
     expect(html).toContain('Check &lt;tag&gt; &amp; whitespace');
+    if (reviewStatus === 'error') {
+      expect(exec(['task', 'list']).out).toContain(`${label} (Check <tag> & whitespace)`);
+    }
   });
 
   it.each([false, true])('prints only sync statuses (json=%s)', (json) => {
@@ -748,6 +755,35 @@ describe('tabane-work CLI', () => {
       if (json) expect(JSON.parse(out)).toEqual([{ taskId: id, status: 'review', reviewStatus: 'passed' }]);
       else expect(out).toBe(`#${id} -> review passed\n`);
       expect(db.getTask(id)?.reviewNotes).toBe('Private fixture text');
+    } finally {
+      db.close();
+    }
+  });
+
+  it('collects a missing reviewer before live dispatch planning', () => {
+    exec(['project', 'add', '--id', 'demo', '--repo', gitRepo()]);
+    exec(['task', 'add', '--project', 'demo', '--title', 'Review fixture']);
+    const db = new WorkDb(dbPath);
+    try {
+      const { id } = db.listTasks()[0]!;
+      const at = new Date('2026-12-05T02:34:00.000Z');
+      const running = db.markTaskRunning(id, {
+        worker: 'codex', orchestrator: 'test', pardevRun: 'test', pardevTask: 'task',
+        branch: 'main', worktreePath: join(dir, 'missing-checkout'),
+      }, at);
+      db.markTaskFinished(running, {
+        status: 'review', resultSummary: 'Done', verificationSummary: 'Verified', exitCode: 0, diffStat: '1 file changed',
+      }, at);
+      db.markReviewRunning(id, { worker: 'agy', pardevRun: 'test', pardevTask: 'review' }, at);
+
+      expect(exec(['dispatch', '--dry-run']).code).toBe(0);
+      expect(db.getTask(id)?.reviewStatus).toBe('running');
+      const dispatch = exec(['dispatch']);
+      expect(dispatch.code).toBe(0);
+      expect(dispatch.out).toContain('implementation worktree is missing');
+      expect(db.getTask(id)).toMatchObject({
+        reviewStatus: 'error', reviewNotes: 'cross-review worker did not register its process metadata',
+      });
     } finally {
       db.close();
     }

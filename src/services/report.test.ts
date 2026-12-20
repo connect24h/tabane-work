@@ -103,6 +103,22 @@ describe('weekly report', () => {
     return collectReport(dbPath, reportOptions(values, NOW), { worktreeRoot: join(dir, 'runner') });
   }
 
+  it('counts current and legacy review failures as incomplete in the read-only report', () => {
+    insertTask(db, { id: 1, status: 'review', created: at('12-09'), review: 'error' });
+    insertTask(db, { id: 2, status: 'review', created: at('12-09'), review: 'needs_fix' });
+    insertTask(db, { id: 3, status: 'review', created: at('12-09'), review: 'needs_fix' });
+    db.prepare('UPDATE tasks SET review_notes = ? WHERE id = ?').run('cross-review returned no valid verdict', 2);
+    db.prepare('UPDATE tasks SET review_notes = ? WHERE id = ?').run('Add a boundary test', 3);
+
+    const result = report();
+    expect(result.overall).toMatchObject({
+      reviewIncomplete: 2, reviewPending: 1,
+      rework: { needsFix: 1, reviewed: 1, rate: 1 },
+    });
+    expect(formatReport(result)).toContain('レビュー未実施数 2件');
+    expect(db.prepare('SELECT review_status FROM tasks WHERE id = 2').get()?.review_status).toBe('needs_fix');
+  });
+
   it('aggregates dated outcomes, durations, reviews, reruns and decisions by project and overall', () => {
     for (const task of TASKS) insertTask(db, task);
 

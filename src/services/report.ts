@@ -61,6 +61,7 @@ interface Metrics {
   readonly acceptanceBySource: readonly Acceptance[];
   readonly approvalPending: { readonly count: number; readonly oldestAt: string | null };
   readonly reviewPending: number;
+  readonly reviewIncomplete: number;
   readonly disk: DiskMetrics;
 }
 
@@ -137,7 +138,8 @@ function taskMetrics(
     rerunTasks: tasks.filter((task) => task.runCount >= 2 && inPeriod(task.lastRunAt, period)).length,
     acceptanceBySource: acceptanceBySource(tasks, period),
     approvalPending: { count: pending.length, oldestAt: pending[0]?.pendingSince ?? null },
-    reviewPending: tasks.filter((task) => task.status === 'review').length,
+    reviewPending: tasks.filter((task) => task.status === 'review' && task.reviewStatus !== 'error').length,
+    reviewIncomplete: tasks.filter((task) => task.status === 'review' && task.reviewStatus === 'error').length,
   };
 }
 

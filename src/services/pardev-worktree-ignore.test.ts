@@ -123,6 +123,22 @@ describe('limits on untracked content', () => {
     expect(() => readWorktreePatch(tree, base)).toThrow(/untracked files exceed/);
   });
 
+  it('reports the Git output limit when a new text file expands past the buffer', () => {
+    // Git prefixes every diff line with '+', so 16 MiB of newlines needs over 32 MiB of output.
+    write(worktree, 'blank-lines.txt', '\n'.repeat(MAX_UNTRACKED_BYTES));
+    expect(() => readWorktreePatch(tree, base)).toThrow(expect.objectContaining({
+      message: 'git diff output exceeded 32 MiB',
+      cause: expect.objectContaining({ code: 'ENOBUFS' }),
+    }));
+  }, 30_000);
+
+  it('bounds the combined patch even if each individual Git result fits', () => {
+    const lines = '\n'.repeat(MAX_UNTRACKED_BYTES / 2);
+    write(worktree, 'a.txt', lines);
+    write(worktree, 'b.txt', lines);
+    expect(() => readWorktreePatch(tree, base)).toThrow('worktree patch exceeds the review limit of 32 MiB');
+  }, 30_000);
+
   it('fails closed on an untracked nested repository, whose files git does not list', () => {
     execFileSync('git', ['init', '-q', join(worktree, 'vendor')]);
     write(worktree, 'vendor/payload.sh', 'echo hidden\n');

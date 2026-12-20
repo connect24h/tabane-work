@@ -168,12 +168,18 @@ function readOwnRegularFile(path: string, required: boolean): Buffer | null {
   }
 }
 
+const MAX_GIT_OUTPUT_MIB = 32;
+const MAX_GIT_OUTPUT_BYTES = MAX_GIT_OUTPUT_MIB * 1024 * 1024;
+
 function runGit(
   location: readonly string[], args: readonly string[], expectedStatus: number, env: NodeJS.ProcessEnv,
 ): string {
   const result = spawnSync('git', [...SAFE_GIT_ARGS, '--no-optional-locks', '-c', 'core.quotePath=true', ...location, ...args], {
-    encoding: 'utf-8', maxBuffer: 32 * 1024 * 1024, timeout: 30_000, env,
+    encoding: 'utf-8', maxBuffer: MAX_GIT_OUTPUT_BYTES, timeout: 30_000, env,
   });
+  if ((result.error as NodeJS.ErrnoException | undefined)?.code === 'ENOBUFS') {
+    throw new Error(`git ${args[0]} output exceeded ${MAX_GIT_OUTPUT_MIB} MiB`, { cause: result.error });
+  }
   if (result.error) throw result.error;
   if (result.status !== expectedStatus) throw new Error(`git ${args[0]} failed (${result.status}): ${result.stderr.trim()}`);
   return result.stdout;
@@ -287,16 +293,25 @@ const sensitiveUntrackedName = /^(?:\.env|id_|credentials)|\.(?:pem|key)$/i;
 
 export function readWorktreePatch(tree: TrustedWorktree, base: string): string {
   const commit = gitObjectId.parse(base);
+  const paths = untrackedPaths(tree, commit);
   const tracked = worktreeGit(tree, ['diff', ...diffFlags, '--ignore-submodules=all', '--end-of-options', commit, '--']);
-  const untracked = untrackedPaths(tree, commit)
-    .filter((file) => !file.split('/').some((name) => sensitiveUntrackedName.test(name)))
-    .map((file) => worktreeGit(tree, ['diff', '--no-index', ...diffFlags, '--', devNull, file], 1));
-  return [tracked, ...untracked].join('');
+  const patches = [tracked];
+  let bytes = Buffer.byteLength(tracked);
+  for (const file of paths) {
+    if (file.split('/').some((name) => sensitiveUntrackedName.test(name))) continue;
+    const patch = worktreeGit(tree, ['diff', '--no-index', ...diffFlags, '--', devNull, file], 1);
+    bytes += Buffer.byteLength(patch);
+    if (bytes > MAX_GIT_OUTPUT_BYTES) {
+      throw new Error(`worktree patch exceeds the review limit of ${MAX_GIT_OUTPUT_MIB} MiB`);
+    }
+    patches.push(patch);
+  }
+  return patches.join('');
 }
 
-function changedTrackedPaths(tree: TrustedWorktree, base: string): readonly string[] {
+function changedTrackedPaths(tree: TrustedWorktree, base: string, staged = false): readonly string[] {
   return worktreeGit(tree, [
-    'diff', '--no-ext-diff', '--no-textconv', '--ignore-submodules=all', '--name-only', '-z',
+    'diff', ...(staged ? ['--cached'] : []), '--no-ext-diff', '--no-textconv', '--ignore-submodules=all', '--name-only', '-z',
     '--end-of-options', gitObjectId.parse(base), '--',
   ]).split('\0').filter(Boolean);
 }
@@ -307,10 +322,15 @@ export function readWorktreeDiffStat(tree: TrustedWorktree, base: string): strin
   return count === 0 ? '' : `${count} files changed`;
 }
 
-/** True when the checkout has tracked changes against its HEAD or untracked files, however many. */
-export function worktreeHasChanges(tree: TrustedWorktree): boolean {
+/** A single untracked regular file at the given path may be a disposable runner input. */
+export function worktreeHasChanges(tree: TrustedWorktree, runnerInput?: string): boolean {
   const head = worktreeGit(tree, ['rev-parse', '--verify', '--end-of-options', 'HEAD^{commit}']).trim();
-  return changedTrackedPaths(tree, head).length > 0 || untrackedPaths(tree, head, false).length > 0;
+  // The index can still hold changes when the working files match HEAD.
+  if (changedTrackedPaths(tree, head).length > 0 || changedTrackedPaths(tree, head, true).length > 0) return true;
+  const untracked = untrackedPaths(tree, head, false);
+  if (untracked.length === 0) return false;
+  if (runnerInput === undefined || untracked.length !== 1 || untracked[0] !== runnerInput) return true;
+  return lstatSync(join(tree.path, runnerInput), { throwIfNoEntry: false })?.isFile() !== true;
 }
 
 /** Removes a checkout whose cleanliness was already checked, so git does not run inside it. */

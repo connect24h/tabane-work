@@ -1,5 +1,4 @@
 import { existsSync, statSync } from 'node:fs';
-import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { z } from 'zod';
 import {
@@ -27,9 +26,10 @@ import {
   implementationBase, openTrustedWorktree, readMetadata, readWorktreeDiffStat, type TrustedWorktree,
 } from './pardev-worktree.ts';
 import {
-  countBacklog, diskStopReason, leastFreeDisk, projectProposalStopReason, reviewWaitingStopReason, totalProposalStopReason,
+  checkoutRoot, countBacklog, diskStopReason, leastFreeDisk, projectProposalStopReason, reviewWaitingStopReason, totalProposalStopReason,
   type BacklogCounts, type DiskReading,
 } from './limits.ts';
+import { canDispatchReview } from './pardev-dispatch.ts';
 import { verifyWorktree } from './worktree-verification.ts';
 
 export { executeDispatchPlan, type ExecutedTask } from './pardev-dispatch.ts';
@@ -111,7 +111,7 @@ export function planDispatch(db: WorkDb, budget: BudgetSummary, options: PlanDis
   }
 
   const reviewAssignments = assignTasks(db.listTasks({ status: 'review' })
-    .filter((task) => task.reviewStatus === 'pending'), state, maxDispatch);
+    .filter(canDispatchReview), state, maxDispatch);
   if (options.pace === 'conserve') {
     // Reviews finish work that already ran; new tasks and scans wait for another pace.
     return {
@@ -345,7 +345,7 @@ export function parseProposalsFromOutput(text: string): readonly ParsedProposal[
 export interface SyncedTaskResult {
   readonly taskId: number;
   readonly status: 'running' | 'review' | 'proposed' | 'done' | 'failed';
-  readonly reviewStatus?: 'running' | 'passed' | 'needs_fix';
+  readonly reviewStatus?: 'running' | 'passed' | 'needs_fix' | 'error';
 }
 
 export function syncRunningTasks(
@@ -353,7 +353,7 @@ export function syncRunningTasks(
   options: { readonly pardevHome?: string; readonly now?: Date } = {},
 ): readonly SyncedTaskResult[] {
   const now = options.now ?? new Date();
-  const home = options.pardevHome ?? process.env.PARDEV_HOME ?? join(homedir(), '.local/state/pardev');
+  const home = checkoutRoot(options.pardevHome);
   if (existsSync(home)) assertPrivateDirectory(home);
   const results: SyncedTaskResult[] = [];
   for (const task of db.listTasks({ status: 'running' })) {
@@ -369,10 +369,22 @@ export function syncRunningTasks(
     if (result) results.push(result);
   }
 
+  return [...results, ...syncRunningReviews(db, { pardevHome: home, now })];
+}
+
+export function syncRunningReviews(
+  db: WorkDb,
+  options: { readonly pardevHome?: string; readonly now?: Date } = {},
+): readonly SyncedTaskResult[] {
+  const now = options.now ?? new Date();
+  const home = checkoutRoot(options.pardevHome);
+  if (existsSync(home)) assertPrivateDirectory(home);
+  const results: SyncedTaskResult[] = [];
   for (const task of db.listTasks({ status: 'review' })) {
     if (task.reviewStatus !== 'running' || !task.reviewPardevRun || !task.reviewPardevTask) continue;
     const meta = inspectRun(join(home, task.reviewPardevRun, task.reviewPardevTask));
-    results.push(syncReviewTask(db, task, { ...meta, now }));
+    const result = syncReviewTask(db, task, { ...meta, now });
+    if (result) results.push(result);
   }
   return results;
 }
@@ -386,7 +398,7 @@ export function expireStaleLaunches(
 ): readonly number[] {
   const now = options.now ?? new Date();
   db.siteAttempts.expire(now);
-  const home = options.pardevHome ?? process.env.PARDEV_HOME ?? join(homedir(), '.local/state/pardev');
+  const home = checkoutRoot(options.pardevHome);
   if (existsSync(home)) assertPrivateDirectory(home);
   return db.listTasks({ status: 'running' })
     .filter((task) => !task.orchestrator?.startsWith('site:') && task.pardevRun && task.pardevTask &&
@@ -418,7 +430,7 @@ function inspectRun(metaDir: string): RunState {
   return { metaDir, deadPid, running: state === '' || (state === 'running' && deadPid === null), state };
 }
 
-function syncReviewTask(db: WorkDb, task: TaskRecord, run: RunState & { readonly now: Date }): SyncedTaskResult {
+function syncReviewTask(db: WorkDb, task: TaskRecord, run: RunState & { readonly now: Date }): SyncedTaskResult | null {
   const { metaDir, deadPid, now, state } = run;
   const starting = state === '' || (state === 'running' && !workerPidSchema.safeParse(readMetadata(metaDir, 'pid')).success);
   const missingMetadata = starting && now.getTime() - Date.parse(task.updatedAt) >= 60_000;
@@ -435,12 +447,12 @@ function syncReviewTask(db: WorkDb, task: TaskRecord, run: RunState & { readonly
     ? [verdict.summary, ...verdict.issues.map((issue) => `- ${issue}`)].join('\n')
     : reviewFailure(deadPid, missingMetadata, exit);
   if (verdict?.verdict === 'NEEDS_FIX' && task.reviewRounds < 2) {
-    db.proposeTaskRework(task.id, { reviewNotes, expectedRun }, now);
-    return { taskId: task.id, status: 'proposed', reviewStatus: 'needs_fix' };
+    const updated = db.proposeTaskRework(task.id, { reviewNotes, expectedRun }, now);
+    return updated ? { taskId: task.id, status: 'proposed', reviewStatus: 'needs_fix' } : null;
   }
-  const reviewStatus = verdict?.verdict === 'PASS' ? 'passed' : 'needs_fix';
-  db.markReviewFinished(task.id, { reviewStatus, reviewNotes, expectedRun }, now);
-  return { taskId: task.id, status: 'review', reviewStatus };
+  const reviewStatus = !verdict ? 'error' : verdict.verdict === 'PASS' ? 'passed' : 'needs_fix';
+  const updated = db.markReviewFinished(task.id, { reviewStatus, reviewNotes, expectedRun }, now);
+  return updated ? { taskId: task.id, status: 'review', reviewStatus } : null;
 }
 
 function reviewFailure(deadPid: number | null, missingMetadata: boolean, exit: string): string {
