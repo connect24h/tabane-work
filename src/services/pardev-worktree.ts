@@ -1,13 +1,14 @@
 import { spawnSync } from 'node:child_process';
 import {
-  closeSync, constants, fstatSync, lstatSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync,
-  writeFileSync,
+  closeSync, constants, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync,
+  symlinkSync, writeFileSync,
 } from 'node:fs';
 import { devNull, tmpdir } from 'node:os';
 import { basename, dirname, join, posix, resolve } from 'node:path';
 import { z } from 'zod';
 import type { ProjectRecord, TaskRecord } from '../store/work-db.ts';
-import { MAX_GIT_OUTPUT_BYTES, MAX_GIT_OUTPUT_MIB, SAFE_GIT_ARGS } from './git-safety.ts';
+import { resolveExecutable } from './executable.ts';
+import { gitLfsFilterArgs, GIT_INSPECTION_ENV, MAX_GIT_OUTPUT_BYTES, MAX_GIT_OUTPUT_MIB, SAFE_GIT_ARGS } from './git-safety.ts';
 
 const gitObjectId = z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/);
 const diffFlags = ['--no-ext-diff', '--no-textconv', '--no-color', '--src-prefix=a/', '--dst-prefix=b/'] as const;
@@ -17,13 +18,13 @@ export interface TrustedWorktree {
   readonly path: string;
   readonly gitDir: string;
   readonly commonDir: string;
-  /** Empty tree for `--attr-source`, so checkout `.gitattributes` cannot assign filters. Null on Git before 2.41. */
+  /** Empty attribute source for inspection without LFS, when supported by Git. */
   readonly attrSource?: string | null;
+  readonly inspectionConfig?: string;
 }
 
 /**
- * Treats every file in the checkout as worker-controlled. Git later runs with the registered admin directory
- * instead of following the checkout's `.git`, so only the user's own config can define filters and drivers.
+ * Binds the checkout to the registered admin directory. Inspection uses a private copy of its HEAD and index.
  */
 export function openTrustedWorktree(repo: string, worktree: string): TrustedWorktree {
   const repoPath = realpathSync(repo);
@@ -35,7 +36,7 @@ export function openTrustedWorktree(repo: string, worktree: string): TrustedWork
     : null;
   const tree = { path, gitDir: registeredGitDir(commonDir, path), commonDir, attrSource };
   assertTrustedWorktree(tree);
-  return tree;
+  return { ...tree, inspectionConfig: inspectionConfig(repoPath) };
 }
 
 /** Repeated before every git call to narrow the window for swapping the files after the check. */
@@ -109,8 +110,8 @@ export function readMetadata(dir: string, name: string): string {
   }
 }
 
-function git(cwd: string, args: readonly string[], expectedStatus = 0): string {
-  return runGit(['-C', cwd], args, expectedStatus, gitEnvironment()).toString('utf-8');
+function git(cwd: string, args: readonly string[]): string {
+  return runGit(['-C', cwd], args, { acceptedStatuses: [0], env: gitEnvironment() }).toString('utf-8');
 }
 
 /** Only the variables tabane-work sets itself reach git; inherited GIT_* values could add config or helpers. */
@@ -121,12 +122,41 @@ function gitEnvironment(extra: Readonly<Record<string, string>> = {}): NodeJS.Pr
 
 // The per-checkout files git needs for diff and listing. Everything else in the admin dir stays unread.
 const SNAPSHOT_FILES = [['HEAD', true], ['index', false]] as const;
+const SHARED_GIT_FILES = ['objects', 'refs', 'packed-refs', 'reftable', 'shallow'] as const;
 const headSchema = z.string().regex(/^(?:ref: refs\/[^\s]+|[0-9a-f]{40}|[0-9a-f]{64})\n?$/);
 
-/**
- * The admin dir lives in the project repository but may still be swapped after the checks. Git therefore reads a
- * private snapshot of the files it needs, and the common dir that tabane-work resolved from the project itself.
- */
+// Preserve repository format and working-tree comparison settings without loading configured commands.
+const inspectionConfigKeys = /^(core\.(repositoryformatversion|filemode|symlinks|ignorecase|precomposeunicode|autocrlf|eol|safecrlf|excludesfile|checkstat|trustctime)|extensions\.(objectformat|refstorage|preciousobjects))$/;
+const configEscapes = { '\n': '\\n', '\t': '\\t', '\b': '\\b', '"': '\\"', '\\': '\\\\' } as const;
+
+function inspectionConfig(repo: string): string {
+  const settings = runGit(['-C', repo], ['config', '--null', '--get-regexp', inspectionConfigKeys.source], {
+    acceptedStatuses: [0, 1], env: gitEnvironment({ GIT_CONFIG_NOSYSTEM: '1' }),
+  }).toString('utf8');
+  return settings.split('\0').filter(Boolean).map((entry) => {
+    const end = entry.indexOf('\n');
+    const key = end === -1 ? entry : entry.slice(0, end);
+    if (!inspectionConfigKeys.test(key)) throw new Error('Unexpected worktree inspection config key.');
+    const [section, name] = key.split('.');
+    const value = end === -1 ? 'true' : entry.slice(end + 1);
+    const escaped = value.replace(/[\n\t\b"\\]/g, (char) => configEscapes[char as keyof typeof configEscapes]);
+    return `[${section}]\n\t${name} = "${escaped}"\n`;
+  }).join('');
+}
+
+function linkSharedGitFiles(snapshot: string, commonDir: string): void {
+  for (const name of SHARED_GIT_FILES) {
+    const path = join(commonDir, name);
+    if (lstatSync(path, { throwIfNoEntry: false })) symlinkSync(path, join(snapshot, name));
+  }
+  const exclude = join(commonDir, 'info', 'exclude');
+  if (lstatSync(exclude, { throwIfNoEntry: false })) {
+    mkdirSync(join(snapshot, 'info'));
+    symlinkSync(exclude, join(snapshot, 'info', 'exclude'));
+  }
+}
+
+/** Keep the common config outside the snapshot so checkout attributes can select only our LFS filter. */
 function worktreeGitBytes(tree: TrustedWorktree, args: readonly string[], expectedStatus = 0): Buffer {
   assertTrustedWorktree(tree);
   const snapshot = mkdtempSync(join(tmpdir(), 'tabane-work-git-'));
@@ -137,15 +167,25 @@ function worktreeGitBytes(tree: TrustedWorktree, args: readonly string[], expect
       if (name === 'HEAD') headSchema.parse(content.toString('utf-8'));
       writeFileSync(join(snapshot, name), content, { flag: 'wx', mode: 0o600 });
     }
-    // Git resolves shared refs through this file even when GIT_COMMON_DIR is set. It holds our own value.
-    writeFileSync(join(snapshot, 'commondir'), `${tree.commonDir}\n`, { flag: 'wx', mode: 0o600 });
-    const location = ['-C', tree.path, `--git-dir=${snapshot}`, `--work-tree=${tree.path}`];
-    if (tree.attrSource) location.push(`--attr-source=${tree.attrSource}`);
+    linkSharedGitFiles(snapshot, tree.commonDir);
+    writeFileSync(join(snapshot, 'config'), tree.inspectionConfig ?? '', { flag: 'wx', mode: 0o600 });
+    const executable = resolveExecutable('git');
+    const lfs = gitLfsFilterArgs(executable);
+    const location = [
+      '-C', tree.path, `--git-dir=${snapshot}`, `--work-tree=${tree.path}`,
+      '-c', `core.attributesFile=${devNull}`, ...lfs,
+    ];
+    if (lfs.length > 0) {
+      // A clean filter can save new LFS content. Keep it with the repository for recovery from pointer patches.
+      location.push('-c', `lfs.storage=${join(tree.commonDir, 'lfs')}`);
+    } else if (tree.attrSource) {
+      location.push(`--attr-source=${tree.attrSource}`);
+    }
     const env = gitEnvironment({
-      GIT_DIR: snapshot, GIT_COMMON_DIR: tree.commonDir, GIT_WORK_TREE: tree.path, GIT_CONFIG_NOSYSTEM: '1',
+      ...GIT_INSPECTION_ENV, GIT_DIR: snapshot, GIT_WORK_TREE: tree.path,
     });
     // Index refreshes, if any, land in the discarded snapshot and are never written back.
-    return runGit(location, args, expectedStatus, env);
+    return runGit(location, args, { executable, acceptedStatuses: [expectedStatus], env });
   } finally {
     rmSync(snapshot, { recursive: true, force: true });
   }
@@ -172,17 +212,23 @@ function readOwnRegularFile(path: string, required: boolean): Buffer | null {
   }
 }
 
-function runGit(
-  location: readonly string[], args: readonly string[], expectedStatus: number, env: NodeJS.ProcessEnv,
-): Buffer {
-  const result = spawnSync('git', [...SAFE_GIT_ARGS, '--no-optional-locks', '-c', 'core.quotePath=true', ...location, ...args], {
+interface GitOptions {
+  readonly executable?: string;
+  readonly acceptedStatuses: readonly number[];
+  readonly env: NodeJS.ProcessEnv;
+}
+
+function runGit(location: readonly string[], args: readonly string[], { executable = 'git', acceptedStatuses, env }: GitOptions): Buffer {
+  const result = spawnSync(executable, [...SAFE_GIT_ARGS, '--no-optional-locks', '-c', 'core.quotePath=true', ...location, ...args], {
     maxBuffer: MAX_GIT_OUTPUT_BYTES, timeout: 30_000, env,
   });
   if ((result.error as NodeJS.ErrnoException | undefined)?.code === 'ENOBUFS') {
     throw new Error(`git ${args[0]} output exceeded ${MAX_GIT_OUTPUT_MIB} MiB`, { cause: result.error });
   }
   if (result.error) throw result.error;
-  if (result.status !== expectedStatus) throw new Error(`git ${args[0]} failed (${result.status}): ${result.stderr.toString('utf-8').trim()}`);
+  if (result.status === null || !acceptedStatuses.includes(result.status)) {
+    throw new Error(`git ${args[0]} failed (${result.status}): ${result.stderr.toString('utf-8').trim()}`);
+  }
   return result.stdout;
 }
 

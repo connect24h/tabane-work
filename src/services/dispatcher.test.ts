@@ -733,7 +733,7 @@ describe('cross-review collection', () => {
 });
 
 function fixtureGit(...args: string[]): string {
-  return execFileSync('git', ['-C', dir, ...args], {
+  return execFileSync('git', ['-c', `core.hooksPath=${devNull}`, '-C', dir, ...args], {
     encoding: 'utf-8',
     env: { ...process.env, GIT_AUTHOR_DATE: NOW.toISOString(), GIT_COMMITTER_DATE: NOW.toISOString() },
   }).trim();

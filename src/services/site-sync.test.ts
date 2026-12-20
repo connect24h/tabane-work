@@ -17,7 +17,7 @@ let token: string;
 
 function git(cwd: string, ...args: string[]): string {
   return execFileSync('git', ['-C', cwd, '-c', 'user.name=Test', '-c', 'user.email=test@example.com',
-    '-c', 'commit.gpgsign=false', ...args], { encoding: 'utf8' }).trim();
+    '-c', 'commit.gpgsign=false', '-c', `core.hooksPath=${devNull}`, ...args], { encoding: 'utf8' }).trim();
 }
 
 function remoteRef(ref: string): string {
@@ -68,8 +68,7 @@ function sitePush(branch: string, commits = 1, edit?: (site: string) => void): s
     if (edit) edit(site);
     else writeFileSync(join(site, 'tracked'), `changed ${i}\n`);
     git(site, 'add', '--all');
-    // Like SAFE_GIT_ARGS: fixture commits must not run the machine's global commit hooks.
-    git(site, '-c', `core.hooksPath=${devNull}`, 'commit', '-q', '--allow-empty', '-m', `Site change ${i}`);
+    git(site, 'commit', '-q', '--allow-empty', '-m', `Site change ${i}`);
   }
   git(site, 'push', '-q', 'origin', `HEAD:refs/heads/${branch}`);
   return git(site, 'rev-parse', 'HEAD');

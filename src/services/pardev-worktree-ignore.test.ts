@@ -15,7 +15,7 @@ let base: string;
 let tree: TrustedWorktree;
 
 function git(cwd: string, ...args: string[]): string {
-  return execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf-8' }).trim();
+  return execFileSync('git', ['-c', `core.hooksPath=${devNull}`, '-C', cwd, ...args], { encoding: 'utf-8' }).trim();
 }
 
 function write(root: string, file: string, content: string): void {

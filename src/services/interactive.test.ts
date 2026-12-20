@@ -28,7 +28,7 @@ describe('isRepoRecentlyActive', () => {
     git('config', 'user.email', 'test@example.com');
     writeFileSync(join(dir, 'tracked'), 'original\n');
     git('add', 'tracked');
-    execFileSync('git', ['-C', dir, 'commit', '-m', 'Initial'], {
+    execFileSync('git', ['-C', dir, '-c', `core.hooksPath=${devNull}`, 'commit', '-m', 'Initial'], {
       env: { ...process.env, GIT_AUTHOR_DATE: old.toISOString(), GIT_COMMITTER_DATE: old.toISOString() },
     });
   });

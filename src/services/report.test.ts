@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { devNull, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -232,7 +232,7 @@ describe('weekly report', () => {
     mkdirSync(root);
     execFileSync('git', ['init', '-q', repo]);
     execFileSync('git', ['-C', repo, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
-      'commit', '-qm', 'fixture', '--allow-empty']);
+      '-c', `core.hooksPath=${devNull}`, 'commit', '-qm', 'fixture', '--allow-empty']);
     execFileSync('git', ['-C', repo, 'worktree', 'add', '-qd', worktree]);
     writeFileSync(join(worktree, 'fixture'), 'fixture');
     insertTask(db, { id: 1, status: 'review', created: at('12-01'), worktree });

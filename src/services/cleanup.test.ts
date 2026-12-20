@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { devNull, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { DEFAULT_AUTONOMY } from '../domain/autonomy.ts';
@@ -11,7 +11,7 @@ import { LOCAL_REVIEW_PATCH } from './local-runner.ts';
 let dir: string;
 let repo: string;
 let db: WorkDb;
-const git = (...args: string[]) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf-8' }).trim();
+const git = (...args: string[]) => execFileSync('git', ['-c', `core.hooksPath=${devNull}`, '-C', repo, ...args], { encoding: 'utf-8' }).trim();
 
 beforeEach(() => {
   dir = realpathSync(mkdtempSync(join(tmpdir(), 'tabane-work-cleanup-')));
@@ -44,7 +44,7 @@ function task(status: 'done' | 'failed' | 'rejected' | 'running', branch: string
   git('worktree', 'add', '-q', '-b', branch, worktree, 'main');
   if (change === 'commit') {
     writeFileSync(join(worktree, 'tracked'), 'committed\n');
-    execFileSync('git', ['-C', worktree, 'commit', '-q', '-am', 'Worker change']);
+    git('-C', worktree, 'commit', '-q', '-am', 'Worker change');
   }
   if (change === 'dirty') writeFileSync(join(worktree, 'untracked'), 'left over\n');
   const running = db.markTaskRunning(id, {
