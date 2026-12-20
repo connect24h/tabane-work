@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { request } from 'node:http';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { devNull, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -725,7 +725,8 @@ describe('tabane-work CLI', () => {
     execFileSync('git', ['init', '-q', '-b', 'main', repo]);
     writeFileSync(join(repo, 'tracked'), 'original\n');
     git('add', 'tracked');
-    git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-q', '-m', 'Initial');
+    git('-c', `core.hooksPath=${devNull}`, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+      'commit', '-q', '-m', 'Initial');
     const base = git('rev-parse', 'HEAD');
     const worktree = join(dir, 'checkout');
     git('worktree', 'add', '-q', '--detach', worktree, base);

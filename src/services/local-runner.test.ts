@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { devNull, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { SAFE_GIT_ARGS } from './git-safety.ts';
@@ -29,7 +29,8 @@ it('removes the new worktree and branch when a prepared patch cannot be used', (
   try {
     mkdirSync(repo);
     git('init', '-q', '-b', 'main');
-    git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-q', '--allow-empty', '-m', 'Fixture');
+    git('-c', `core.hooksPath=${devNull}`, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+      'commit', '-q', '--allow-empty', '-m', 'Fixture');
     writeFileSync(runner, '');
     writeFileSync(patchPath, 'invalid patch fixture');
     expect(() => startLocalWorker(runner, {

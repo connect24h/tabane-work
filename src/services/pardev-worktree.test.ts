@@ -3,13 +3,18 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'nod
 import { devNull, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
+import { resolveExecutable } from './executable.ts';
+import { gitLfsFilterArgs } from './git-safety.ts';
 import { attrSourceSupported, readWorktreeDiffStat, readWorktreePatch, rebaseIgnorePattern } from './pardev-worktree.ts';
 
 vi.mock('node:child_process', () => ({ spawnSync: vi.fn() }));
+vi.mock('./git-safety.ts', { spy: true });
 
-it('disables configured filesystem monitors and hooks during worktree inspection', () => {
+it.each([false, true])('isolates Git inspection configuration with trusted LFS available: %s', (hasLfs) => {
   const git = vi.mocked(spawnSync);
+  git.mockClear();
   git.mockReturnValue({ status: 0, stdout: '', stderr: '', pid: 1, output: [], signal: null });
+  vi.mocked(gitLfsFilterArgs).mockReturnValue(hasLfs ? ['-c', 'filter.lfs.required=true'] : []);
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'tabane-work-worktree-')));
   try {
     const worktree = join(root, 'checkout');
@@ -29,16 +34,21 @@ it('disables configured filesystem monitors and hooks during worktree inspection
     // Each listing reads the base tree's ignore files (none here) before listing untracked files.
     expect(git.mock.calls).toHaveLength(6);
     for (const [command, args, options] of git.mock.calls) {
-      expect(command).toBe('git');
+      expect(command).toBe(resolveExecutable('git'));
       expect(args?.slice(0, 4)).toEqual(['-c', 'core.fsmonitor=false', '-c', `core.hooksPath=${devNull}`]);
       expect(args).toContain(worktree);
       // The checkout's own .git is worker-controlled, so git must not discover it.
       // Git reads a private snapshot of the admin dir, never the admin dir itself.
       const snapshot = args?.find((arg) => arg.startsWith('--git-dir='))?.slice('--git-dir='.length);
       expect(snapshot).toMatch(/tabane-work-git-/);
-      expect(args).toEqual(expect.arrayContaining([`--work-tree=${worktree}`, `--attr-source=${tree.attrSource}`]));
+      expect(args).toContain(`--work-tree=${worktree}`);
+      expect(args?.includes(`--attr-source=${tree.attrSource}`)).toBe(!hasLfs);
+      expect(args?.includes('filter.lfs.required=true')).toBe(hasLfs);
       if (args?.includes('diff')) expect(args).toEqual(expect.arrayContaining(['--no-ext-diff', '--no-textconv']));
-      expect(options?.env).toMatchObject({ GIT_DIR: snapshot, GIT_COMMON_DIR: commonDir, GIT_CONFIG_NOSYSTEM: '1' });
+      expect(options?.env).toMatchObject({
+        GIT_DIR: snapshot, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: devNull, GIT_LFS_SKIP_SMUDGE: '1',
+      });
+      expect(options?.env).not.toHaveProperty('GIT_COMMON_DIR');
     }
   } finally {
     rmSync(root, { recursive: true, force: true });
