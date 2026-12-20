@@ -636,6 +636,15 @@ export class WorkDb {
     return row ? mapTask(row) : null;
   }
 
+  latestTaskStartedAt(): string | null {
+    const row = this.db.prepare(`SELECT MAX(started_at) AS started_at FROM (
+      SELECT MAX(started_at) AS started_at FROM runs
+      UNION ALL
+      SELECT MAX(started_at) AS started_at FROM tasks
+    )`).get();
+    return optStr(row?.started_at);
+  }
+
   listTasks(filter?: {
     readonly projectId?: string;
     readonly status?: TaskStatus;

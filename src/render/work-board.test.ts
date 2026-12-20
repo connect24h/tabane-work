@@ -65,17 +65,25 @@ describe('renderWorkBoard', () => {
   it('lists limits that stop new work above the pacing section, and nothing when none apply', () => {
     const limitStops = [
       { scope: 'all', project: null, reason: 'free disk space under /tmp/<runs> is 9 GB, below the 15 GB minimum' },
-      { scope: 'implement', project: 'demo', reason: 'project demo has 3 tasks waiting for review (limit 3)' },
+      { scope: 'implement', project: 'demo', reason: 'project demo has 3 tasks waiting for review (limit 3)', oldestWaitingAt: '2026-11-26T02:36:00.000Z' },
     ] as const;
     const html = renderWorkBoard(board({ limitStops, lang: 'ja' }));
 
     expect(html).toMatch(/上限で止まっている項目 <span class="count">2<\/span>[\s\S]*pacing-heading/);
     expect(html).toContain('新しい作業すべて');
     expect(html).toContain('新しい実装');
+    expect(html).toMatch(/waiting for review \(limit 3\).*最古 9日/);
+    expect(renderWorkBoard(board({ limitStops }))).toContain('oldest 9d');
     expect(html).toContain('/tmp/&lt;runs&gt;');
     expect(html).not.toContain('/tmp/<runs>');
     expect(renderWorkBoard(board())).not.toContain('limits-heading');
     expect(renderWorkBoard(board({ limitStops: [] }))).not.toContain('limits-heading');
+  });
+
+  it('shows the time and age of the last task start in both languages', () => {
+    const lastTaskStartedAt = '2026-11-28T02:36:00.000Z';
+    expect(renderWorkBoard(board({ lastTaskStartedAt }))).toMatch(/Last task started: [^<]*02:36 \(7d ago\)/);
+    expect(renderWorkBoard(board({ lastTaskStartedAt, lang: 'ja' }))).toMatch(/最終着手[^<]*02:36 \(7日前\)/);
   });
 
   it('shows the escaped full request of tasks awaiting approval', () => {
@@ -123,6 +131,7 @@ describe('renderWorkBoard', () => {
     expect(html).toContain('<input type="text" name="reason" maxlength="500" autocomplete="off">');
     expect(html.match(/<form /g)).toHaveLength(2);
     expect(html).not.toContain('/tasks/8/');
+    expect(html).not.toContain('results-heading');
   });
 
   it('offers the approve button for low-risk proposals only and points riskier ones to the CLI', () => {

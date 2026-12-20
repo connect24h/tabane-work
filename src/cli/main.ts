@@ -27,6 +27,7 @@ import {
 import { renderWorkBoard } from '../render/work-board.ts';
 import { handleProjectAllocate } from './allocation-cli.ts';
 import { handleGoal, handleTaskLink, parseGoalId } from './goal-cli.ts';
+import { handleInbox } from './inbox-cli.ts';
 import { terminalSafe } from '../render/terminal-text.ts';
 import {
   autoApproveProposals,
@@ -40,7 +41,7 @@ import {
 import { boardActionToken, createBoardActionsServer, loadBoardActionsSecret } from '../services/board-actions.ts';
 import { applyCleanup, describeCleanupItem, planCleanup } from '../services/cleanup.ts';
 import { buildTaskPrompt } from '../services/dispatch-prompts.ts';
-import { SAFE_GIT_ARGS } from '../services/git-safety.ts';
+import { MAX_GIT_OUTPUT_BYTES, SAFE_GIT_ARGS } from '../services/git-safety.ts';
 import {
   evaluateLimits, measureCheckoutDisks, type DiskReading, type LimitsReport,
 } from '../services/limits.ts';
@@ -117,13 +118,16 @@ Workspace commands (tabane-work):
   task diff <id>                        Print a task's changes through the trusted worktree checks
   task approve <id> [--yes]             Show the worker prompt, then confirm (--yes without a terminal)
   task link <id> <goal-id|none>         Link a task to an active goal of its project (task add --goal <id> too)
+  inbox [--json]                        Show tasks waiting for a decision and recent failures
   goal list|add|update|close            Manage project goals: metric, baseline, target, current value, due date
   dispatch [--dry-run] [--allow-auto-scan] [--max N] [--orchestrator <cli>] [--json]
   sync [--json]                         Harvest finished pardev runs and run verification
   report [--since <ISO date>] [--days 7] [--stale-days 30] [--json]  Show weekly operating metrics
   board [-o <path>]                     Render HTML project & task board
   serve [--port N]                      Serve the board's approve/reject buttons on 127.0.0.1 (needs boardActions)
-  cleanup [--yes] [--json]              Remove clean checkouts of finished tasks and merged runner branches
+  cleanup [--yes] [--json] [--archive-dirty] [--archive-dir <path>]
+                                       Remove finished checkouts and merged runner branches, optionally archiving dirty checkouts
+                                       Archive directory defaults to archived-checkouts in the state directory (TABANE_WORK_ARCHIVE_DIR overrides it)
   limits [--json]                       Show backlog and disk limits, current counts and what they stop
 `;
 
@@ -302,7 +306,7 @@ function assertGitWorkTree(repoPath: string): string {
   let inside = '';
   try {
     inside = execFileSync('git', [...SAFE_GIT_ARGS, '-C', repoPath, 'rev-parse', '--is-inside-work-tree'], {
-      encoding: 'utf-8', timeout: 5_000, stdio: ['ignore', 'pipe', 'ignore'],
+      encoding: 'utf-8', maxBuffer: MAX_GIT_OUTPUT_BYTES, timeout: 5_000, stdio: ['ignore', 'pipe', 'ignore'],
     }).trim();
   } catch {
     // Not a directory, not inside a repository, or Git is missing.
@@ -373,13 +377,14 @@ function handleTaskDiff(rest: readonly string[], db: WorkDb, rt: CliRuntime): nu
   return 0;
 }
 
-/** Removes clean checkouts of finished tasks and their merged runner branches, after confirmation. */
+/** Removes eligible checkouts and their merged runner branches after confirmation. */
 function handleCleanup(args: readonly string[], db: WorkDb, rt: CliRuntime): number {
   const { values } = parseArgs({
     args: [...args],
-    options: { yes: { type: 'boolean', default: false }, json: { type: 'boolean', default: false } },
+    options: { yes: { type: 'boolean' }, json: { type: 'boolean' }, 'archive-dirty': { type: 'boolean' }, 'archive-dir': { type: 'string' } },
   });
-  const plan = planCleanup(db);
+  const options = { archiveDirty: Boolean(values['archive-dirty']), ...(values['archive-dir'] === undefined ? {} : { archiveDir: values['archive-dir'] }) };
+  const plan = planCleanup(db, options);
   const lines = plan.map(describeCleanupItem);
   const removable = plan.some((item) => item.removeWorktree);
   if (!removable) {
@@ -390,7 +395,8 @@ function handleCleanup(args: readonly string[], db: WorkDb, rt: CliRuntime): num
   if (!values.yes) {
     const interactive = rt.isInteractive ?? Boolean(process.stdin.isTTY && process.stdout.isTTY);
     if (!interactive) {
-      rt.stdout.write('Nothing removed. Review the list above and rerun with --yes to remove it.\n');
+      if (values.json && options.archiveDirty) writeOut(rt, plan, true, '');
+      else rt.stdout.write('Nothing removed. Review the list above and rerun with --yes to remove it.\n');
       return 1;
     }
     if (!(rt.confirm ?? ((q: string) => confirmOnTerminal(rt, q)))('Remove these checkouts and branches? [y/N] ')) {
@@ -398,10 +404,13 @@ function handleCleanup(args: readonly string[], db: WorkDb, rt: CliRuntime): num
       return 1;
     }
   }
-  applyCleanup(db, plan);
-  if (values.json) rt.stdout.write(`${JSON.stringify(plan, null, 2)}\n`);
-  else rt.stdout.write('Cleanup finished.\n');
-  return 0;
+  const failures = applyCleanup(db, plan);
+  if (values.json) writeOut(rt, plan.map((item) => failures.find((failure) => failure.worktree === item.worktree) ?? item), true, '');
+  else {
+    for (const failure of failures) rt.stdout.write(`${describeCleanupItem(failure)}\n`);
+    rt.stdout.write(failures.length ? 'Cleanup finished with archive failures.\n' : 'Cleanup finished.\n');
+  }
+  return failures.length ? 1 : 0;
 }
 
 /** The prompt that dispatch builds for the task, framed so that no line of it can pass for tool output. */
@@ -646,7 +655,7 @@ function handleReport(args: readonly string[], rt: CliRuntime): number {
 function writeBoard(db: WorkDb, cfg: LocalConfig, rt: CliRuntime, output: string): void {
   const now = (rt.now ?? (() => new Date()))();
   const budget = evaluatePacedBudget((rt.readStatus ?? readTabaneStatus)(), now, cfg);
-  const secret = cfg.boardActions ? loadBoardActionsSecret(defaultStateDir()) : null;
+  const secret = cfg.boardMode === 'actions' && cfg.boardActions ? loadBoardActionsSecret(defaultStateDir()) : null;
   const html = renderWorkBoard({
     budget,
     projects: db.listProjects(),
@@ -656,6 +665,8 @@ function writeBoard(db: WorkDb, cfg: LocalConfig, rt: CliRuntime, output: string
     timeZone: cfg.timeZone,
     links: cfg.boardLinks,
     lang: cfg.lang,
+    boardMode: cfg.boardMode,
+    lastTaskStartedAt: db.latestTaskStartedAt(),
     limitStops: readLimits(db, cfg, rt).stopped,
     actions: cfg.boardActions && secret
       ? { url: cfg.boardActions.url, token: (taskId, action) => boardActionToken(secret, taskId, action) }
@@ -750,6 +761,8 @@ export function runCli(argv: readonly string[], rt: CliRuntime): number {
         return handleSite(argv.slice(1), db, rt);
       case 'task':
         return handleTask(argv.slice(1), db, { cfg, rt });
+      case 'inbox':
+        return handleInbox(argv.slice(1), db, rt);
       case 'dispatch':
         return handleDispatch(argv.slice(1), db, { cfg, rt });
       case 'sync':

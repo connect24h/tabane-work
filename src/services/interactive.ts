@@ -3,7 +3,7 @@ import { lstatSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { z } from 'zod';
 import { WORKER_NAMES, type WorkerName } from '../domain/budget.ts';
-import { SAFE_GIT_ARGS } from './git-safety.ts';
+import { MAX_GIT_OUTPUT_BYTES, SAFE_GIT_ARGS } from './git-safety.ts';
 
 const workerName = z.enum(WORKER_NAMES);
 
@@ -26,7 +26,7 @@ export function detectInteractiveWorkers(psOutput?: string): ReadonlySet<WorkerN
 
 function gitOutput(repoPath: string, args: readonly string[]): string {
   return execFileSync('git', [...SAFE_GIT_ARGS, '--no-optional-locks', '-C', repoPath, ...args], {
-    encoding: 'utf-8', timeout: 5_000, stdio: ['ignore', 'pipe', 'pipe'],
+    encoding: 'utf-8', maxBuffer: MAX_GIT_OUTPUT_BYTES, timeout: 5_000, stdio: ['ignore', 'pipe', 'pipe'],
   });
 }
 
@@ -37,7 +37,9 @@ export function isRepoRecentlyActive(repoPath: string, now = new Date(), windowM
 
   try {
     const root = gitOutput(repoPath, ['rev-parse', '--show-toplevel']).trim();
-    const head = spawnSync('git', [...SAFE_GIT_ARGS, '-C', root, 'rev-parse', '--verify', '--quiet', 'HEAD'], { timeout: 5_000 });
+    const head = spawnSync('git', [...SAFE_GIT_ARGS, '-C', root, 'rev-parse', '--verify', '--quiet', 'HEAD'], {
+      maxBuffer: MAX_GIT_OUTPUT_BYTES, timeout: 5_000,
+    });
     if (head.status !== 0 && head.status !== 1) return false;
     if (head.status === 0) {
       const committedAt = Number(gitOutput(root, ['log', '-1', '--format=%ct']).trim());

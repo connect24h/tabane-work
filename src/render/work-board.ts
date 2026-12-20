@@ -1,7 +1,8 @@
 // Design tokens copied from tabane docs/design-tokens.md (tabane commit f9e9fe3); keep names and values in sync.
-import type { BoardLink, Lang } from '../config/local-config.ts';
+import type { BoardLink, BoardMode, Lang } from '../config/local-config.ts';
 import type { BudgetSummary, WorkerBudget } from '../domain/budget.ts';
 import type { BoardAction } from '../services/board-actions.ts';
+import { inboxGroup, inLastWeek } from '../services/inbox.ts';
 import type { LimitScope, LimitStop } from '../services/limits.ts';
 import type { GoalRecord } from '../store/goals.ts';
 import type { ProjectRecord, TaskRecord } from '../store/work-db.ts';
@@ -26,6 +27,8 @@ export interface BoardInput {
   /** Limits that currently stop new work, shown at the top of the board. */
   readonly limitStops?: readonly LimitStop[];
   readonly actions?: BoardActions | null;
+  readonly boardMode?: BoardMode;
+  readonly lastTaskStartedAt?: string | null;
   /** Active goals, shown with their progress below the projects. */
   readonly goals?: readonly GoalRecord[];
 }
@@ -74,6 +77,11 @@ interface BoardMessages {
   readonly noProjects: string;
   readonly limitsHeading: string;
   readonly limitScopes: Readonly<Record<LimitScope, string>>;
+  readonly oldestWaiting: (age: string) => string;
+  readonly lastTaskStarted: (time: string, age: string) => string;
+  readonly resultsHeading: string;
+  readonly resultsHeaders: readonly string[];
+  readonly inboxHint: string;
   readonly approve: string;
   readonly reject: string;
   readonly rejectReason: string;
@@ -127,6 +135,11 @@ const MESSAGES: Readonly<Record<Lang, BoardMessages>> = {
     noProjects: 'No projects registered',
     limitsHeading: 'Stopped by limits',
     limitScopes: { all: 'All new work', 'auto-scan': 'Auto-scan', implement: 'New implementations' },
+    oldestWaiting: (age) => `oldest ${age}`,
+    lastTaskStarted: (time, age) => `Last task started: ${time} (${age} ago)`,
+    resultsHeading: 'Results',
+    resultsHeaders: ['Project', 'Done (7d)', 'Failed (7d)', 'Rejected (7d)', 'Awaiting merge', 'Awaiting approval', 'Review issues / recent failures'],
+    inboxHint: 'Check with tabane-work inbox',
     approve: 'Implement',
     reject: 'Reject',
     rejectReason: 'Reason (optional)',
@@ -177,6 +190,11 @@ const MESSAGES: Readonly<Record<Lang, BoardMessages>> = {
     noProjects: 'プロジェクト未登録',
     limitsHeading: '上限で止まっている項目',
     limitScopes: { all: '新しい作業すべて', 'auto-scan': '自動スキャン', implement: '新しい実装' },
+    oldestWaiting: (age) => `最古 ${age}`,
+    lastTaskStarted: (time, age) => `最終着手 ${time} (${age}前)`,
+    resultsHeading: '結果',
+    resultsHeaders: ['プロジェクト', '完了（7日）', '失敗（7日）', '却下（7日）', 'マージ待ち', '承認待ち', 'レビューの問題・直近の失敗'],
+    inboxHint: 'tabane-work inbox で確認',
     approve: '実装する',
     reject: '拒否する',
     rejectReason: '理由（任意）',
@@ -424,7 +442,7 @@ function taskTimestamp(task: TaskRecord): string {
 
 /** Plain form posts keep the page free of scripts; the server checks the token, origin and status. */
 function renderTaskActions(task: TaskRecord, input: BoardInput, t: BoardMessages): string {
-  if (!input.actions || task.status !== 'proposed') return '';
+  if (input.boardMode === 'results' || !input.actions || task.status !== 'proposed') return '';
   const action = (name: BoardAction) => escapeHtml(`${input.actions!.url}/tasks/${task.id}/${name}`);
   const token = (name: BoardAction) => `<input type="hidden" name="token" value="${escapeHtml(input.actions!.token(task.id, name))}">`;
   // The button skips the CLI's full-prompt preview, so it is offered only where little can go wrong.
@@ -476,13 +494,48 @@ function renderLane(lane: Lane, input: BoardInput, t: BoardMessages): string {
   </section>`;
 }
 
-function renderLimitStops(stops: readonly LimitStop[], t: BoardMessages): string {
+function renderLimitStops(stops: readonly LimitStop[], now: Date, t: BoardMessages): string {
   if (stops.length === 0) return '';
-  const items = stops.map((stop) => `<li><span class="badge ${stop.scope === 'all' ? 'bad' : 'warn'}">${escapeHtml(t.limitScopes[stop.scope])}</span><span>${escapeHtml(stop.reason)}</span></li>`);
+  const items = stops.map((stop) => {
+    const age = stop.oldestWaitingAt ? ` · ${t.oldestWaiting(elapsedLabel(stop.oldestWaitingAt, now, t))}` : '';
+    return `<li><span class="badge ${stop.scope === 'all' ? 'bad' : 'warn'}">${escapeHtml(t.limitScopes[stop.scope])}</span><span>${escapeHtml(stop.reason + age)}</span></li>`;
+  });
   return `<section class="card limits" role="status" aria-labelledby="limits-heading">
     <h2 id="limits-heading">${t.limitsHeading} <span class="count">${stops.length}</span></h2>
     <ul>${items.join('')}</ul>
   </section>`;
+}
+
+function renderResults(input: BoardInput, t: BoardMessages): string {
+  const { projects, tasks, generatedAt: now } = input;
+  const rows = projects.map(({ id }) => {
+    const counts = { done: 0, failed: 0, rejected: 0, merge: 0, approval: 0, issues: 0 };
+    for (const task of tasks) {
+      if (task.projectId !== id) continue;
+      const group = inboxGroup(task, now);
+      if (group) counts[group] += 1;
+      if (task.status === 'failed' && group === 'issues') counts.failed += 1;
+      if ((task.status === 'done' || task.status === 'rejected') && inLastWeek(task.updatedAt, now)) counts[task.status] += 1;
+    }
+    return `<tr><th scope="row">${escapeHtml(id)}</th>${Object.values(counts).map((n) => `<td>${n}</td>`).join('')}</tr>`;
+  });
+  return `<section aria-labelledby="results-heading">
+    <h2 id="results-heading">${t.resultsHeading}</h2>
+    <p class="sub">${t.inboxHint}</p>
+    <div class="scroll-x" role="region" aria-labelledby="results-heading" tabindex="0">
+      <table>
+        <thead><tr>${t.resultsHeaders.map((label) => `<th scope="col">${escapeHtml(label)}</th>`).join('')}</tr></thead>
+        <tbody>${rows.join('') || `<tr><td colspan="7" class="meta">${t.noProjects}</td></tr>`}</tbody>
+      </table>
+    </div>
+  </section>`;
+}
+
+function renderLastStart(input: BoardInput, t: BoardMessages): string {
+  const at = input.lastTaskStartedAt;
+  if (!at) return '';
+  const time = formatTime(new Date(at), input.timeZone, t);
+  return `<span>${escapeHtml(t.lastTaskStarted(time, elapsedLabel(at, input.generatedAt, t)))}</span>`;
 }
 
 const BOARD_STYLE = `<style>
@@ -619,7 +672,7 @@ export function renderWorkBoard(input: BoardInput): string {
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action ${input.actions ? "'self'" : "'none'"}">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action ${input.boardMode !== 'results' && input.actions ? "'self'" : "'none'"}">
 <title>${escapeHtml(t.title)}</title>
 ${BOARD_STYLE}
 </head>
@@ -628,14 +681,15 @@ ${BOARD_STYLE}
   <div class="header-inner">
     <div class="brand">
       <h1>${BRAND_MARK}<span>tabane-work</span></h1>
-      <div class="stats"><span>${escapeHtml(t.generated(formatTime(input.generatedAt, input.timeZone, t)))}</span><span>${t.mode}: <strong>${escapeHtml(input.budget.mode)}</strong></span><span>${t.totalConcurrency}: <strong>${input.budget.totalConcurrency}</strong></span></div>
+      <div class="stats"><span>${escapeHtml(t.generated(formatTime(input.generatedAt, input.timeZone, t)))}</span>${renderLastStart(input, t)}<span>${t.mode}: <strong>${escapeHtml(input.budget.mode)}</strong></span><span>${t.totalConcurrency}: <strong>${input.budget.totalConcurrency}</strong></span></div>
     </div>
     ${renderBoardLinks(input.links, t)}
   </div>
 </header>
 
 <main>
-  ${renderLimitStops(input.limitStops ?? [], t)}
+  ${input.boardMode === 'results' ? renderResults(input, t) : ''}
+  ${renderLimitStops(input.limitStops ?? [], input.generatedAt, t)}
   <section aria-labelledby="pacing-heading">
     <h2 id="pacing-heading">${t.pacingHeading}</h2>
     <div class="grid">${workers.map((worker) => renderWorkerCard(worker, t)).join('')}</div>

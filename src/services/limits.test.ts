@@ -61,7 +61,7 @@ const project = (id: string): ProjectRecord => ({
 });
 
 const task = (id: number, projectId: string, status: TaskRecord['status']): TaskRecord =>
-  ({ id, projectId, status, kind: 'implement' } as TaskRecord);
+  ({ id, projectId, status, kind: 'implement', updatedAt: `2026-12-0${id === 3 ? 1 : id + 1}T00:00:00.000Z` } as TaskRecord);
 
 describe('evaluateLimits', () => {
   it('reports limits, current counts and every stopped item', () => {
@@ -82,9 +82,9 @@ describe('evaluateLimits', () => {
     });
     expect(report.stopped).toEqual([
       { scope: 'all', project: null, reason: expect.stringMatching(/below the 15 GB minimum/) },
-      { scope: 'auto-scan', project: null, reason: '3 proposals await approval in total (limit 3)' },
-      { scope: 'auto-scan', project: 'a', reason: 'project a has 2 proposals awaiting approval (limit 2)' },
-      { scope: 'implement', project: 'a', reason: 'project a has 1 tasks waiting for review (limit 1)' },
+      { scope: 'auto-scan', project: null, reason: '3 proposals await approval in total (limit 3)', oldestWaitingAt: tasks[2]!.updatedAt },
+      { scope: 'auto-scan', project: 'a', reason: 'project a has 2 proposals awaiting approval (limit 2)', oldestWaitingAt: tasks[0]!.updatedAt },
+      { scope: 'implement', project: 'a', reason: 'project a has 1 tasks waiting for review (limit 1)', oldestWaitingAt: tasks[3]!.updatedAt },
     ]);
     expect(report.acceptingProposals).toBe(false);
     expect(report.acceptingProposalsByProject).toEqual({ a: false, b: false });

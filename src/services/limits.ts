@@ -135,6 +135,7 @@ export interface LimitStop {
   readonly scope: LimitScope;
   readonly project: string | null;
   readonly reason: string;
+  readonly oldestWaitingAt?: string;
 }
 
 export interface LimitsReport {
@@ -159,10 +160,12 @@ export interface LimitsInput {
   readonly disks: readonly DiskReading[];
 }
 
-function collectStops({ limits, projects }: LimitsInput, counts: BacklogCounts, disk: DiskReading | undefined): LimitStop[] {
+function collectStops({ limits, projects, tasks }: LimitsInput, counts: BacklogCounts, disk: DiskReading | undefined): LimitStop[] {
   const stops: LimitStop[] = [];
   const add = (scope: LimitScope, project: string | null, reason: string | null): void => {
-    if (reason) stops.push({ scope, project, reason });
+    if (!reason) return;
+    const oldestWaitingAt = scope === 'all' ? undefined : oldestWaiting(tasks, scope, project);
+    stops.push({ scope, project, reason, ...(oldestWaitingAt === undefined ? {} : { oldestWaitingAt }) });
   };
   add('all', null, diskStopReason(limits, disk));
   add('auto-scan', null, totalProposalStopReason(limits, counts));
@@ -171,6 +174,17 @@ function collectStops({ limits, projects }: LimitsInput, counts: BacklogCounts, 
     add('implement', id, reviewWaitingStopReason(limits, counts, id));
   }
   return stops;
+}
+
+function oldestWaiting(tasks: readonly TaskRecord[], scope: LimitScope, project: string | null): string | undefined {
+  const status = scope === 'implement' ? 'review' : 'proposed';
+  let oldest: string | undefined;
+  for (const task of tasks) {
+    if (task.status !== status || (project !== null && task.projectId !== project)) continue;
+    if (status === 'review' && task.reviewStatus === 'running') continue;
+    if (oldest === undefined || task.updatedAt < oldest) oldest = task.updatedAt;
+  }
+  return oldest;
 }
 
 export function evaluateLimits(input: LimitsInput): LimitsReport {

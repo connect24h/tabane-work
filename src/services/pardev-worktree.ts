@@ -7,10 +7,10 @@ import { devNull, tmpdir } from 'node:os';
 import { basename, dirname, join, posix, resolve } from 'node:path';
 import { z } from 'zod';
 import type { ProjectRecord, TaskRecord } from '../store/work-db.ts';
-import { SAFE_GIT_ARGS } from './git-safety.ts';
+import { MAX_GIT_OUTPUT_BYTES, MAX_GIT_OUTPUT_MIB, SAFE_GIT_ARGS } from './git-safety.ts';
 
 const gitObjectId = z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/);
-const diffFlags = ['--binary', '--no-ext-diff', '--no-textconv', '--src-prefix=a/', '--dst-prefix=b/'] as const;
+const diffFlags = ['--no-ext-diff', '--no-textconv', '--no-color', '--src-prefix=a/', '--dst-prefix=b/'] as const;
 
 /** A worker checkout bound to the git admin directory that the project repository registered for it. */
 export interface TrustedWorktree {
@@ -110,7 +110,7 @@ export function readMetadata(dir: string, name: string): string {
 }
 
 function git(cwd: string, args: readonly string[], expectedStatus = 0): string {
-  return runGit(['-C', cwd], args, expectedStatus, gitEnvironment());
+  return runGit(['-C', cwd], args, expectedStatus, gitEnvironment()).toString('utf-8');
 }
 
 /** Only the variables tabane-work sets itself reach git; inherited GIT_* values could add config or helpers. */
@@ -127,7 +127,7 @@ const headSchema = z.string().regex(/^(?:ref: refs\/[^\s]+|[0-9a-f]{40}|[0-9a-f]
  * The admin dir lives in the project repository but may still be swapped after the checks. Git therefore reads a
  * private snapshot of the files it needs, and the common dir that tabane-work resolved from the project itself.
  */
-function worktreeGit(tree: TrustedWorktree, args: readonly string[], expectedStatus = 0): string {
+function worktreeGitBytes(tree: TrustedWorktree, args: readonly string[], expectedStatus = 0): Buffer {
   assertTrustedWorktree(tree);
   const snapshot = mkdtempSync(join(tmpdir(), 'tabane-work-git-'));
   try {
@@ -151,6 +151,10 @@ function worktreeGit(tree: TrustedWorktree, args: readonly string[], expectedSta
   }
 }
 
+function worktreeGit(tree: TrustedWorktree, args: readonly string[], expectedStatus = 0): string {
+  return worktreeGitBytes(tree, args, expectedStatus).toString('utf-8');
+}
+
 /** Reads a file once without following a symlink, so the checked file is the one copied. */
 function readOwnRegularFile(path: string, required: boolean): Buffer | null {
   let fd: number;
@@ -168,21 +172,43 @@ function readOwnRegularFile(path: string, required: boolean): Buffer | null {
   }
 }
 
-const MAX_GIT_OUTPUT_MIB = 32;
-const MAX_GIT_OUTPUT_BYTES = MAX_GIT_OUTPUT_MIB * 1024 * 1024;
-
 function runGit(
   location: readonly string[], args: readonly string[], expectedStatus: number, env: NodeJS.ProcessEnv,
-): string {
+): Buffer {
   const result = spawnSync('git', [...SAFE_GIT_ARGS, '--no-optional-locks', '-c', 'core.quotePath=true', ...location, ...args], {
-    encoding: 'utf-8', maxBuffer: MAX_GIT_OUTPUT_BYTES, timeout: 30_000, env,
+    maxBuffer: MAX_GIT_OUTPUT_BYTES, timeout: 30_000, env,
   });
   if ((result.error as NodeJS.ErrnoException | undefined)?.code === 'ENOBUFS') {
     throw new Error(`git ${args[0]} output exceeded ${MAX_GIT_OUTPUT_MIB} MiB`, { cause: result.error });
   }
   if (result.error) throw result.error;
-  if (result.status !== expectedStatus) throw new Error(`git ${args[0]} failed (${result.status}): ${result.stderr.trim()}`);
+  if (result.status !== expectedStatus) throw new Error(`git ${args[0]} failed (${result.status}): ${result.stderr.toString('utf-8').trim()}`);
   return result.stdout;
+}
+
+export function readWorktreeArchive(tree: TrustedWorktree) {
+  const baseCommit = gitObjectId.parse(worktreeGit(tree, ['rev-parse', '--verify', '--end-of-options', 'HEAD^{commit}']).trim());
+  const index = worktreeGitBytes(tree, ['ls-files', '--stage', '-z']);
+  // A gitlink only records a commit. A superproject patch cannot save files in an initialized submodule.
+  for (let start = 0; start < index.length;) {
+    const end = index.indexOf(0, start);
+    if (end < 0) throw new Error('incomplete index listing');
+    const entry = index.subarray(start, end);
+    if (entry.subarray(0, 7).toString() === '160000 ') {
+      const path = entry.subarray(entry.indexOf('\t') + 1);
+      const fullPath = Buffer.concat([Buffer.from(`${tree.path}/`), path]);
+      if (lstatSync(fullPath, { throwIfNoEntry: false })?.isDirectory() && readdirSync(fullPath).length > 0) {
+        throw new Error('cannot archive a checkout with a populated submodule');
+      }
+    }
+    start = end + 1;
+  }
+  const diff = [...diffFlags, '--binary', '--submodule=short', '--ignore-submodules=dirty', '--end-of-options', baseCommit, '--'];
+  const changes = worktreeGitBytes(tree, ['diff', ...diff]);
+  const staged = worktreeGitBytes(tree, ['diff', '--cached', ...diff]);
+  // An archive follows the working ignore rules so newly ignored build output stays out of the archive.
+  const untracked = worktreeGitBytes(tree, ['ls-files', '--others', '--exclude-standard', '-z']);
+  return { baseCommit, changes, staged, untracked };
 }
 
 /** Uses the base recorded at dispatch; worker-writable run metadata is never consulted. */
@@ -203,7 +229,9 @@ export function latestReviewBase(project: ProjectRecord): string {
   const upstream = git(path, ['for-each-ref', '--format=%(upstream)', '--', ref]).trim();
   if (!upstream) return ref;
 
-  const newer = spawnSync('git', [...SAFE_GIT_ARGS, '-C', path, 'merge-base', '--is-ancestor', ref, upstream], { timeout: 30_000 });
+  const newer = spawnSync('git', [...SAFE_GIT_ARGS, '-C', path, 'merge-base', '--is-ancestor', ref, upstream], {
+    maxBuffer: MAX_GIT_OUTPUT_BYTES, timeout: 30_000,
+  });
   return newer.status === 0 ? upstream : ref;
 }
 
@@ -291,15 +319,17 @@ function assertReviewable(tree: TrustedWorktree, paths: readonly string[]): void
 
 const sensitiveUntrackedName = /^(?:\.env|id_|credentials)|\.(?:pem|key)$/i;
 
-export function readWorktreePatch(tree: TrustedWorktree, base: string): string {
+export function readWorktreePatch(tree: TrustedWorktree, base: string, options: { readonly forReview?: boolean } = {}): string {
   const commit = gitObjectId.parse(base);
   const paths = untrackedPaths(tree, commit);
-  const tracked = worktreeGit(tree, ['diff', ...diffFlags, '--ignore-submodules=all', '--end-of-options', commit, '--']);
+  // Reviewers only need binary change markers. Encoding binary payloads can exhaust the Git output budget.
+  const flags = options.forReview ? diffFlags : [...diffFlags, '--binary'];
+  const tracked = worktreeGit(tree, ['diff', ...flags, '--ignore-submodules=all', '--end-of-options', commit, '--']);
   const patches = [tracked];
   let bytes = Buffer.byteLength(tracked);
   for (const file of paths) {
     if (file.split('/').some((name) => sensitiveUntrackedName.test(name))) continue;
-    const patch = worktreeGit(tree, ['diff', '--no-index', ...diffFlags, '--', devNull, file], 1);
+    const patch = worktreeGit(tree, ['diff', '--no-index', ...flags, '--', devNull, file], 1);
     bytes += Buffer.byteLength(patch);
     if (bytes > MAX_GIT_OUTPUT_BYTES) {
       throw new Error(`worktree patch exceeds the review limit of ${MAX_GIT_OUTPUT_MIB} MiB`);
@@ -333,14 +363,14 @@ export function worktreeHasChanges(tree: TrustedWorktree, runnerInput?: string):
   return lstatSync(join(tree.path, runnerInput), { throwIfNoEntry: false })?.isFile() !== true;
 }
 
-/** Removes a checkout whose cleanliness was already checked, so git does not run inside it. */
+/** Removes a checkout from the project repository so Git does not run inside it. */
 export function removeWorktree(repo: string, tree: TrustedWorktree): void {
   git(repo, ['worktree', 'remove', '--force', '--', tree.path]);
 }
 
 export function branchExists(repo: string, branch: string): boolean {
   return spawnSync('git', [...SAFE_GIT_ARGS, '-C', repo, 'show-ref', '--verify', '--quiet', `refs/heads/${branch}`], {
-    env: gitEnvironment(), timeout: 30_000,
+    env: gitEnvironment(), maxBuffer: MAX_GIT_OUTPUT_BYTES, timeout: 30_000,
   }).status === 0;
 }
 
@@ -348,7 +378,7 @@ export function branchExists(repo: string, branch: string): boolean {
 export function branchMergedInto(repo: string, branch: string, target: string): boolean {
   const result = spawnSync('git', [
     ...SAFE_GIT_ARGS, '-C', repo, 'merge-base', '--is-ancestor', '--end-of-options', `refs/heads/${branch}`, target,
-  ], { env: gitEnvironment(), timeout: 30_000 });
+  ], { env: gitEnvironment(), maxBuffer: MAX_GIT_OUTPUT_BYTES, timeout: 30_000 });
   if (result.status === 0 || result.status === 1) return result.status === 0;
   throw new Error(`git merge-base failed (${result.status})`);
 }

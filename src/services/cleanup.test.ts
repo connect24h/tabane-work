@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it } from 'vitest';
@@ -58,6 +58,82 @@ function task(status: 'done' | 'failed' | 'rejected' | 'running', branch: string
 }
 
 const branches = () => git('branch', '--format=%(refname:short)').split('\n').sort();
+
+it('archives a finished checkout before removing it, preserving binary changes and excluding ignored files', () => {
+  writeFileSync(join(repo, '.gitignore'), 'node_modules/\n');
+  git('add', '.gitignore');
+  git('commit', '-qm', 'Ignore dependencies');
+  const finished = task('done', 'pardev/run/t1', 'dirty');
+  writeFileSync(join(finished.worktree, 'tracked'), 'edited\n');
+  writeFileSync(join(finished.worktree, 'binary'), Buffer.from([0, 255]));
+  git('-C', finished.worktree, 'add', 'binary');
+  writeFileSync(join(finished.worktree, '.gitignore'), 'node_modules/\nlocal-cache/\n');
+  for (const ignored of ['node_modules', 'local-cache']) {
+    mkdirSync(join(finished.worktree, ignored));
+    writeFileSync(join(finished.worktree, ignored, 'dep.js'), 'ignored');
+  }
+  const archiveDir = join(dir, 'archives');
+  const options = { archiveDirty: true, archiveDir };
+  const plan = planCleanup(db, options);
+  expect(describeCleanupItem(plan[0]!)).toContain('archive and remove');
+  expect(existsSync(archiveDir)).toBe(false);
+  applyCleanup(db, plan);
+
+  const archive = join(archiveDir, 'run-t1.tar.gz');
+  expect(statSync(archiveDir).mode & 0o777).toBe(0o700);
+  const list = execFileSync('tar', ['-tzf', archive], { encoding: 'utf-8' });
+  expect(list.split('\n')).toEqual(expect.arrayContaining(['changes.patch', 'meta.json', 'untracked']));
+  expect(list).not.toMatch(/node_modules|local-cache/);
+  const extract = (name: string) => execFileSync('tar', ['-xOzf', archive, name], { encoding: 'utf-8' });
+  expect(extract('changes.patch')).toContain('+edited');
+  expect(extract('changes.patch')).toContain('GIT binary patch');
+  expect(extract('untracked')).toBe('left over\n');
+  expect(JSON.parse(extract('meta.json'))).toMatchObject({
+    taskId: finished.id, projectId: 'demo', branch: 'pardev/run/t1', baseCommit: git('rev-parse', 'HEAD'),
+    archivedAt: expect.any(String),
+  });
+  expect(existsSync(finished.worktree)).toBe(false);
+});
+
+it('keeps the dirty checkout if archive creation fails and reports the error', () => {
+  const finished = task('failed', 'pardev/run/t1', 'dirty');
+  const archiveDir = join(dir, 'not-a-directory');
+  writeFileSync(archiveDir, 'existing file');
+  const options = { archiveDirty: true, archiveDir };
+  expect(applyCleanup(db, planCleanup(db, options))).toEqual([
+    expect.objectContaining({ taskId: finished.id, reason: expect.stringContaining('could not archive') }),
+  ]);
+  expect(existsSync(finished.worktree)).toBe(true);
+  expect(branches()).toContain('pardev/run/t1');
+});
+
+it('keeps a populated submodule checkout whose contents cannot be preserved by a superproject patch', () => {
+  const { id, worktree } = task('failed', 'pardev/run/t1', 'dirty');
+  const nested = join(worktree, 'nested');
+  execFileSync('git', ['init', '-q', nested]);
+  const head = git('rev-parse', 'HEAD');
+  git('-C', worktree, 'update-index', '--add', '--cacheinfo', `160000,${head},nested`);
+  writeFileSync(join(nested, 'local.txt'), 'keep this submodule work');
+
+  const options = { archiveDirty: true, archiveDir: join(dir, 'archives') };
+  expect(applyCleanup(db, planCleanup(db, options))).toEqual([
+    expect.objectContaining({ taskId: id, reason: expect.stringContaining('submodule') }),
+  ]);
+  expect(existsSync(join(nested, 'local.txt'))).toBe(true);
+});
+
+it('uses a suffix when the archive already exists', () => {
+  const finished = task('rejected', 'pardev/run/t1', 'dirty');
+  const archiveDir = join(dir, 'archives');
+  mkdirSync(archiveDir);
+  const previous = join(archiveDir, 'run-t1.tar.gz');
+  writeFileSync(previous, 'previous archive');
+  const options = { archiveDirty: true, archiveDir };
+  applyCleanup(db, planCleanup(db, options));
+  expect(readFileSync(previous, 'utf-8')).toBe('previous archive');
+  expect(existsSync(join(archiveDir, 'run-t1-1.tar.gz'))).toBe(true);
+  expect(existsSync(finished.worktree)).toBe(false);
+});
 
 it('removes clean checkouts of finished tasks and deletes only merged pardev branches', () => {
   const merged = task('done', 'pardev/run/t1');
@@ -131,9 +207,10 @@ it('removes a review checkout that only holds the patch the built-in runner plac
 
 it('plans to keep a running review when its task was manually marked done', () => {
   const { implementation, review } = reviewCheckout();
+  writeFileSync(join(review, 'notes'), 'review still running');
   db.markTaskDone(implementation.id);
 
-  const plan = planCleanup(db, { pardevHome: join(dir, 'runs') });
+  const plan = planCleanup(db, { pardevHome: join(dir, 'runs'), archiveDirty: true });
   expect(plan.find(({ kind }) => kind === 'review')).toMatchObject({
     worktree: review, removeWorktree: false, deleteBranch: false, reason: 'the review is still running',
   });

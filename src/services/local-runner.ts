@@ -5,7 +5,7 @@ import { z } from 'zod';
 import { WORKER_NAMES, type WorkerName } from '../domain/budget.ts';
 import { ExecutableNotFoundError, resolveExecutable } from './executable.ts';
 import { assertPrivateDirectory, ensurePrivateDirectory } from '../store/private-state.ts';
-import { SAFE_GIT_ARGS } from './git-safety.ts';
+import { MAX_GIT_OUTPUT_BYTES, SAFE_GIT_ARGS } from './git-safety.ts';
 
 const START_TIMEOUT_MS = 30_000;
 const WORKER_TIMEOUT_MS = 60 * 60 * 1_000;
@@ -33,6 +33,7 @@ export const LOCAL_REVIEW_PATCH = '.tabane-review.patch';
 function git(repo: string, args: readonly string[]): string {
   return execFileSync('git', [...SAFE_GIT_ARGS, '-C', repo, ...args], {
     encoding: 'utf-8',
+    maxBuffer: MAX_GIT_OUTPUT_BYTES,
     stdio: ['ignore', 'pipe', 'pipe'],
     timeout: START_TIMEOUT_MS,
   }).trim();

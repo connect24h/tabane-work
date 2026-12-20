@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, mkdtempSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { devNull, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { detectInteractiveWorkers, isRepoRecentlyActive } from './interactive.ts';
@@ -52,4 +52,19 @@ describe('isRepoRecentlyActive', () => {
     utimesSync(path, old, old);
     expect(isRepoRecentlyActive(dir, now)).toBe(false);
   });
+
+  it('detects recent tracked edits when porcelain output exceeds 1 MiB', () => {
+    const nested = join(dir, ...Array<string>(3).fill('x'.repeat(230)));
+    mkdirSync(nested, { recursive: true });
+    const paths = Array.from({ length: 1600 }, (_, i) => join(nested, `file-${i}`));
+    for (const path of paths) writeFileSync(path, '');
+    git('add', '.');
+    // Like SAFE_GIT_ARGS: the fixture repository must not run the machine's global commit hooks on 1,600 files.
+    execFileSync('git', ['-C', dir, '-c', `core.hooksPath=${devNull}`, 'commit', '-qm', 'Many tracked files'], {
+      env: { ...process.env, GIT_AUTHOR_DATE: old.toISOString(), GIT_COMMITTER_DATE: old.toISOString() },
+    });
+    git('rm', '--cached', '-qr', '.');
+    utimesSync(paths.at(-1)!, now, now);
+    expect(isRepoRecentlyActive(dir, now)).toBe(true);
+  }, 30_000);
 });

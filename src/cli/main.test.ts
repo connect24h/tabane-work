@@ -360,6 +360,86 @@ describe('tabane-work CLI', () => {
     expect(html).not.toContain('使用量ダッシュボード');
   });
 
+  function decisionTasks() {
+    const repo = gitRepo();
+    exec(['project', 'add', '--id', 'demo', '--repo', repo]);
+    exec(['project', 'add', '--id', 'other', '--repo', repo]);
+    const db = new WorkDb(dbPath);
+    const day = (value: number) => new Date(Date.UTC(2026, 11, value, 2, 36));
+    const goal = db.goals.add('demo', { title: 'Goal', metric: 'Count' }, day(1));
+    const add = (title: string, at: Date, proposed = false, projectId = 'demo') => db.createTask({
+      projectId, title, description: '', kind: 'implement', category: 'bugfix', risk: 'medium', priority: 40,
+      proposed, createdBy: 'user', goalId: projectId === 'demo' ? goal.id : null,
+    }, at).id;
+    const finish = (id: number, status: 'review' | 'failed' | 'done', at: Date, reason = '', started = at) => {
+      const running = db.markTaskRunning(id, {
+        worker: 'codex', orchestrator: 'test', pardevRun: 'run', pardevTask: `t${id}`, branch: 'main', worktreePath: repo,
+      }, started);
+      db.markTaskFinished(running, {
+        status, resultSummary: '', verificationSummary: reason, exitCode: status === 'failed' ? 1 : 0, diffStat: '',
+      }, at);
+    };
+    const reviewed = (status: 'passed' | 'error' | 'needs_fix', at: Date, reason: string) => {
+      const id = add(status, at);
+      finish(id, 'review', at);
+      db.markReviewRunning(id, { pardevRun: 'review', pardevTask: `r${id}`, worker: 'agy' }, at);
+      db.markReviewFinished(id, { reviewStatus: status, reviewNotes: reason }, at);
+      return id;
+    };
+    const newer = add('new proposal', day(4), true, 'other');
+    const older = add('old proposal\x1b\nsecond line', day(1), true);
+    const passed = reviewed('passed', day(3), 'ok');
+    const error = reviewed('error', day(2), 'review error\r\nignored review detail');
+    const fix = reviewed('needs_fix', day(3), 'review needs a fix\nignored fix detail');
+    const failed = add('failed', day(1));
+    finish(failed, 'failed', day(1), 'test failed\nignored test detail');
+    const stale = add('stale failure', day(-5));
+    finish(stale, 'failed', day(-5));
+    finish(add('done', day(3)), 'done', day(4), '', day(3));
+    db.rejectTask(add('rejected', day(1)), 'rejected', day(2));
+    db.close();
+    return { newer, older, passed, error, fix, failed, goal };
+  }
+
+  it('lists inbox decisions by group and age with safe text and actionable commands', () => {
+    const { passed, older, newer, failed, error, fix, goal } = decisionTasks();
+    const { code, out } = exec(['inbox']);
+    expect(code).toBe(0);
+    expect(out).not.toContain('\x1b');
+    expect(out).not.toMatch(/ignored|stale failure/);
+    expect(out).toContain('old proposal\\x1b\\nsecond line');
+    expect(out).toContain(`goal:#${goal.id}`);
+    expect(out).toMatch(/bugfix\/medium.*prio:40.*4d/);
+    const lines = out.trimEnd().split('\n').filter((line) => line.includes('tabane-work task'));
+    expect(lines.map((line) => line.slice(line.indexOf('tabane-work task')))).toEqual([
+      `tabane-work task done ${passed}`, `tabane-work task approve ${older}`, `tabane-work task approve ${newer}`,
+      `tabane-work task approve ${failed}`, `tabane-work task reject ${error}`, `tabane-work task reject ${fix}`,
+    ]);
+    expect(lines.slice(3)).toEqual([
+      expect.stringContaining('test failed'), expect.stringContaining('review error'), expect.stringContaining('review needs a fix'),
+    ]);
+    expect(JSON.parse(exec(['inbox', '--json']).out).map((item: { id: number }) => item.id))
+      .toEqual([passed, older, newer, failed, error, fix]);
+  });
+
+  it('renders a results-only board from local config with per-project counts and the latest start', () => {
+    decisionTasks();
+    const boardPath = join(dir, 'work.html');
+    writeFileSync(join(dir, 'config.json'), JSON.stringify({
+      lang: 'ja', timeZone: 'UTC', boardMode: 'results',
+      boardActions: { url: '/api', origin: 'http://127.0.0.1', returnUrl: '/work.html' },
+    }));
+    expect(exec(['board', '-o', boardPath]).code).toBe(0);
+    const html = readFileSync(boardPath, 'utf-8');
+    expect(html).toMatch(/<main>\s*<section[^>]*results-heading/);
+    expect(html).toContain('tabane-work inbox で確認');
+    expect(html).toContain('<th scope="row">demo</th><td>1</td><td>1</td><td>1</td><td>1</td><td>1</td><td>3</td>');
+    expect(html).toContain('<th scope="row">other</th><td>0</td><td>0</td><td>0</td><td>0</td><td>1</td><td>0</td>');
+    expect(html).toMatch(/最終着手[^<]*02:36 \(2日前\)/);
+    expect(html).toContain("form-action 'none'");
+    expect(html).not.toContain('<form');
+  });
+
   it('approves a task from a board button, then rebuilds and publishes the board', async () => {
     const stateDir = join(dir, 'state');
     const marker = join(dir, 'published.txt');
@@ -698,6 +778,29 @@ describe('tabane-work CLI', () => {
     expect(exec(['cleanup', '--yes']).code).toBe(0);
     expect(existsSync(worktree)).toBe(false);
     expect(exec(['cleanup']).out).toContain('Nothing to clean up.');
+  });
+
+  it('plans dirty archives, reports archive failure, and uses the configured archive directory', () => {
+    const { id, worktree } = implementationInReview();
+    exec(['task', 'done', String(id)]);
+    const archiveDir = join(dir, 'archive');
+    vi.stubEnv('TABANE_WORK_ARCHIVE_DIR', archiveDir);
+    expect(exec(['cleanup', '--yes']).out).toContain('keep checkout');
+    expect(exec(['cleanup', '--archive-dirty']).out).toContain('archive and remove');
+    expect(existsSync(archiveDir)).toBe(false);
+
+    const invalid = join(dir, 'file');
+    writeFileSync(invalid, 'already exists');
+    const failure = exec(['cleanup', '--archive-dirty', '--archive-dir', invalid, '--yes', '--json']);
+    expect(failure.code).toBe(1);
+    expect(JSON.parse(failure.out)).toEqual([
+      expect.objectContaining({ removeWorktree: false, reason: expect.stringContaining('could not archive') }),
+    ]);
+    expect(existsSync(worktree)).toBe(true);
+
+    expect(exec(['cleanup', '--archive-dirty', '--yes']).code).toBe(0);
+    expect(existsSync(join(archiveDir, `run-t${id}.tar.gz`))).toBe(true);
+    expect(existsSync(worktree)).toBe(false);
   });
 
   it.each([

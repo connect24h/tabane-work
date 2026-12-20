@@ -229,7 +229,7 @@ function launchReview(db: WorkDb, item: PlannedAssignment, ctx: LaunchContext): 
     const base = implementationBase(project, task, tree);
     const reviewContext = { ...ctx, artifactDir: join(ctx.artifactDir, slug) };
     mkdirSync(reviewContext.artifactDir, { mode: 0o700 });
-    const patch = writeArtifact(reviewContext, `${slug}.patch`, readWorktreePatch(tree, base));
+    const patch = writeArtifact(reviewContext, `${slug}.patch`, readWorktreePatch(tree, base, { forReview: true }));
     const reviewInput = ctx.pardevBin === undefined ? LOCAL_REVIEW_PATCH : patch;
     const prompt = [
       ...crossReviewPreface(base, reviewInput, ctx.lang),

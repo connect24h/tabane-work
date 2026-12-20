@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { devNull, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { DEFAULT_AUTONOMY } from '../domain/autonomy.ts';
@@ -68,7 +68,8 @@ function sitePush(branch: string, commits = 1, edit?: (site: string) => void): s
     if (edit) edit(site);
     else writeFileSync(join(site, 'tracked'), `changed ${i}\n`);
     git(site, 'add', '--all');
-    git(site, 'commit', '-q', '--allow-empty', '-m', `Site change ${i}`);
+    // Like SAFE_GIT_ARGS: fixture commits must not run the machine's global commit hooks.
+    git(site, '-c', `core.hooksPath=${devNull}`, 'commit', '-q', '--allow-empty', '-m', `Site change ${i}`);
   }
   git(site, 'push', '-q', 'origin', `HEAD:refs/heads/${branch}`);
   return git(site, 'rev-parse', 'HEAD');
@@ -89,6 +90,17 @@ describe('site sync', () => {
     expect(remoteRef('refs/heads/tw/base/demo')).toBe(git(repo, 'rev-parse', 'main'));
     expect(report.bases).toEqual(['demo']);
   });
+
+  it('harvests a commit with more than 1 MiB of raw tracked diff output', () => {
+    const claim = claimTask();
+    const commit = sitePush(claim.branch, 1, (site) => {
+      const nested = join(site, ...Array<string>(3).fill('x'.repeat(230)));
+      mkdirSync(nested, { recursive: true });
+      for (let i = 0; i < 1600; i += 1) writeFileSync(join(nested, `file-${i}`), '');
+    });
+    report(claim, { status: 'succeeded', branch: claim.branch, commit });
+    expect(sync()).toMatchObject({ errors: [], harvested: [{ taskId: claim.task.id, outcome: 'review' }] });
+  }, 30_000);
 
   it('turns a succeeded result into a reviewable checkout and deletes the branch once the task is finished', () => {
     const claim = claimTask();

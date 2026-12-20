@@ -18,6 +18,9 @@ const boardLinkSchema = z.object({
 
 export type BoardLink = Readonly<z.infer<typeof boardLinkSchema>>;
 
+const boardModeSchema = z.enum(['results', 'actions']);
+export type BoardMode = z.infer<typeof boardModeSchema>;
+
 /** The page and the action endpoint share one origin, so the endpoint is a plain path. */
 const actionPathSchema = z.string().max(200).regex(/^(?:\/[A-Za-z0-9._~-]+)+$/, 'Expected an absolute path such as /tabane/work-api');
 const originSchema = z.string().max(200).refine((value) => {
@@ -87,6 +90,7 @@ const localConfigSchema = z.object({
   boardOutputPath: z.string().min(1).optional(),
   boardLinks: z.array(boardLinkSchema).max(6).optional(),
   boardActions: boardActionsSchema.optional(),
+  boardMode: boardModeSchema.default('actions'),
   lang: z.enum(LANGS).default('en'),
   agyModel: z.string().trim().min(1).max(100).optional(),
   workerAccounts: z.partialRecord(z.enum(WORKER_NAMES), z.string().regex(/^[a-z0-9][a-z0-9-]{0,31}$/)).optional(),
@@ -113,6 +117,7 @@ export interface LocalConfig {
   readonly boardLinks: readonly BoardLink[];
   /** Approve and reject buttons on the board, served by `tabane-work serve`; null hides them. */
   readonly boardActions: BoardActionsConfig | null;
+  readonly boardMode: BoardMode;
   /** Language of the board and of the instructions sent to workers. */
   readonly lang: Lang;
   /** Model passed to agy workers and reviewers; agy's own default applies when unset. */
@@ -200,6 +205,7 @@ export function loadLocalConfig(
     boardOutputPath: parsed.boardOutputPath ?? fallbackBoard,
     boardLinks: parsed.boardLinks ?? [{ label: DEFAULT_BOARD_LINK_LABELS[parsed.lang], href: './' }],
     boardActions: parsed.boardActions ?? null,
+    boardMode: parsed.boardMode,
     lang: parsed.lang,
     limits: resolveLimits(parsed.limits),
     ...(parsed.agyModel === undefined ? {} : { agyModel: parsed.agyModel }),

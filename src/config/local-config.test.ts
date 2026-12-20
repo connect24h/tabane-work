@@ -24,6 +24,15 @@ describe('loadLocalConfig', () => {
     expect(cfg.defaultDisabledProjects).toEqual([]);
     expect(cfg.manifestsDir).toBeNull();
     expect(cfg.boardLinks).toEqual([{ label: '← Usage dashboard (tabane)', href: './' }]);
+    expect(cfg.boardMode).toBe('actions');
+  });
+
+  it('accepts results board mode and rejects unknown values', () => {
+    const file = join(dir, 'config.json');
+    writeFileSync(file, JSON.stringify({ boardMode: 'results' }));
+    expect(loadLocalConfig(file).boardMode).toBe('results');
+    writeFileSync(file, JSON.stringify({ boardMode: 'unknown' }));
+    expect(() => loadLocalConfig(file)).toThrow(/boardMode/);
   });
 
   it('should merge file config and environment protected paths without duplicates', () => {

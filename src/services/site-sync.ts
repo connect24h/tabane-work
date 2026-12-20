@@ -4,7 +4,7 @@ import { devNull } from 'node:os';
 import { join } from 'node:path';
 import type { PendingSiteResult, SiteBranchToDelete, SiteHarvest } from '../store/site-results.ts';
 import type { ProjectRecord, WorkDb } from '../store/work-db.ts';
-import { SAFE_GIT_ARGS } from './git-safety.ts';
+import { MAX_GIT_OUTPUT_BYTES, SAFE_GIT_ARGS } from './git-safety.ts';
 import { openTrustedWorktree, readWorktreeDiffStat, removeWorktree } from './pardev-worktree.ts';
 
 const NETWORK_TIMEOUT_MS = 120_000;
@@ -33,7 +33,7 @@ class RejectedSiteWork extends Error {}
 function git(repo: string, args: readonly string[], expected: readonly number[] = [0]): { code: number; stdout: string } {
   const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.toUpperCase().startsWith('GIT_')));
   const result = spawnSync('git', [...SAFE_GIT_ARGS, '-C', repo, ...args], {
-    encoding: 'utf8', timeout: NETWORK_TIMEOUT_MS, env: { ...env, GIT_TERMINAL_PROMPT: '0' },
+    encoding: 'utf8', maxBuffer: MAX_GIT_OUTPUT_BYTES, timeout: NETWORK_TIMEOUT_MS, env: { ...env, GIT_TERMINAL_PROMPT: '0' },
   });
   const code = result.status ?? -1;
   if (result.error || !expected.includes(code)) throw new Error(`git ${args[0]} failed`);

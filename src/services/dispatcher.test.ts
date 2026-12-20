@@ -1389,6 +1389,31 @@ it('records the size limit when review startup encounters a new file larger than
   });
 });
 
+it('starts a cross-review with over 1 MiB of tracked text and binary summaries', () => {
+  const { task, worktree } = prepareReviewFixture('codex');
+  writeFileSync(join(worktree, 'tracked'), 'large text change\n'.repeat(70_000));
+  writeFileSync(join(worktree, 'tracked.bin'), Buffer.from([0, 255]));
+  fixtureGit('-C', worktree, 'add', 'tracked.bin');
+  writeFileSync(join(worktree, 'untracked.bin'), Buffer.from([0, 254]));
+  const runner = vi.spyOn(localRunner, 'startLocalWorker').mockImplementation(() => {});
+  vi.stubEnv('PARDEV_BIN', undefined);
+  try {
+    const plan = planDispatch(db, roomyBudget(), { now: NOW });
+    const [review] = executeDispatchPlan(db, plan, { orchestrator: 'test', pardevHome: dir, stateDir: dir, now: NOW });
+    expect(review).toMatchObject({ taskId: task.id });
+    const patchPath = runner.mock.calls[0]?.[1].reviewPatch;
+    const patch = readFileSync(patchPath!, 'utf8');
+    expect(Buffer.byteLength(patch)).toBeGreaterThan(1024 ** 2);
+    expect(patch.match(/^Binary files .* differ$/gm)).toEqual([
+      'Binary files /dev/null and b/tracked.bin differ', 'Binary files /dev/null and b/untracked.bin differ',
+    ]);
+    expect(patch.includes('GIT binary patch')).toBe(false);
+  } finally {
+    runner.mockRestore();
+    vi.unstubAllEnvs();
+  }
+});
+
 it.each(['an implementation', 'another review'] as const)('leaves a planned review pending after %s fills the project slot', (occupant) => {
   const { task, worktree } = prepareReviewFixture('codex');
   db.upsertProject({ ...db.getProject('demo')!, concurrency: 1 });
