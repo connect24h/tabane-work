@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
+import { SAFE_GIT_ARGS } from './git-safety.ts';
 import { handleLocalWorker, localWorkerArgs, startLocalWorker } from './local-runner.ts';
 
 it.each([
@@ -24,7 +25,7 @@ it('removes the new worktree and branch when a prepared patch cannot be used', (
   const runner = join(dir, 'runner.mjs');
   const patchPath = join(dir, 'fixture.patch');
   const branch = 'fixture/new-run';
-  const git = (...args: string[]) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8', stdio: ['ignore','pipe','pipe'] });
+  const git = (...args: string[]) => execFileSync('git', [...SAFE_GIT_ARGS, '-C', repo, ...args], { encoding: 'utf8', stdio: ['ignore','pipe','pipe'] });
   try {
     mkdirSync(repo);
     git('init', '-q', '-b', 'main');

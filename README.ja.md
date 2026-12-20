@@ -113,6 +113,7 @@ tabane-work board
 | `site attempt release <attempt-id>` | タスクを `ready` に戻します。`--yes` で確認を省略します。非対話時は必須です。 |
 | `task add`、`task propose` | `--project` と `--title`（必須）、`--desc`、`--kind`（既定は `implement`）、`--category`（既定は `feature`）、`--risk`（`low`、`medium`（既定）、`high`）、`--priority`（既定は50）、`--worker`（`claude`、`codex`、`agy`、`auto`） |
 | `task list` | `--project`、`--status`（`proposed`、`ready`、`running`、`review`、`done`、`rejected`、`failed`） |
+| `results` | プロジェクトごとの結果と待機中のタスクを集計します。`--days N` で既定の7日間を変更し、`--json` で台帳用の JSON を出力します。 |
 | `budget` | `--kind`（既定は `implement`）、`--preferred <worker>`（推奨でそのCLIを優先） |
 | `dispatch` | `--dry-run`、`--max <n>`、`--allow-auto-scan`（始めるタスクがなく残量に余裕があるとき、タスクを提案する読み取り専用のスキャンを実行）、`--orchestrator <label>` |
 
@@ -151,6 +152,14 @@ tabane-work board
 `baseUrl` は中央 API の HTTPS オリジンです。ローカル検証にはループバックの HTTP も使えます。`worker` は `codex` または `claude` です。`repoPath` は `origin` を設定したローカルリポジトリのルートです。相対パスは設定ファイルのディレクトリを基準に解決します。
 
 拠点トークンは環境変数 `TABANE_WORK_SITE_TOKEN` に設定します。設定の `tokenFile` で権限 `0600` のファイルを指定すると、そのファイルを使います。拠点は `origin` の `tw/base/<project>` から一時作業ツリーを作り、`testCommand` を引数配列として実行します。テストが成功した場合に、試行専用の作業ブランチへ push します。
+
+## 環境ごとの作業結果を台帳に登録する
+
+```sh
+tabane-work results --json | tabane work-results publish
+```
+
+`results` は実行環境のタスク DB を読み、ボードの結果表示と同じ集計を出力します。有効なプロジェクトと、期間内にタスクの動きがあった一時停止中のプロジェクトが対象です。JSON には最大100プロジェクトと、各プロジェクトの直近20件までの結果を含めます。形式が不正なプロジェクト ID は除外し、標準エラー出力に警告を表示します。
 
 ## 週次の運用レポート
 

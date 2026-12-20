@@ -266,4 +266,26 @@ describe('WorkDb', () => {
     expect(reviewed).toMatchObject({ status: 'review', reviewStatus: 'pending', reviewRounds: 0, reviewWorker: null });
     expect(reviewed?.verificationSummary).toBe('pnpm check passed');
   });
+
+  it('clears a finished task checkout without changing when the task last changed', () => {
+    db.upsertProject({
+      id: 'demo', repoPath: '/tmp/demo', defaultBranch: 'main', priority: 70, concurrency: 1, testCommand: null,
+      lintCommand: null, slackChannel: null, quietHours: null, autonomy: DEFAULT_AUTONOMY, enabled: true, sourceManifest: null,
+    });
+    const task = db.createTask({
+      projectId: 'demo', title: 'Fix lint warning', description: '', kind: 'implement', category: 'lint', risk: 'low',
+      priority: 50, proposed: false, createdBy: 'user',
+    });
+    const claimed = db.markTaskRunning(task.id, {
+      worker: 'codex', orchestrator: 'timer', pardevRun: 'run-1', pardevTask: 't1', branch: 'pardev/run-1/t1',
+      worktreePath: '/tmp/wt/t1',
+    });
+    const finished = db.markTaskFinished(claimed, {
+      status: 'failed', resultSummary: '', verificationSummary: 'tests failed', exitCode: 1, diffStat: '',
+    }, new Date('2026-12-01T00:00:00Z'))!;
+
+    // Cleanup is housekeeping: results count finished tasks by this timestamp.
+    db.clearTaskWorktree(task.id, new Date('2026-12-20T00:00:00Z'));
+    expect(db.getTask(task.id)).toMatchObject({ worktreePath: null, updatedAt: finished.updatedAt });
+  });
 });

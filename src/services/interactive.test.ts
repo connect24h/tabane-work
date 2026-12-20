@@ -1,8 +1,9 @@
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
-import { devNull, tmpdir } from 'node:os';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { SAFE_GIT_ARGS } from './git-safety.ts';
 import { detectInteractiveWorkers, isRepoRecentlyActive } from './interactive.ts';
 
 it('should detect all worker commands on Linux and macOS terminals', () => {
@@ -28,7 +29,7 @@ describe('isRepoRecentlyActive', () => {
     git('config', 'user.email', 'test@example.com');
     writeFileSync(join(dir, 'tracked'), 'original\n');
     git('add', 'tracked');
-    execFileSync('git', ['-C', dir, 'commit', '-m', 'Initial'], {
+    execFileSync('git', [...SAFE_GIT_ARGS, '-C', dir, 'commit', '-m', 'Initial'], {
       env: { ...process.env, GIT_AUTHOR_DATE: old.toISOString(), GIT_COMMITTER_DATE: old.toISOString() },
     });
   });
@@ -59,8 +60,7 @@ describe('isRepoRecentlyActive', () => {
     const paths = Array.from({ length: 1600 }, (_, i) => join(nested, `file-${i}`));
     for (const path of paths) writeFileSync(path, '');
     git('add', '.');
-    // Like SAFE_GIT_ARGS: the fixture repository must not run the machine's global commit hooks on 1,600 files.
-    execFileSync('git', ['-C', dir, '-c', `core.hooksPath=${devNull}`, 'commit', '-qm', 'Many tracked files'], {
+    execFileSync('git', [...SAFE_GIT_ARGS, '-C', dir, 'commit', '-qm', 'Many tracked files'], {
       env: { ...process.env, GIT_AUTHOR_DATE: old.toISOString(), GIT_COMMITTER_DATE: old.toISOString() },
     });
     git('rm', '--cached', '-qr', '.');

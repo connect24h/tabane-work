@@ -11,6 +11,7 @@ import { runCliCommand } from '../cli/main.ts';
 import { DEFAULT_AUTONOMY } from '../domain/autonomy.ts';
 import { WorkDb } from '../store/work-db.ts';
 import * as executables from './executable.ts';
+import { SAFE_GIT_ARGS } from './git-safety.ts';
 import * as limits from './limits.ts';
 import { createSiteApiServer } from './site-api.ts';
 import { createSiteClient } from './site-client.ts';
@@ -57,7 +58,7 @@ describe('site runner with the central API', () => {
   let baseUrl: string;
 
   function git(path: string, ...args: string[]): string {
-    return execFileSync('git', ['-C', path, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+    return execFileSync('git', [...SAFE_GIT_ARGS, '-C', path, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
   }
 
   function makeRepository(): string {

@@ -6,12 +6,13 @@ import { afterEach, beforeEach, expect, it } from 'vitest';
 import { DEFAULT_AUTONOMY } from '../domain/autonomy.ts';
 import { WorkDb } from '../store/work-db.ts';
 import { applyCleanup, describeCleanupItem, planCleanup } from './cleanup.ts';
+import { SAFE_GIT_ARGS } from './git-safety.ts';
 import { LOCAL_REVIEW_PATCH } from './local-runner.ts';
 
 let dir: string;
 let repo: string;
 let db: WorkDb;
-const git = (...args: string[]) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf-8' }).trim();
+const git = (...args: string[]) => execFileSync('git', [...SAFE_GIT_ARGS, '-C', repo, ...args], { encoding: 'utf-8' }).trim();
 
 beforeEach(() => {
   dir = realpathSync(mkdtempSync(join(tmpdir(), 'tabane-work-cleanup-')));
@@ -44,7 +45,7 @@ function task(status: 'done' | 'failed' | 'rejected' | 'running', branch: string
   git('worktree', 'add', '-q', '-b', branch, worktree, 'main');
   if (change === 'commit') {
     writeFileSync(join(worktree, 'tracked'), 'committed\n');
-    execFileSync('git', ['-C', worktree, 'commit', '-q', '-am', 'Worker change']);
+    execFileSync('git', [...SAFE_GIT_ARGS, '-C', worktree, 'commit', '-q', '-am', 'Worker change']);
   }
   if (change === 'dirty') writeFileSync(join(worktree, 'untracked'), 'left over\n');
   const running = db.markTaskRunning(id, {

@@ -2,19 +2,20 @@ import type { TaskRecord } from '../store/work-db.ts';
 
 export const INBOX_GROUPS = ['merge', 'approval', 'issues'] as const;
 export type InboxGroup = typeof INBOX_GROUPS[number];
+export const DEFAULT_WINDOW_DAYS = 7;
 
-export function inLastWeek(at: string, now: Date): boolean {
+export function inWindow(at: string, now: Date, days: number): boolean {
   const age = now.getTime() - Date.parse(at);
-  return age >= 0 && age <= 7 * 24 * 60 * 60 * 1000;
+  return age >= 0 && age <= days * 24 * 60 * 60 * 1000;
 }
 
-export function inboxGroup(task: TaskRecord, now: Date): InboxGroup | null {
+export function inboxGroup(task: TaskRecord, now: Date, days = DEFAULT_WINDOW_DAYS): InboxGroup | null {
   if (task.status === 'proposed') return 'approval';
   if (task.status === 'review') {
     if (task.reviewStatus === 'passed') return 'merge';
     if (task.reviewStatus === 'error' || task.reviewStatus === 'needs_fix') return 'issues';
   }
-  return task.status === 'failed' && inLastWeek(task.finishedAt ?? task.updatedAt, now) ? 'issues' : null;
+  return task.status === 'failed' && inWindow(task.finishedAt ?? task.updatedAt, now, days) ? 'issues' : null;
 }
 
 function inboxItem(task: TaskRecord, now: Date) {

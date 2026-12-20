@@ -2,8 +2,8 @@
 import type { BoardLink, BoardMode, Lang } from '../config/local-config.ts';
 import type { BudgetSummary, WorkerBudget } from '../domain/budget.ts';
 import type { BoardAction } from '../services/board-actions.ts';
-import { inboxGroup, inLastWeek } from '../services/inbox.ts';
 import type { LimitScope, LimitStop } from '../services/limits.ts';
+import { summarizeResults } from '../services/results.ts';
 import type { GoalRecord } from '../store/goals.ts';
 import type { ProjectRecord, TaskRecord } from '../store/work-db.ts';
 import { renderGoalSections } from './board-goals.ts';
@@ -508,16 +508,9 @@ function renderLimitStops(stops: readonly LimitStop[], now: Date, t: BoardMessag
 
 function renderResults(input: BoardInput, t: BoardMessages): string {
   const { projects, tasks, generatedAt: now } = input;
-  const rows = projects.map(({ id }) => {
-    const counts = { done: 0, failed: 0, rejected: 0, merge: 0, approval: 0, issues: 0 };
-    for (const task of tasks) {
-      if (task.projectId !== id) continue;
-      const group = inboxGroup(task, now);
-      if (group) counts[group] += 1;
-      if (task.status === 'failed' && group === 'issues') counts.failed += 1;
-      if ((task.status === 'done' || task.status === 'rejected') && inLastWeek(task.updatedAt, now)) counts[task.status] += 1;
-    }
-    return `<tr><th scope="row">${escapeHtml(id)}</th>${Object.values(counts).map((n) => `<td>${n}</td>`).join('')}</tr>`;
+  const rows = summarizeResults(projects, tasks, { now }).map(({ id, done, failed, rejected, waiting }) => {
+    const counts = [done, failed, rejected, waiting.merge, waiting.proposals, waiting.attention];
+    return `<tr><th scope="row">${escapeHtml(id)}</th>${counts.map((n) => `<td>${n}</td>`).join('')}</tr>`;
   });
   return `<section aria-labelledby="results-heading">
     <h2 id="results-heading">${t.resultsHeading}</h2>

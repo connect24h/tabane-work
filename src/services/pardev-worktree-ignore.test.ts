@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, truncateSync, writeFileSy
 import { devNull, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { SAFE_GIT_ARGS } from './git-safety.ts';
 import {
   MAX_UNTRACKED_BYTES, MAX_UNTRACKED_FILES, openTrustedWorktree, readWorktreeDiffStat, readWorktreePatch,
   worktreeHasChanges, type TrustedWorktree,
@@ -15,7 +16,7 @@ let base: string;
 let tree: TrustedWorktree;
 
 function git(cwd: string, ...args: string[]): string {
-  return execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf-8' }).trim();
+  return execFileSync('git', [...SAFE_GIT_ARGS, '-C', cwd, ...args], { encoding: 'utf-8' }).trim();
 }
 
 function write(root: string, file: string, content: string): void {

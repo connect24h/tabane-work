@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { WorkDb } from '../store/work-db.ts';
+import { SAFE_GIT_ARGS } from './git-safety.ts';
 import { formatReport } from './report-markdown.ts';
 import { collectReport, reportOptions } from './report.ts';
 
@@ -231,7 +232,7 @@ describe('weekly report', () => {
     const worktree = join(root, 'checkout');
     mkdirSync(root);
     execFileSync('git', ['init', '-q', repo]);
-    execFileSync('git', ['-C', repo, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+    execFileSync('git', [...SAFE_GIT_ARGS, '-C', repo, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
       'commit', '-qm', 'fixture', '--allow-empty']);
     execFileSync('git', ['-C', repo, 'worktree', 'add', '-qd', worktree]);
     writeFileSync(join(worktree, 'fixture'), 'fixture');

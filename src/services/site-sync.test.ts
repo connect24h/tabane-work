@@ -1,11 +1,12 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { devNull, tmpdir } from 'node:os';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { DEFAULT_AUTONOMY } from '../domain/autonomy.ts';
 import { WorkDb } from '../store/work-db.ts';
 import { handleSiteSync } from '../cli/site-sync-cli.ts';
+import { SAFE_GIT_ARGS } from './git-safety.ts';
 import { syncSites } from './site-sync.ts';
 
 const NOW = new Date('2026-12-11T04:00:00.000Z');
@@ -16,7 +17,7 @@ let repo: string;
 let token: string;
 
 function git(cwd: string, ...args: string[]): string {
-  return execFileSync('git', ['-C', cwd, '-c', 'user.name=Test', '-c', 'user.email=test@example.com',
+  return execFileSync('git', [...SAFE_GIT_ARGS, '-C', cwd, '-c', 'user.name=Test', '-c', 'user.email=test@example.com',
     '-c', 'commit.gpgsign=false', ...args], { encoding: 'utf8' }).trim();
 }
 
@@ -68,8 +69,7 @@ function sitePush(branch: string, commits = 1, edit?: (site: string) => void): s
     if (edit) edit(site);
     else writeFileSync(join(site, 'tracked'), `changed ${i}\n`);
     git(site, 'add', '--all');
-    // Like SAFE_GIT_ARGS: fixture commits must not run the machine's global commit hooks.
-    git(site, '-c', `core.hooksPath=${devNull}`, 'commit', '-q', '--allow-empty', '-m', `Site change ${i}`);
+    git(site, 'commit', '-q', '--allow-empty', '-m', `Site change ${i}`);
   }
   git(site, 'push', '-q', 'origin', `HEAD:refs/heads/${branch}`);
   return git(site, 'rev-parse', 'HEAD');

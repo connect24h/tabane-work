@@ -28,6 +28,7 @@ import { renderWorkBoard } from '../render/work-board.ts';
 import { handleProjectAllocate } from './allocation-cli.ts';
 import { handleGoal, handleTaskLink, parseGoalId } from './goal-cli.ts';
 import { handleInbox } from './inbox-cli.ts';
+import { handleResults } from './results-cli.ts';
 import { terminalSafe } from '../render/terminal-text.ts';
 import {
   autoApproveProposals,
@@ -119,6 +120,8 @@ Workspace commands (tabane-work):
   task approve <id> [--yes]             Show the worker prompt, then confirm (--yes without a terminal)
   task link <id> <goal-id|none>         Link a task to an active goal of its project (task add --goal <id> too)
   inbox [--json]                        Show tasks waiting for a decision and recent failures
+  results [--json] [--days 7]           Summarize project outcomes and waiting tasks
+                                       tabane-work results --json | tabane work-results publish
   goal list|add|update|close            Manage project goals: metric, baseline, target, current value, due date
   dispatch [--dry-run] [--allow-auto-scan] [--max N] [--orchestrator <cli>] [--json]
   sync [--json]                         Harvest finished pardev runs and run verification
@@ -763,6 +766,8 @@ export function runCli(argv: readonly string[], rt: CliRuntime): number {
         return handleTask(argv.slice(1), db, { cfg, rt });
       case 'inbox':
         return handleInbox(argv.slice(1), db, rt);
+      case 'results':
+        return handleResults(argv.slice(1), db, rt);
       case 'dispatch':
         return handleDispatch(argv.slice(1), db, { cfg, rt });
       case 'sync':
