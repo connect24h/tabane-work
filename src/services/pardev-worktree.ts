@@ -6,6 +6,8 @@ import {
 import { devNull, tmpdir } from 'node:os';
 import { basename, dirname, join, posix, resolve } from 'node:path';
 import { z } from 'zod';
+import { defaultStateDir } from '../config/local-config.ts';
+import { ensurePrivateDirectory } from '../store/private-state.ts';
 import type { ProjectRecord, TaskRecord } from '../store/work-db.ts';
 import { resolveExecutable } from './executable.ts';
 import { gitLfsFilterArgs, GIT_INSPECTION_ENV, MAX_GIT_OUTPUT_BYTES, MAX_GIT_OUTPUT_MIB, SAFE_GIT_ARGS } from './git-safety.ts';
@@ -160,6 +162,7 @@ function linkSharedGitFiles(snapshot: string, commonDir: string): void {
 function worktreeGitBytes(tree: TrustedWorktree, args: readonly string[], expectedStatus = 0): Buffer {
   assertTrustedWorktree(tree);
   const snapshot = mkdtempSync(join(tmpdir(), 'tabane-work-git-'));
+  let lfsStorage: string | null = null;
   try {
     for (const [name, required] of SNAPSHOT_FILES) {
       const content = readOwnRegularFile(join(tree.gitDir, name), required);
@@ -176,8 +179,10 @@ function worktreeGitBytes(tree: TrustedWorktree, args: readonly string[], expect
       '-c', `core.attributesFile=${devNull}`, ...lfs,
     ];
     if (lfs.length > 0) {
-      // A clean filter can save new LFS content. Keep it with the repository for recovery from pointer patches.
-      location.push('-c', `lfs.storage=${join(tree.commonDir, 'lfs')}`);
+      // The clean filter writes the content it hashes. Workers can write the repository's own LFS storage (and plant
+      // symlinks in it), so git-lfs gets an empty private directory that is removed with the snapshot.
+      lfsStorage = mkdtempSync(join(inspectionScratchRoot(), 'lfs-'));
+      location.push('-c', `lfs.storage=${lfsStorage}`);
     } else if (tree.attrSource) {
       location.push(`--attr-source=${tree.attrSource}`);
     }
@@ -188,7 +193,15 @@ function worktreeGitBytes(tree: TrustedWorktree, args: readonly string[], expect
     return runGit(location, args, { executable, acceptedStatuses: [expectedStatus], env });
   } finally {
     rmSync(snapshot, { recursive: true, force: true });
+    if (lfsStorage !== null) rmSync(lfsStorage, { recursive: true, force: true });
   }
+}
+
+/** On disk, not the small tmpfs: LFS files can be large. Private to tabane-work, so workers cannot plant links. */
+function inspectionScratchRoot(): string {
+  const root = join(defaultStateDir(), 'inspect');
+  ensurePrivateDirectory(root);
+  return root;
 }
 
 function worktreeGit(tree: TrustedWorktree, args: readonly string[], expectedStatus = 0): string {
