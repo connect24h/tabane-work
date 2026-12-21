@@ -25,6 +25,7 @@ describe('loadLocalConfig', () => {
     expect(cfg.manifestsDir).toBeNull();
     expect(cfg.boardLinks).toEqual([{ label: '← Usage dashboard (tabane)', href: './' }]);
     expect(cfg.boardMode).toBe('actions');
+    expect(cfg.weeklyUsageCapPercent).toBeNull();
   });
 
   it('accepts results board mode and rejects unknown values', () => {
@@ -167,6 +168,18 @@ describe('loadLocalConfig', () => {
 
     writeFileSync(file, JSON.stringify({ pace: 'fast' }));
     expect(() => loadLocalConfig(file, {})).toThrow(/pace/);
+  });
+
+  it.each([10, 50, 95])('accepts a weekly usage cap of %i percent', (weeklyUsageCapPercent) => {
+    const file = join(dir, 'config.json');
+    writeFileSync(file, JSON.stringify({ weeklyUsageCapPercent }));
+    expect(loadLocalConfig(file, {}).weeklyUsageCapPercent).toBe(weeklyUsageCapPercent);
+  });
+
+  it.each([9, 96, 50.5, '50', null])('rejects an invalid weekly usage cap of %j', (weeklyUsageCapPercent) => {
+    const file = join(dir, 'config.json');
+    writeFileSync(file, JSON.stringify({ weeklyUsageCapPercent }));
+    expect(() => loadLocalConfig(file, {})).toThrow(/weeklyUsageCapPercent/);
   });
 
   it('reads the dispatch worker policy with safe defaults', () => {

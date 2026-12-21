@@ -984,6 +984,7 @@ it.each([
   ['agy', 'codex', ['--ask-for-approval', 'never', '--sandbox', 'read-only']],
   ['agy', 'claude', ['--restricted', '--permission-mode', 'dontAsk', '--tools', 'Read,Grep,Glob']],
   ['codex', 'agy', ['--mode', 'plan', '--sandbox']],
+  ['claude', 'agy', ['--mode', 'plan', '--sandbox']],
 ] as const)('should enforce read-only review of %s by %s and preserve the diff for rework', (author, worker, flags) => {
   const { task, worktree } = prepareReviewFixture(author);
   fixtureGit('config', 'core.excludesFile', devNull);
@@ -1109,6 +1110,19 @@ it('records a clear launch failure when the external runner cannot be resolved',
     pardevRun: null, pardevTask: null, assignedWorker: null,
   });
   expect(db.countRunningTasksByProject('demo')).toBe(0);
+});
+
+it('rejects a legacy Claude implementation assignment before claiming the task', () => {
+  prepareRepo();
+  const task = addTask('demo', 'claude');
+  const plan = planDispatch(db, roomyBudget(), { now: NOW });
+  const stale = { ...plan, assignments: plan.assignments.map((item) => ({ ...item, worker: 'claude' as const })) };
+  expect(stale.assignments).toHaveLength(1);
+
+  expect(executeDispatchPlan(db, stale, {
+    orchestrator: 'test', pardevBin: 'missing-fixture-runner', pardevHome: dir, stateDir: dir, now: NOW,
+  })).toEqual([]);
+  expect(db.getTask(task.id)).toMatchObject({ status: 'ready', verificationSummary: null, assignedWorker: null });
 });
 
 it.each([false, true])('harvests auto-scan proposals only from the current run (rejected=%s)', (rejected) => {
@@ -1763,10 +1777,10 @@ it.each([
 });
 
 describe('worker policy and auto-approval', () => {
-  function addOpenTask(projectId: string, proposed = false) {
+  function addOpenTask(projectId: string, proposed = false, kind: TaskKind = 'implement') {
     return db.createTask({
       projectId, title: 'Open change', description: 'Original request',
-      kind: 'implement', category: 'feature', risk: 'medium', priority: 50,
+      kind, category: 'feature', risk: 'medium', priority: 50,
       proposed, preferredWorker: null, createdBy: 'auto-scan:codex',
     }, NOW);
   }
@@ -1791,9 +1805,9 @@ describe('worker policy and auto-approval', () => {
     expect(plan.reviewAssignments.map(({ task, worker }) => [task.id, worker])).toEqual([[codexReview.id, 'claude']]);
   });
 
-  it('should fill the preferred worker first and fall back when it is full', () => {
+  it('fills the preferred worker for design first and falls back when it is full', () => {
     addProject('demo');
-    for (let i = 0; i < 8; i++) addOpenTask('demo');
+    for (let i = 0; i < 8; i++) addOpenTask('demo', false, 'design');
     const budget = roomyBudget();
     const plan = planDispatch(db, budget, {
       now: NOW, maxDispatch: 20, allowedWorkers: claudeAndCodex, preferredWorker: 'claude',
@@ -1805,6 +1819,26 @@ describe('worker policy and auto-approval', () => {
     expect(workers.slice(0, claudeSlots)).toEqual(Array(claudeSlots).fill('claude'));
     expect(workers.slice(claudeSlots).length).toBeGreaterThan(0);
     expect(new Set(workers.slice(claudeSlots))).toEqual(new Set(['codex']));
+  });
+
+  it('ignores a configured Claude preference for implementation', () => {
+    addProject('demo');
+    const task = addOpenTask('demo');
+    const plan = planDispatch(db, roomyBudget(), { now: NOW, preferredWorker: 'claude' });
+
+    expect(plan.assignments).toMatchObject([{ task: { id: task.id }, worker: 'codex' }]);
+  });
+
+  it('leaves implementation ready while the only Codex slot is occupied by a cross-review', () => {
+    addProject('demo');
+    const legacy = taskInReview(dir, 'claude');
+    db.markReviewRunning(legacy.id, { worker: 'codex', pardevRun: 'review', pardevTask: 'r1' }, NOW);
+    const task = addTask('demo', 'claude');
+    const plan = planDispatch(db, roomyBudget(), { now: NOW, interactiveWorkers: new Set(['codex']) });
+
+    expect(plan.assignments).toEqual([]);
+    expect(plan.skippedReasons).toEqual([`task #${task.id}: no worker capacity left under dispatch caps`]);
+    expect(db.getTask(task.id)?.status).toBe('ready');
   });
 
   it('should keep a task-level worker ahead of the configured preference', () => {

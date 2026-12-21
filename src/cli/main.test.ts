@@ -217,7 +217,7 @@ describe('tabane-work CLI', () => {
     expect(res.code).toBe(0);
     const parsed = JSON.parse(res.out) as { mode: string; recommended: { worker: string } };
     expect(parsed.mode).toBe('accelerate');
-    expect(['claude', 'codex', 'agy']).toContain(parsed.recommended.worker);
+    expect(parsed.recommended.worker).toBe('codex');
   });
 
   it('shows the active pace and its source in budget output', () => {
@@ -232,6 +232,41 @@ describe('tabane-work CLI', () => {
     vi.stubEnv('TABANE_WORK_PACE', 'conserve');
     expect(budget()).toMatchObject({ pace: 'conserve', paceSource: 'env' });
     expect(exec(['budget']).out.split('\n')[0]).toBe('pace: conserve (env): dispatch starts no new tasks');
+  });
+
+  it('reports the configured cap and skips dispatch for a worker at the cap', () => {
+    const file = join(dir, 'config.json');
+    const status: TabaneStatusOutput = {
+      ...MOCK_STATUS,
+      windows: MOCK_STATUS.windows.map((window) => window.source === 'codex'
+        ? { ...window, usedPercent: 50, resetsAt: '2026-12-05T20:00:00.000Z' } : window),
+    };
+    const overrides = { readStatus: () => status };
+    const budget = () => JSON.parse(exec(['budget', '--json'], overrides).out);
+    const dispatch = () => JSON.parse(exec(['dispatch', '--dry-run', '--json'], overrides).out).plan;
+    exec(['project', 'add', '--id', 'demo', '--repo', gitRepo()]);
+    exec(['task', 'add', '--project', 'demo', '--title', 'Wait for weekly quota']);
+    expect(budget()).toMatchObject({ weeklyUsageCapPercent: null, recommended: { worker: 'codex' } });
+    expect(dispatch().assignments).toMatchObject([{ worker: 'codex' }]);
+
+    writeFileSync(file, JSON.stringify({ pace: 'turbo', weeklyUsageCapPercent: 50 }));
+    expect(exec(['budget'], overrides).out.split('\n')).toContain('weekly cap: 50% (config)');
+    expect(budget()).toMatchObject({
+      weeklyUsageCapPercent: 50, recommended: null,
+      workers: { codex: { targetPercent: 50, blocked: true, recommendedConcurrency: 0 }, claude: { blocked: false } },
+    });
+    expect(dispatch()).toMatchObject({
+      assignments: [], skippedReasons: ['task #1: no worker capacity left under dispatch caps'],
+    });
+  });
+
+  it('accepts a Claude task preference and dispatches the implementation to Codex', () => {
+    exec(['project', 'add', '--id', 'demo', '--repo', gitRepo()]);
+    const added = exec(['task', 'add', '--project', 'demo', '--title', 'Implement change', '--worker', 'claude', '--json']);
+    expect(JSON.parse(added.out)).toMatchObject({ preferredWorker: 'claude' });
+
+    const dryRun = exec(['dispatch', '--dry-run', '--json']);
+    expect(JSON.parse(dryRun.out).plan.assignments).toMatchObject([{ task: { id: 1 }, worker: 'codex' }]);
   });
 
   it('rejects an unknown TABANE_WORK_PACE instead of ignoring it', () => {

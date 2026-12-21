@@ -10,6 +10,7 @@ import {
 } from '../domain/autonomy.ts';
 import {
   isReadOnlyTaskKind,
+  isWorkerEligibleForKind,
   selectCrossReviewer,
   selectWorker,
   WORKER_NAMES,
@@ -234,15 +235,15 @@ function planAutoScans(state: PlanningState, limit: number): (readonly [string, 
   return scans;
 }
 
-/** Tries the task's own worker or the configured preference alone, then any worker with room. */
+/** Tries the task or config preference first when eligible, then any eligible worker with room. */
 function pickWorker(state: PlanningState, budget: BudgetSummary, kind: TaskKind, taskWorker: WorkerName | null) {
   const preferred = taskWorker ?? state.options.preferredWorker ?? null;
-  if (preferred) {
+  if (preferred && isWorkerEligibleForKind(preferred, kind)) {
     const others = new Set(WORKER_NAMES.filter((name) => name !== preferred));
     const picked = selectWorker(budget, kind, preferred, others);
     if (picked) return picked;
   }
-  return selectWorker(budget, kind, taskWorker);
+  return selectWorker(budget, kind);
 }
 
 /** Moves every proposal of an enabled project to ready; returns the approved task ids. */

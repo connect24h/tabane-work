@@ -196,6 +196,9 @@ Use the [example config](examples/config.example.json) in `~/.config/tabane-work
   `"turbo"` paces the same way but stops at 90% of each weekly quota, leaving 10%. The 5-hour limits stay the same.
   `"conserve"` keeps `dispatch` from starting new tasks and automatic scans. Cross-reviews of finished
   implementations still run, and `sync` and `board` work as usual.
+- `weeklyUsageCapPercent` sets an optional weekly cap for local dispatch. It accepts an integer from 10 to 95.
+  The weekly pacing target and hard stop each use the lower of this cap and the selected pace's value.
+  A worker at the hard stop waits for its quota to reset before starting more work.
 - `boardOutputPath` and `boardLinks`: where `board` writes the HTML, and up to six relative or HTTPS links in its header.
 - `limits`: when the backlog or the disk reaches a limit, dispatch stops starting new work. Omitted keys use the defaults, and `0` or a negative value turns a limit off.
   - `maxProposedPerProject` (default `5`): no auto-scan of a project with this many proposals awaiting approval.
@@ -215,6 +218,7 @@ Use the [example config](examples/config.example.json) in `~/.config/tabane-work
 - `autoApprove`: `true` approves every proposal of an enabled project at each `dispatch`, without that review. Off by default.
 - `workers`, `preferredWorker` and `interactiveCap`: the workers `dispatch` may use, the one it fills first, and
   `false` to stop limiting a worker that is open in a terminal to one automatic task.
+  Local `implement` tasks always use Codex, which can run tests. Preferences for Claude or agy are ignored for these tasks.
 
 Environment variables override these defaults:
 
@@ -233,6 +237,7 @@ Environment variables override these defaults:
 
 `budget` prints the active pace and its source (`default`, `config` or `env`), and `budget --json` and
 `dispatch --json` include them as `pace` and `paceSource`.
+`budget` also prints the weekly cap when configured. `budget --json` includes `weeklyUsageCapPercent`, which is `null` when omitted from the config.
 The state directory holds the database, the default board and the prompts sent to workers.
 The built-in runner, like an external `pardev`, keeps run metadata, worker output and worktree checkouts under `PARDEV_HOME`.
 tabane-work creates both directories with mode 0700, and refuses either one if another user owns it or it is group- or world-writable without the sticky bit.

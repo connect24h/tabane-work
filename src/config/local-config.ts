@@ -96,6 +96,7 @@ const localConfigSchema = z.object({
   workerAccounts: z.partialRecord(z.enum(WORKER_NAMES), z.string().regex(/^[a-z0-9][a-z0-9-]{0,31}$/)).optional(),
   limits: limitsSchema.optional(),
   pace: z.enum(PACES).optional(),
+  weeklyUsageCapPercent: z.number().int().min(10).max(95).optional(),
   autoApprove: z.boolean().default(false),
   workers: z.array(z.enum(WORKER_NAMES)).min(1)
     .refine((list) => new Set(list).size === list.length, 'Expected each worker once').optional(),
@@ -128,6 +129,8 @@ export interface LocalConfig {
   /** Pace of automatic dispatch; TABANE_WORK_PACE overrides the config file. */
   readonly pace: Pace;
   readonly paceSource: PaceSource;
+  /** Optional ceiling on both the weekly pacing target and hard stop. */
+  readonly weeklyUsageCapPercent: number | null;
   /** Approve every proposal of an enabled project at each dispatch, without waiting for a person. */
   readonly autoApprove: boolean;
   /** Workers that dispatch may use; null allows all. */
@@ -211,6 +214,7 @@ export function loadLocalConfig(
     ...(parsed.agyModel === undefined ? {} : { agyModel: parsed.agyModel }),
     ...(parsed.workerAccounts === undefined ? {} : { workerAccounts: parsed.workerAccounts }),
     ...pace,
+    weeklyUsageCapPercent: parsed.weeklyUsageCapPercent ?? null,
     autoApprove: parsed.autoApprove,
     workers: parsed.workers ?? null,
     preferredWorker: parsed.preferredWorker ?? null,

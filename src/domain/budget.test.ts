@@ -360,10 +360,10 @@ describe('evaluateBudget', () => {
   });
 
   it.each([
-    { scenario: 'is blocked', usedPercent: 95, elapsed: 0.95, blocked: true, slack: 0 },
-    { scenario: 'is near its weekly cap', usedPercent: 90, elapsed: 0.95, blocked: false, slack: 5 },
-    { scenario: 'has no slack', usedPercent: 40, elapsed: 0.25, blocked: false, slack: 0 },
-  ])('should route implementation to Claude when Codex $scenario', ({ usedPercent, elapsed, blocked, slack }) => {
+    { scenario: 'is blocked', usedPercent: 95, elapsed: 0.95, blocked: true, slack: 0, worker: null },
+    { scenario: 'is near its weekly cap', usedPercent: 90, elapsed: 0.95, blocked: false, slack: 5, worker: 'codex' },
+    { scenario: 'has no slack', usedPercent: 40, elapsed: 0.25, blocked: false, slack: 0, worker: 'codex' },
+  ])('selects $worker for implementation when Codex $scenario', ({ usedPercent, elapsed, blocked, slack, worker }) => {
     const status = sampleStatus();
     const windows = status.windows
       .filter((window) => window.source !== 'agy')
@@ -371,10 +371,10 @@ describe('evaluateBudget', () => {
     const budget = evaluateBudget({ ...status, windows }, NOW);
 
     expect(budget.workers.codex).toMatchObject({ blocked, slack });
-    expect(selectWorker(budget, 'implement')?.worker).toBe('claude');
+    expect(selectWorker(budget, 'implement', 'claude')?.worker ?? null).toBe(worker);
   });
 
-  describe('implement excludes agy', () => {
+  describe('implement excludes Claude and agy', () => {
     const urgentAgyStatus = (codexUsedPercent: number, claudeUsedPercent: number): TabaneStatusOutput => {
       const status = sampleStatus();
       const windows = status.windows.map((window) => {
@@ -388,12 +388,11 @@ describe('evaluateBudget', () => {
       return { ...status, windows };
     };
 
-    it('should fall back to Claude rather than an urgent, preferred agy when Codex is blocked', () => {
-      const budget = evaluateBudget(urgentAgyStatus(95, 40), NOW);
+    it('chooses Codex even when the preferred agy worker has an urgent window', () => {
+      const budget = evaluateBudget(urgentAgyStatus(40, 40), NOW);
 
-      expect(budget.workers.codex.blocked).toBe(true);
       expect(budget.workers.agy.fiveHourUrgency).toBe(true);
-      expect(selectWorker(budget, 'implement', 'agy')?.worker).toBe('claude');
+      expect(selectWorker(budget, 'implement', 'agy')?.worker).toBe('codex');
     });
 
     it('should return null for implementation when only agy is available', () => {
@@ -435,6 +434,14 @@ describe('budgetPolicyForPace', () => {
   it('caps the weekly target and hard stop at 90% for turbo and leaves the rest unchanged', () => {
     expect(budgetPolicyForPace('turbo')).toEqual({
       ...DEFAULT_BUDGET_POLICY, weeklyTargetPercent: 90, weeklyHardStop: 90,
+    });
+  });
+
+  it.each([
+    ['normal', 50, 50], ['conserve', 10, 10], ['turbo', 50, 50], ['turbo', 95, 90],
+  ] as const)('applies a %s pace with a %i percent config cap as %i percent', (pace, cap, expected) => {
+    expect(budgetPolicyForPace(pace, cap)).toEqual({
+      ...budgetPolicyForPace(pace), weeklyTargetPercent: expected, weeklyHardStop: expected,
     });
   });
 

@@ -74,8 +74,14 @@ export const TURBO_BUDGET_POLICY: BudgetPolicy = {
   weeklyHardStop: 90,
 };
 
-export function budgetPolicyForPace(pace: Pace): BudgetPolicy {
-  return pace === 'turbo' ? TURBO_BUDGET_POLICY : DEFAULT_BUDGET_POLICY;
+export function budgetPolicyForPace(pace: Pace, weeklyUsageCapPercent: number | null = null): BudgetPolicy {
+  const policy = pace === 'turbo' ? TURBO_BUDGET_POLICY : DEFAULT_BUDGET_POLICY;
+  if (weeklyUsageCapPercent === null) return policy;
+  return {
+    ...policy,
+    weeklyTargetPercent: Math.min(policy.weeklyTargetPercent, weeklyUsageCapPercent),
+    weeklyHardStop: Math.min(policy.weeklyHardStop, weeklyUsageCapPercent),
+  };
 }
 
 export interface WorkerBudget {
@@ -120,10 +126,13 @@ const ROLE_AFFINITY: Readonly<Record<TaskKind, Readonly<Record<WorkerName, numbe
 
 const NEAR_CAP_USED_PERCENT = 90;
 const ROLE_AFFINITY_WEIGHT = 25;
-// Keep the implementation role fit ahead of differences in slack for Codex with quota to spare.
 const CODEX_IMPLEMENT_AFFINITY_WEIGHT = 125;
-// agy is a research/verification/review role, so implementation goes only to Codex or Claude.
-const IMPLEMENT_EXCLUDED_WORKERS: ReadonlySet<WorkerName> = new Set<WorkerName>(['agy']);
+// Claude workers have no shell, so they propose, design and review. Codex implements and can run tests.
+const IMPLEMENT_EXCLUDED_WORKERS: ReadonlySet<WorkerName> = new Set<WorkerName>(['agy', 'claude']);
+
+export function isWorkerEligibleForKind(worker: WorkerName, kind: TaskKind): boolean {
+  return kind !== 'implement' || !IMPLEMENT_EXCLUDED_WORKERS.has(worker);
+}
 
 function round1(value: number): number {
   return Math.round(value * 10) / 10;
@@ -357,7 +366,7 @@ export function selectWorker(
   excludeWorkers?: ReadonlySet<WorkerName>,
 ): WorkerSelection | null {
   const candidates = WORKER_NAMES.map((name) => budget.workers[name]).filter(
-    (w) => !excludeWorkers?.has(w.worker) && !(kind === 'implement' && IMPLEMENT_EXCLUDED_WORKERS.has(w.worker)) &&
+    (w) => !excludeWorkers?.has(w.worker) && isWorkerEligibleForKind(w.worker, kind) &&
       !w.blocked && (w.slack > 0 || w.fiveHourUrgency || (w.usedPercent ?? 0) < NEAR_CAP_USED_PERCENT),
   );
   if (candidates.length === 0) return null;

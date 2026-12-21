@@ -151,7 +151,7 @@ function writeOut(rt: CliRuntime, data: unknown, json: boolean, text: string): v
 }
 
 function evaluatePacedBudget(status: Parameters<typeof evaluateBudget>[0], now: Date, cfg: LocalConfig): BudgetSummary {
-  return evaluateBudget(status, now, budgetPolicyForPace(cfg.pace));
+  return evaluateBudget(status, now, budgetPolicyForPace(cfg.pace, cfg.weeklyUsageCapPercent));
 }
 
 function handleBudget(args: readonly string[], { cfg, rt }: ProjectCliContext): number {
@@ -170,11 +170,13 @@ function handleBudget(args: readonly string[], { cfg, rt }: ProjectCliContext): 
   const kind = asEnum(values.kind, TASK_KINDS, 'implement');
   const recommended = selectWorker(budget, kind, asOptWorker(values.preferred));
   const payload = {
-    ...budget, pace: cfg.pace, paceSource: cfg.paceSource, taskKind: kind, recommended, failures: status.failures,
+    ...budget, pace: cfg.pace, paceSource: cfg.paceSource, weeklyUsageCapPercent: cfg.weeklyUsageCapPercent,
+    taskKind: kind, recommended, failures: status.failures,
   };
 
   const lines = [
     `pace: ${cfg.pace} (${cfg.paceSource})${cfg.pace === 'conserve' ? ': dispatch starts no new tasks' : ''}`,
+    ...(cfg.weeklyUsageCapPercent === null ? [] : [`weekly cap: ${cfg.weeklyUsageCapPercent}% (config)`]),
     `mode: ${budget.mode} | totalSlack: ${budget.totalSlack}% | totalConcurrency: ${budget.totalConcurrency}`,
     ...WORKER_NAMES.map((name) => {
       const w = budget.workers[name];
@@ -182,7 +184,7 @@ function handleBudget(args: readonly string[], { cfg, rt }: ProjectCliContext): 
       const fiveH = w.fiveHourUsedPercent === null ? '' : ` | 5h:${w.fiveHourUsedPercent}%`;
       return `  ${name.padEnd(7)} used:${used.padEnd(6)} target:${w.targetPercent}% slack:${w.slack}% conc:${w.recommendedConcurrency}${fiveH} (${w.reason})`;
     }),
-    `recommended(${kind}): ${recommended ? `${recommended.worker} [${recommended.reason}]` : 'none (all blocked)'}`,
+    `recommended(${kind}): ${recommended ? `${recommended.worker} [${recommended.reason}]` : 'none (no eligible worker)'}`,
     ...status.failures,
   ];
   writeOut(rt, payload, Boolean(values.json), lines.join('\n'));

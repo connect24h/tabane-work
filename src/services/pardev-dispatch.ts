@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { join, resolve, sep } from 'node:path';
-import { isReadOnlyTaskKind, selectWorker, type BudgetSummary, type WorkerName } from '../domain/budget.ts';
+import { isReadOnlyTaskKind, isWorkerEligibleForKind, selectWorker, type BudgetSummary, type WorkerName } from '../domain/budget.ts';
 import { defaultStateDir, type Lang } from '../config/local-config.ts';
 import { ensurePrivateDirectory } from '../store/private-state.ts';
 import type { TaskRecord, WorkDb } from '../store/work-db.ts';
@@ -109,6 +109,7 @@ type ImplementationInput = LauncherInput & { readonly prompt?: string };
 function tryLaunchImplementation(
   db: WorkDb, item: ImplementationInput, ctx: LaunchContext, onUnclaimed?: () => void,
 ): ExecutedTask | null {
+  if (!isWorkerEligibleForKind(item.worker, item.task.kind)) return null;
   const claim = { worker: item.worker, orchestrator: ctx.orchestrator, pardevRun: ctx.runId, pardevTask: `t${item.task.id}` };
   // Another dispatcher may have planned the same task or slot. Only the one that claims it launches a worker.
   if (!db.claimTask(item.task.id, claim, ctx.now)) {
