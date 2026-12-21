@@ -13,7 +13,9 @@ import type { DispatchPlan, PlannedAssignment } from './dispatcher.ts';
 import {
   implementationBase, latestReviewBase, openTrustedWorktree, readMetadata, readWorktreePatch, resolveBaseCommit,
 } from './pardev-worktree.ts';
-import { LOCAL_REVIEW_PATCH, startLocalWorker } from './local-runner.ts';
+import {
+  CLAUDE_SANDBOX_SETTINGS, claudeWorkerArgs, LOCAL_REVIEW_PATCH, localWorkerEnv, startLocalWorker,
+} from './local-runner.ts';
 import { ExecutableNotFoundError, resolveExecutable } from './executable.ts';
 import { SAFE_GIT_ARGS } from './git-safety.ts';
 import { checkoutRoot, externalCheckoutRoot } from './limits.ts';
@@ -144,8 +146,8 @@ function launchImplementation(
   const { project, task, worker } = item;
   const safeItem = { ...item, project: { ...project, repoPath: db.validateRepoPath(project.repoPath) } };
   const slug = `t${task.id}`;
-  const env: NodeJS.ProcessEnv = { ...process.env, PARDEV_HOME: ctx.pardevHome };
-  delete env.PARDEV_AGY_YOLO;
+  const readOnly = project.autonomy.edit_worktree !== 'auto' || isReadOnlyTaskKind(task.kind);
+  const env = implementationEnvironment(worker, ctx, slug, readOnly);
 
   let base: string;
   let patchPath: string | undefined;
@@ -164,8 +166,7 @@ function launchImplementation(
 
   const prompt = item.prompt ?? buildTaskPrompt(project, task, ctx.lang);
   const result = startPardev(safeItem, ctx, {
-    slug, base, prompt, env,
-    readOnly: project.autonomy.edit_worktree !== 'auto' || isReadOnlyTaskKind(task.kind),
+    slug, base, prompt, env, readOnly,
     ...(patchPath === undefined ? {} : { patchPath }),
   });
   try {
@@ -341,6 +342,18 @@ function writeArtifact(ctx: LaunchContext, name: string, content: string, mode =
   const path = join(ctx.artifactDir, name);
   writeFileSync(path, content, { flag: 'wx', mode });
   return path;
+}
+
+/** The external runner splits PARDEV_CLAUDE_ARGS on spaces, so the sandbox settings travel as a file. */
+function implementationEnvironment(
+  worker: WorkerName, ctx: LaunchContext, slug: string, readOnly: boolean,
+): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env, PARDEV_HOME: ctx.pardevHome };
+  delete env.PARDEV_AGY_YOLO;
+  if (worker !== 'claude' || ctx.pardevBin === undefined) return env;
+  const settings = writeArtifact(ctx, `${slug}-claude-settings.json`, CLAUDE_SANDBOX_SETTINGS);
+  if (/\s/.test(settings)) throw new Error('Claude sandbox settings path must not contain whitespace.');
+  return { ...localWorkerEnv(worker, env), PARDEV_CLAUDE_ARGS: claudeWorkerArgs(readOnly, settings).join(' ') };
 }
 
 function reviewEnvironment(worker: WorkerName, ctx: LaunchContext, slug: string): NodeJS.ProcessEnv {

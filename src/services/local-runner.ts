@@ -99,13 +99,28 @@ function launchChild(script: string, metadata: string): void {
 }
 
 // Bash runs only inside the Claude Code sandbox: writes stay in the checkout, the network is closed,
-// and a missing sandbox stops the command instead of running it unsandboxed.
-const CLAUDE_SANDBOX_SETTINGS = JSON.stringify({
+// credential folders cannot be read, and a missing sandbox stops the command instead of running it unsandboxed.
+export const CLAUDE_SANDBOX_SETTINGS = JSON.stringify({
   sandbox: {
     enabled: true, autoAllowBashIfSandboxed: true, allowUnsandboxedCommands: false, failIfUnavailable: true,
     network: { allowedDomains: [], strictAllowlist: true },
+    filesystem: {
+      denyRead: ['~/.ssh', '~/.gnupg', '~/.aws', '~/.config', '~/.codex', '~/.gemini', '~/.claude', '~/.local/share/claude'],
+    },
   },
 });
+
+/**
+ * Claude permissions shared by the local and the external runner. Settings from the repository under work
+ * are not read, so a checked-in .claude/settings.json cannot widen the tools or the sandbox.
+ */
+export function claudeWorkerArgs(readOnly: boolean, settings: string): readonly string[] {
+  return [
+    '--restricted', '--setting-sources', 'user', '--permission-mode', readOnly ? 'dontAsk' : 'acceptEdits',
+    '--tools', readOnly ? 'Read,Grep,Glob' : 'Read,Grep,Glob,Edit,Write,Bash',
+    ...(readOnly ? [] : ['--settings', settings]),
+  ];
+}
 const CLAUDE_SANDBOX_BIN_ENV = 'TABANE_WORK_CLAUDE_SANDBOX_BIN';
 
 /** Puts an optional directory with the sandbox's bubblewrap ahead of PATH, for Claude only. */
@@ -129,9 +144,7 @@ export function localWorkerArgs(worker: WorkerName, readOnly: boolean, agyModel?
       ];
     case 'claude':
       return [
-        '--print', '--restricted', '--strict-mcp-config', '--permission-mode', readOnly ? 'dontAsk' : 'acceptEdits',
-        '--tools', readOnly ? 'Read,Grep,Glob' : 'Read,Grep,Glob,Edit,Write,Bash',
-        ...(readOnly ? [] : ['--settings', CLAUDE_SANDBOX_SETTINGS]),
+        '--print', '--strict-mcp-config', ...claudeWorkerArgs(readOnly, CLAUDE_SANDBOX_SETTINGS),
       ];
     case 'agy':
       return [

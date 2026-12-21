@@ -965,6 +965,8 @@ function fakePardev() {
   writeFileSync(fake, [
     '#!/usr/bin/env bash', 'set -eu', 'meta="$PARDEV_HOME/$3/$4"', 'mkdir -p "$meta"',
     'printf "%s" "${PARDEV_AGY_YOLO-unset}" > "$meta/yolo"',
+    'printf "%s" "${PARDEV_CLAUDE_ARGS-unset}" > "$meta/claude-args"',
+    'printf "%s" "$PATH" > "$meta/path"',
     'printf "%s" "$5" > "$meta/worker"',
     'printf "%s" "$7" > "$meta/base"',
     'worktree="$PARDEV_HOME/worktree-$4"', 'git -C "$2" worktree add -q --detach "$worktree" "$7"',
@@ -980,6 +982,30 @@ function fakePardev() {
   ].join('\n'), { mode: 0o700 });
   return { cli, fake };
 }
+
+it('starts an external Claude implementation inside the Bash sandbox', () => {
+  prepareRepo();
+  const task = addTask('demo', 'claude');
+  const { fake } = fakePardev();
+  vi.stubEnv('PARDEV_CLAUDE_ARGS', '--permission-mode bypassPermissions');
+  vi.stubEnv('TABANE_WORK_CLAUDE_SANDBOX_BIN', '/tmp/fixture-sandbox-bin');
+  const plan = planDispatch(db, roomyBudget(), { now: NOW });
+  expect(plan.assignments).toMatchObject([{ task: { id: task.id }, worker: 'claude' }]);
+  const [started] = executeDispatchPlan(db, plan, {
+    orchestrator: 'test', pardevBin: fake, pardevHome: dir, stateDir: dir, now: NOW,
+  });
+  const meta = join(dir, started!.pardevRun, started!.pardevTask);
+  const args = readFileSync(join(meta, 'claude-args'), 'utf-8').split(' ');
+  expect(args).not.toContain('bypassPermissions');
+  expect(args).toEqual(expect.arrayContaining(['--restricted', '--setting-sources', 'user', 'acceptEdits']));
+  expect(args[args.indexOf('--tools') + 1]).toBe('Read,Grep,Glob,Edit,Write,Bash');
+  const settings = JSON.parse(readFileSync(args[args.indexOf('--settings') + 1]!, 'utf-8')) as {
+    sandbox: { allowUnsandboxedCommands: boolean; failIfUnavailable: boolean; filesystem: { denyRead: string[] } };
+  };
+  expect(settings.sandbox).toMatchObject({ allowUnsandboxedCommands: false, failIfUnavailable: true });
+  expect(settings.sandbox.filesystem.denyRead).toContain('~/.ssh');
+  expect(readFileSync(join(meta, 'path'), 'utf-8').startsWith('/tmp/fixture-sandbox-bin:')).toBe(true);
+});
 
 it('prepares sibling copies in separate external run directories before runner setup', () => {
   const repo = join(dir, 'repo');

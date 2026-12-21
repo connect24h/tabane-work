@@ -137,6 +137,7 @@ it('gives the Claude implementer Bash only together with a closed sandbox', () =
   const writer = localWorkerArgs('claude', false);
   expect(reader[reader.indexOf('--tools') + 1]).not.toContain('Bash');
   expect(reader).not.toContain('--settings');
+  expect(writer[writer.indexOf('--setting-sources') + 1]).toBe('user');
   expect(writer[writer.indexOf('--tools') + 1]).toContain('Bash');
   const settings = JSON.parse(writer[writer.indexOf('--settings') + 1]!) as { sandbox: Record<string, unknown> };
   expect(settings.sandbox).toMatchObject({
