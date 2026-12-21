@@ -135,15 +135,17 @@ export function localWorkerEnv(worker: WorkerName, env: NodeJS.ProcessEnv = proc
   return { ...env, PATH: env.PATH ? `${bin}${delimiter}${env.PATH}` : bin };
 }
 
-// agy reads its prompt only from --print (standard input needs stream-json), so the text replaces this value.
+// agy reads its prompt only from --print (standard input needs stream-json). The task stays in its private
+// file, because a command line is visible to every local user; agy gets the path and read access to it.
 const AGY_PROMPT_PLACEHOLDER = 'Follow the task provided on standard input.';
-// Linux caps one command-line argument at 128 KiB.
-const MAX_AGY_PROMPT_BYTES = 120_000;
 
-/** Puts the prompt text into agy's --print value. Other workers keep reading it from standard input. */
-export function withAgyPrompt(args: readonly string[], prompt: string): readonly string[] {
-  if (Buffer.byteLength(prompt) > MAX_AGY_PROMPT_BYTES) throw new Error('Prompt is too long for the agy command line.');
-  return args.map((arg) => arg === AGY_PROMPT_PLACEHOLDER ? prompt : arg);
+/** Points agy's --print at the private prompt file. Other workers keep reading the prompt from standard input. */
+export function withAgyPromptFile(args: readonly string[], promptPath: string): readonly string[] {
+  const instruction = `Read the task file ${promptPath} first. It is your whole task; follow it exactly.`;
+  return [
+    '--add-dir', dirname(promptPath),
+    ...args.map((arg) => arg === AGY_PROMPT_PLACEHOLDER ? instruction : arg),
+  ];
 }
 
 // Named on every run so a model change in the Codex config file cannot stop the workers.
@@ -184,7 +186,7 @@ export function handleLocalWorker(argv: readonly string[]): boolean {
     const prompt = readFileSync(job.promptPath);
     const baseArgs = localWorkerArgs(job.worker, job.readOnly, job.agyModel);
     const agy = job.worker === 'agy';
-    const result = spawnSync(resolveExecutable(job.worker), [...(agy ? withAgyPrompt(baseArgs, prompt.toString('utf-8')) : baseArgs)], {
+    const result = spawnSync(resolveExecutable(job.worker), [...(agy ? withAgyPromptFile(baseArgs, job.promptPath) : baseArgs)], {
       cwd: job.worktree,
       env: localWorkerEnv(job.worker),
       input: agy ? '' : prompt,
