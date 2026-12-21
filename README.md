@@ -197,7 +197,7 @@ Use the [example config](examples/config.example.json) in `~/.config/tabane-work
   `"conserve"` keeps `dispatch` from starting new tasks and automatic scans. Cross-reviews of finished
   implementations still run, and `sync` and `board` work as usual.
 - `weeklyUsageCapPercent` sets an optional weekly cap for local dispatch. It accepts an integer from 10 to 95.
-  The weekly pacing target and hard stop each use the lower of this cap and the selected pace's value.
+  The weekly hard stop uses the lower of this cap and the selected pace's value; pacing toward the pace's target is unchanged.
   A worker at the hard stop waits for its quota to reset before starting more work.
 - `boardOutputPath` and `boardLinks`: where `board` writes the HTML, and up to six relative or HTTPS links in its header.
 - `limits`: when the backlog or the disk reaches a limit, dispatch stops starting new work. Omitted keys use the defaults, and `0` or a negative value turns a limit off.

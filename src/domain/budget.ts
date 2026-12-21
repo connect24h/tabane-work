@@ -79,7 +79,7 @@ export function budgetPolicyForPace(pace: Pace, weeklyUsageCapPercent: number | 
   if (weeklyUsageCapPercent === null) return policy;
   return {
     ...policy,
-    weeklyTargetPercent: Math.min(policy.weeklyTargetPercent, weeklyUsageCapPercent),
+    // The cap only stops new work; pacing toward the pace's target is unchanged until then.
     weeklyHardStop: Math.min(policy.weeklyHardStop, weeklyUsageCapPercent),
   };
 }

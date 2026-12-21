@@ -441,7 +441,7 @@ describe('budgetPolicyForPace', () => {
     ['normal', 50, 50], ['conserve', 10, 10], ['turbo', 50, 50], ['turbo', 95, 90],
   ] as const)('applies a %s pace with a %i percent config cap as %i percent', (pace, cap, expected) => {
     expect(budgetPolicyForPace(pace, cap)).toEqual({
-      ...budgetPolicyForPace(pace), weeklyTargetPercent: expected, weeklyHardStop: expected,
+      ...budgetPolicyForPace(pace), weeklyHardStop: expected,
     });
   });
 

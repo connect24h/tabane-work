@@ -253,7 +253,7 @@ describe('tabane-work CLI', () => {
     expect(exec(['budget'], overrides).out.split('\n')).toContain('weekly cap: 50% (config)');
     expect(budget()).toMatchObject({
       weeklyUsageCapPercent: 50, recommended: null,
-      workers: { codex: { targetPercent: 50, blocked: true, recommendedConcurrency: 0 }, claude: { blocked: false } },
+      workers: { codex: { blocked: true, recommendedConcurrency: 0 }, claude: { blocked: false } },
     });
     expect(dispatch()).toMatchObject({
       assignments: [], skippedReasons: ['task #1: no worker capacity left under dispatch caps'],
