@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { devNull, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
@@ -169,10 +169,15 @@ it('points agy at its private prompt file instead of putting the task on the com
     writeFileSync(join(bin, 'agy'), '#!/bin/bash\nprintf "%s\\n" "$@"', { mode: 0o700 });
     vi.stubEnv('PATH', bin);
     handleLocalWorker(['__tabane-work-run', dir]);
-    const argv = readFileSync(join(dir, 'result.md'), 'utf-8');
-    expect(argv).not.toContain('fixture secret-free review task');
-    expect(argv).toContain(`--add-dir\n${dir}\n`);
-    expect(argv).toContain(`Read the task file ${promptPath} first.`);
+    const argv = readFileSync(join(dir, 'result.md'), 'utf-8').split('\n');
+    expect(argv.join('\n')).not.toContain('fixture secret-free review task');
+    // Only a fresh directory holding the copied prompt is opened, never the prompt's own directory.
+    const opened = argv[argv.indexOf('--add-dir') + 1]!;
+    expect(opened).not.toBe(dir);
+    expect(opened.startsWith(join(dir, 'agy-prompt-'))).toBe(true);
+    expect(readdirSync(opened)).toEqual(['prompt.md']);
+    expect(readFileSync(join(opened, 'prompt.md'), 'utf-8')).toBe('fixture secret-free review task');
+    expect(argv.join('\n')).toContain(`Read the task file ${join(opened, 'prompt.md')} first.`);
   } finally {
     vi.unstubAllEnvs();
     rmSync(dir, { recursive: true, force: true });

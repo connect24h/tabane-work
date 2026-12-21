@@ -1,5 +1,5 @@
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { constants, copyFileSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { constants, copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path';
 import { z } from 'zod';
 import { WORKER_NAMES, type WorkerName } from '../domain/budget.ts';
@@ -139,6 +139,17 @@ export function localWorkerEnv(worker: WorkerName, env: NodeJS.ProcessEnv = proc
 // file, because a command line is visible to every local user; agy gets the path and read access to it.
 const AGY_PROMPT_PLACEHOLDER = 'Follow the task provided on standard input.';
 
+/**
+ * Copies the prompt into a new directory of its own, so --add-dir opens only that file and not the
+ * run's shared artifact directory, which holds other tasks' prompts, patches and sandbox settings.
+ */
+function privatePromptCopy(metadata: string, prompt: Buffer): string {
+  const dir = mkdtempSync(join(metadata, 'agy-prompt-'));
+  const path = join(dir, 'prompt.md');
+  writeFileSync(path, prompt, { flag: 'wx', mode: 0o600 });
+  return path;
+}
+
 /** Points agy's --print at the private prompt file. Other workers keep reading the prompt from standard input. */
 export function withAgyPromptFile(args: readonly string[], promptPath: string): readonly string[] {
   const instruction = `Read the task file ${promptPath} first. It is your whole task; follow it exactly.`;
@@ -186,7 +197,8 @@ export function handleLocalWorker(argv: readonly string[]): boolean {
     const prompt = readFileSync(job.promptPath);
     const baseArgs = localWorkerArgs(job.worker, job.readOnly, job.agyModel);
     const agy = job.worker === 'agy';
-    const result = spawnSync(resolveExecutable(job.worker), [...(agy ? withAgyPromptFile(baseArgs, job.promptPath) : baseArgs)], {
+    const args = agy ? withAgyPromptFile(baseArgs, privatePromptCopy(metadata, prompt)) : baseArgs;
+    const result = spawnSync(resolveExecutable(job.worker), [...args], {
       cwd: job.worktree,
       env: localWorkerEnv(job.worker),
       input: agy ? '' : prompt,
