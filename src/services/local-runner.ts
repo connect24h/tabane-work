@@ -1,6 +1,6 @@
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { constants, copyFileSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
-import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path';
 import { z } from 'zod';
 import { WORKER_NAMES, type WorkerName } from '../domain/budget.ts';
 import { ExecutableNotFoundError, resolveExecutable } from './executable.ts';
@@ -98,6 +98,24 @@ function launchChild(script: string, metadata: string): void {
   }
 }
 
+// Bash runs only inside the Claude Code sandbox: writes stay in the checkout, the network is closed,
+// and a missing sandbox stops the command instead of running it unsandboxed.
+const CLAUDE_SANDBOX_SETTINGS = JSON.stringify({
+  sandbox: {
+    enabled: true, autoAllowBashIfSandboxed: true, allowUnsandboxedCommands: false, failIfUnavailable: true,
+    network: { allowedDomains: [], strictAllowlist: true },
+  },
+});
+const CLAUDE_SANDBOX_BIN_ENV = 'TABANE_WORK_CLAUDE_SANDBOX_BIN';
+
+/** Puts an optional directory with the sandbox's bubblewrap ahead of PATH, for Claude only. */
+export function localWorkerEnv(worker: WorkerName, env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const bin = env[CLAUDE_SANDBOX_BIN_ENV];
+  if (worker !== 'claude' || bin === undefined || bin === '') return env;
+  if (!isAbsolute(bin)) throw new Error(`${CLAUDE_SANDBOX_BIN_ENV} must be an absolute path.`);
+  return { ...env, PATH: env.PATH ? `${bin}${delimiter}${env.PATH}` : bin };
+}
+
 // Named on every run so a model change in the Codex config file cannot stop the workers.
 const DEFAULT_CODEX_MODEL = 'gpt-6.2-sol';
 
@@ -112,7 +130,8 @@ export function localWorkerArgs(worker: WorkerName, readOnly: boolean, agyModel?
     case 'claude':
       return [
         '--print', '--restricted', '--strict-mcp-config', '--permission-mode', readOnly ? 'dontAsk' : 'acceptEdits',
-        '--tools', readOnly ? 'Read,Grep,Glob' : 'Read,Grep,Glob,Edit,Write',
+        '--tools', readOnly ? 'Read,Grep,Glob' : 'Read,Grep,Glob,Edit,Write,Bash',
+        ...(readOnly ? [] : ['--settings', CLAUDE_SANDBOX_SETTINGS]),
       ];
     case 'agy':
       return [
@@ -136,6 +155,7 @@ export function handleLocalWorker(argv: readonly string[]): boolean {
     }
     const result = spawnSync(resolveExecutable(job.worker), [...localWorkerArgs(job.worker, job.readOnly, job.agyModel)], {
       cwd: job.worktree,
+      env: localWorkerEnv(job.worker),
       input: readFileSync(job.promptPath),
       encoding: 'utf-8',
       stdio: ['pipe', 'pipe', 'ignore'],

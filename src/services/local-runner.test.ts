@@ -4,7 +4,7 @@ import { devNull, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { SAFE_GIT_ARGS } from './git-safety.ts';
-import { handleLocalWorker, localWorkerArgs, startLocalWorker } from './local-runner.ts';
+import { handleLocalWorker, localWorkerArgs, localWorkerEnv, startLocalWorker } from './local-runner.ts';
 
 it.each([
   ['codex', '--sandbox', 'read-only', 'workspace-write'],
@@ -130,4 +130,25 @@ it('names the Codex model explicitly instead of relying on the Codex config file
   } finally {
     vi.unstubAllEnvs();
   }
+});
+
+it('gives the Claude implementer Bash only together with a closed sandbox', () => {
+  const reader = localWorkerArgs('claude', true);
+  const writer = localWorkerArgs('claude', false);
+  expect(reader[reader.indexOf('--tools') + 1]).not.toContain('Bash');
+  expect(reader).not.toContain('--settings');
+  expect(writer[writer.indexOf('--tools') + 1]).toContain('Bash');
+  const settings = JSON.parse(writer[writer.indexOf('--settings') + 1]!) as { sandbox: Record<string, unknown> };
+  expect(settings.sandbox).toMatchObject({
+    enabled: true, allowUnsandboxedCommands: false, failIfUnavailable: true,
+    network: { allowedDomains: [], strictAllowlist: true },
+  });
+});
+
+it('puts the sandbox directory ahead of PATH for Claude only', () => {
+  const env = { PATH: '/usr/bin', TABANE_WORK_CLAUDE_SANDBOX_BIN: '/tmp/fixture-sandbox-bin' };
+  expect(localWorkerEnv('claude', env).PATH).toBe('/tmp/fixture-sandbox-bin:/usr/bin');
+  expect(localWorkerEnv('codex', env).PATH).toBe('/usr/bin');
+  expect(localWorkerEnv('claude', { PATH: '/usr/bin' }).PATH).toBe('/usr/bin');
+  expect(() => localWorkerEnv('claude', { ...env, TABANE_WORK_CLAUDE_SANDBOX_BIN: 'relative' })).toThrow();
 });

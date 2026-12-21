@@ -127,8 +127,9 @@ const ROLE_AFFINITY: Readonly<Record<TaskKind, Readonly<Record<WorkerName, numbe
 const NEAR_CAP_USED_PERCENT = 90;
 const ROLE_AFFINITY_WEIGHT = 25;
 const CODEX_IMPLEMENT_AFFINITY_WEIGHT = 125;
-// Claude workers have no shell, so they propose, design and review. Codex implements and can run tests.
-const IMPLEMENT_EXCLUDED_WORKERS: ReadonlySet<WorkerName> = new Set<WorkerName>(['agy', 'claude']);
+// agy has little capacity, so it never implements. Claude implements inside its Bash sandbox,
+// and the Codex affinity weight keeps it behind Codex unless Codex has no room.
+const IMPLEMENT_EXCLUDED_WORKERS: ReadonlySet<WorkerName> = new Set<WorkerName>(['agy']);
 
 export function isWorkerEligibleForKind(worker: WorkerName, kind: TaskKind): boolean {
   return kind !== 'implement' || !IMPLEMENT_EXCLUDED_WORKERS.has(worker);

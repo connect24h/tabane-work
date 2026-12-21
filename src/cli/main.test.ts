@@ -252,21 +252,19 @@ describe('tabane-work CLI', () => {
     writeFileSync(file, JSON.stringify({ pace: 'turbo', weeklyUsageCapPercent: 50 }));
     expect(exec(['budget'], overrides).out.split('\n')).toContain('weekly cap: 50% (config)');
     expect(budget()).toMatchObject({
-      weeklyUsageCapPercent: 50, recommended: null,
+      weeklyUsageCapPercent: 50,
       workers: { codex: { blocked: true, recommendedConcurrency: 0 }, claude: { blocked: false } },
     });
-    expect(dispatch()).toMatchObject({
-      assignments: [], skippedReasons: ['task #1: no worker capacity left under dispatch caps'],
-    });
+    expect(dispatch().assignments).toMatchObject([{ worker: 'claude' }]);
   });
 
-  it('accepts a Claude task preference and dispatches the implementation to Codex', () => {
+  it('accepts a Claude task preference and dispatches the implementation to Claude', () => {
     exec(['project', 'add', '--id', 'demo', '--repo', gitRepo()]);
     const added = exec(['task', 'add', '--project', 'demo', '--title', 'Implement change', '--worker', 'claude', '--json']);
     expect(JSON.parse(added.out)).toMatchObject({ preferredWorker: 'claude' });
 
     const dryRun = exec(['dispatch', '--dry-run', '--json']);
-    expect(JSON.parse(dryRun.out).plan.assignments).toMatchObject([{ task: { id: 1 }, worker: 'codex' }]);
+    expect(JSON.parse(dryRun.out).plan.assignments).toMatchObject([{ task: { id: 1 }, worker: 'claude' }]);
   });
 
   it('rejects an unknown TABANE_WORK_PACE instead of ignoring it', () => {

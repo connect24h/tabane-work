@@ -1154,11 +1154,11 @@ it('records a clear launch failure when the external runner cannot be resolved',
   expect(db.countRunningTasksByProject('demo')).toBe(0);
 });
 
-it('rejects a legacy Claude implementation assignment before claiming the task', () => {
+it('rejects a stale agy implementation assignment before claiming the task', () => {
   prepareRepo();
-  const task = addTask('demo', 'claude');
+  const task = addTask('demo', 'agy');
   const plan = planDispatch(db, roomyBudget(), { now: NOW });
-  const stale = { ...plan, assignments: plan.assignments.map((item) => ({ ...item, worker: 'claude' as const })) };
+  const stale = { ...plan, assignments: plan.assignments.map((item) => ({ ...item, worker: 'agy' as const })) };
   expect(stale.assignments).toHaveLength(1);
 
   expect(executeDispatchPlan(db, stale, {
@@ -1863,24 +1863,22 @@ describe('worker policy and auto-approval', () => {
     expect(new Set(workers.slice(claudeSlots))).toEqual(new Set(['codex']));
   });
 
-  it('ignores a configured Claude preference for implementation', () => {
+  it('ignores a configured agy preference for implementation', () => {
     addProject('demo');
     const task = addOpenTask('demo');
-    const plan = planDispatch(db, roomyBudget(), { now: NOW, preferredWorker: 'claude' });
+    const plan = planDispatch(db, roomyBudget(), { now: NOW, preferredWorker: 'agy' });
 
     expect(plan.assignments).toMatchObject([{ task: { id: task.id }, worker: 'codex' }]);
   });
 
-  it('leaves implementation ready while the only Codex slot is occupied by a cross-review', () => {
+  it('hands implementation to Claude while the only Codex slot is occupied by a cross-review', () => {
     addProject('demo');
     const legacy = taskInReview(dir, 'claude');
     db.markReviewRunning(legacy.id, { worker: 'codex', pardevRun: 'review', pardevTask: 'r1' }, NOW);
     const task = addTask('demo', 'claude');
     const plan = planDispatch(db, roomyBudget(), { now: NOW, interactiveWorkers: new Set(['codex']) });
 
-    expect(plan.assignments).toEqual([]);
-    expect(plan.skippedReasons).toEqual([`task #${task.id}: no worker capacity left under dispatch caps`]);
-    expect(db.getTask(task.id)?.status).toBe('ready');
+    expect(plan.assignments).toMatchObject([{ task: { id: task.id }, worker: 'claude' }]);
   });
 
   it('should keep a task-level worker ahead of the configured preference', () => {

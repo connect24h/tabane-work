@@ -360,9 +360,9 @@ describe('evaluateBudget', () => {
   });
 
   it.each([
-    { scenario: 'is blocked', usedPercent: 95, elapsed: 0.95, blocked: true, slack: 0, worker: null },
-    { scenario: 'is near its weekly cap', usedPercent: 90, elapsed: 0.95, blocked: false, slack: 5, worker: 'codex' },
-    { scenario: 'has no slack', usedPercent: 40, elapsed: 0.25, blocked: false, slack: 0, worker: 'codex' },
+    { scenario: 'is blocked', usedPercent: 95, elapsed: 0.95, blocked: true, slack: 0, worker: 'claude' },
+    { scenario: 'is near its weekly cap', usedPercent: 90, elapsed: 0.95, blocked: false, slack: 5, worker: 'claude' },
+    { scenario: 'has no slack', usedPercent: 40, elapsed: 0.25, blocked: false, slack: 0, worker: 'claude' },
   ])('selects $worker for implementation when Codex $scenario', ({ usedPercent, elapsed, blocked, slack, worker }) => {
     const status = sampleStatus();
     const windows = status.windows
@@ -371,10 +371,10 @@ describe('evaluateBudget', () => {
     const budget = evaluateBudget({ ...status, windows }, NOW);
 
     expect(budget.workers.codex).toMatchObject({ blocked, slack });
-    expect(selectWorker(budget, 'implement', 'claude')?.worker ?? null).toBe(worker);
+    expect(selectWorker(budget, 'implement')?.worker ?? null).toBe(worker);
   });
 
-  describe('implement excludes Claude and agy', () => {
+  describe('implement excludes agy', () => {
     const urgentAgyStatus = (codexUsedPercent: number, claudeUsedPercent: number): TabaneStatusOutput => {
       const status = sampleStatus();
       const windows = status.windows.map((window) => {
