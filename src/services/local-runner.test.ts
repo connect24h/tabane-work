@@ -4,7 +4,7 @@ import { devNull, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { SAFE_GIT_ARGS } from './git-safety.ts';
-import { handleLocalWorker, localWorkerArgs, localWorkerEnv, startLocalWorker } from './local-runner.ts';
+import { handleLocalWorker, localWorkerArgs, localWorkerEnv, startLocalWorker, withAgyPrompt } from './local-runner.ts';
 
 it.each([
   ['codex', '--sandbox', 'read-only', 'workspace-write'],
@@ -153,4 +153,34 @@ it('puts the sandbox directory ahead of PATH for Claude only', () => {
   expect(localWorkerEnv('codex', env).PATH).toBe('/usr/bin');
   expect(localWorkerEnv('claude', { PATH: '/usr/bin' }).PATH).toBe('/usr/bin');
   expect(() => localWorkerEnv('claude', { ...env, TABANE_WORK_CLAUDE_SANDBOX_BIN: 'relative' })).toThrow();
+});
+
+it('hands agy its prompt through --print because agy does not read standard input', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tabane-work-runner-'));
+  const worktree = join(dir, 'worktree-checkout');
+  const bin = join(dir, 'bin');
+  const promptPath = join(dir, 'prompt.md');
+  try {
+    mkdirSync(worktree);
+    mkdirSync(bin);
+    writeFileSync(promptPath, 'fixture review task\nwith two lines');
+    writeFileSync(join(dir, 'job.json'), JSON.stringify({ worker: 'agy', worktree, promptPath, readOnly: true }));
+    // Prints the value after --print, the way the real CLI takes its prompt.
+    writeFileSync(join(bin, 'agy'), '#!/bin/bash\nwhile [ $# -gt 0 ]; do [ "$1" = --print ] && printf %s "$2"; shift; done', { mode: 0o700 });
+    vi.stubEnv('PATH', bin);
+    handleLocalWorker(['__tabane-work-run', dir]);
+    expect(readFileSync(join(dir, 'result.md'), 'utf-8')).toBe('fixture review task\nwith two lines');
+
+    writeFileSync(promptPath, 'x'.repeat(130_000));
+    handleLocalWorker(['__tabane-work-run', dir]);
+    expect(readFileSync(join(dir, 'exit'), 'utf-8')).toBe('1');
+  } finally {
+    vi.unstubAllEnvs();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it('keeps the other workers reading the prompt from standard input', () => {
+  expect(withAgyPrompt(localWorkerArgs('agy', true), 'task')).toContain('task');
+  expect(localWorkerArgs('codex', true).at(-1)).toBe('-');
 });

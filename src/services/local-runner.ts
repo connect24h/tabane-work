@@ -135,6 +135,17 @@ export function localWorkerEnv(worker: WorkerName, env: NodeJS.ProcessEnv = proc
   return { ...env, PATH: env.PATH ? `${bin}${delimiter}${env.PATH}` : bin };
 }
 
+// agy reads its prompt only from --print (standard input needs stream-json), so the text replaces this value.
+const AGY_PROMPT_PLACEHOLDER = 'Follow the task provided on standard input.';
+// Linux caps one command-line argument at 128 KiB.
+const MAX_AGY_PROMPT_BYTES = 120_000;
+
+/** Puts the prompt text into agy's --print value. Other workers keep reading it from standard input. */
+export function withAgyPrompt(args: readonly string[], prompt: string): readonly string[] {
+  if (Buffer.byteLength(prompt) > MAX_AGY_PROMPT_BYTES) throw new Error('Prompt is too long for the agy command line.');
+  return args.map((arg) => arg === AGY_PROMPT_PLACEHOLDER ? prompt : arg);
+}
+
 // Named on every run so a model change in the Codex config file cannot stop the workers.
 const DEFAULT_CODEX_MODEL = 'gpt-6.2-sol';
 
@@ -154,7 +165,7 @@ export function localWorkerArgs(worker: WorkerName, readOnly: boolean, agyModel?
       return [
         '--sandbox', '--mode', readOnly ? 'plan' : 'accept-edits', '--disable-slash-commands',
         ...(agyModel === undefined ? [] : ['--model', agyModel]),
-        '--print', 'Follow the task provided on standard input.',
+        '--print', AGY_PROMPT_PLACEHOLDER,
       ];
   }
 }
@@ -170,10 +181,13 @@ export function handleLocalWorker(argv: readonly string[]): boolean {
     if (job.worktree !== resolve(metadata, 'worktree-checkout') || !isAbsolute(job.promptPath)) {
       throw new Error('Invalid worker job paths.');
     }
-    const result = spawnSync(resolveExecutable(job.worker), [...localWorkerArgs(job.worker, job.readOnly, job.agyModel)], {
+    const prompt = readFileSync(job.promptPath);
+    const baseArgs = localWorkerArgs(job.worker, job.readOnly, job.agyModel);
+    const agy = job.worker === 'agy';
+    const result = spawnSync(resolveExecutable(job.worker), [...(agy ? withAgyPrompt(baseArgs, prompt.toString('utf-8')) : baseArgs)], {
       cwd: job.worktree,
       env: localWorkerEnv(job.worker),
-      input: readFileSync(job.promptPath),
+      input: agy ? '' : prompt,
       encoding: 'utf-8',
       stdio: ['pipe', 'pipe', 'ignore'],
       timeout: WORKER_TIMEOUT_MS,
