@@ -9,7 +9,7 @@ import { openTrustedWorktree, type TrustedWorktree } from './pardev-worktree.ts'
 import { runSiteProcess } from './site-process.ts';
 
 const GIT_TIMEOUT_MS = 120_000;
-const objectIdSchema = z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/);
+export const objectIdSchema = z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/);
 
 interface PushIdentity {
   readonly siteId: string;
@@ -17,7 +17,7 @@ interface PushIdentity {
   readonly attemptId: string;
 }
 
-function siteBranch({ siteId, taskId, attemptId }: PushIdentity): string {
+export function siteBranch({ siteId, taskId, attemptId }: PushIdentity): string {
   if (!siteIdSchema.safeParse(siteId).success || !Number.isSafeInteger(taskId) || taskId < 1
     || !siteAttemptIdSchema.safeParse(attemptId).success) {
     throw new Error('Invalid site push refspec identity.');

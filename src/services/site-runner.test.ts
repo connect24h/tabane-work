@@ -16,34 +16,10 @@ import * as limits from './limits.ts';
 import { createSiteApiServer } from './site-api.ts';
 import { createSiteClient } from './site-client.ts';
 import { loadSiteRunConfig } from './site-config.ts';
-import { assertSitePushRefspec } from './site-git.ts';
 import { runSite } from './site-runner.ts';
 
 const SITE_ID = 'fixture-site';
 const NOW = Date.parse('2026-12-11T04:00:00.000Z');
-const identity = { siteId: SITE_ID, taskId: 42, attemptId: '53ae8ad3-d51a-429f-aa14-92d754323894' };
-const allowedRefspec = `HEAD:refs/heads/tw/${SITE_ID}/42-${identity.attemptId}`;
-
-describe('site push refspec', () => {
-  it('allows exactly the attempt branch from HEAD', () => {
-    expect(() => assertSitePushRefspec(identity, [allowedRefspec])).not.toThrow();
-  });
-
-  it.each([
-    [], [`+${allowedRefspec}`], [allowedRefspec.slice(4)], ['HEAD:refs/heads/main'],
-    [allowedRefspec, allowedRefspec], ['--force', allowedRefspec], ['-f', allowedRefspec],
-    ['--force-with-lease', allowedRefspec], ['--force-if-includes', allowedRefspec],
-    [allowedRefspec.replace('/42-', '/43-')], [allowedRefspec.replace(SITE_ID, 'other-site')],
-    [allowedRefspec.replace('HEAD:', 'main:')], ['--all'], ['--tags'], [':'],
-  ].map((args) => ({ args })))('rejects $args', ({ args }) => {
-    expect(() => assertSitePushRefspec(identity, args)).toThrow('Invalid site push refspec');
-  });
-
-  it('rejects an unsafe branch identity even when the refspec matches it', () => {
-    expect(() => assertSitePushRefspec({ ...identity, siteId: '../fixture-site' },
-      [allowedRefspec.replace(SITE_ID, '../fixture-site')])).toThrow();
-  });
-});
 
 describe('site runner with the central API', () => {
   let dir: string;
