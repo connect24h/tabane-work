@@ -11,10 +11,11 @@ if (unsupported) {
 suppressSqliteExperimentalWarning();
 
 try {
-  const [{ runCliCommand, startServe }, { handleLocalWorker }, { startSiteServe }] = await Promise.all([
+  const [{ runCliCommand, startServe }, { handleLocalWorker }, { startSiteServe }, { handlePardevSiblingFileDeps }] = await Promise.all([
     import('./main.ts'),
     import('../services/local-runner.ts'),
     import('./site-cli.ts'),
+    import('../services/pardev-dispatch.ts'),
   ]);
   const args = process.argv.slice(2);
   const rt = { stdout: process.stdout, stderr: process.stderr };
@@ -25,7 +26,7 @@ try {
     const stop = () => server.close();
     process.once('SIGTERM', stop);
     process.once('SIGINT', stop);
-  } else if (!handleLocalWorker(args)) {
+  } else if (!handleLocalWorker(args) && !handlePardevSiblingFileDeps(args)) {
     process.exitCode = await runCliCommand(args, rt);
   }
 } catch (error) {

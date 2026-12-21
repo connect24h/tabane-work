@@ -63,11 +63,10 @@ export function archiveCheckout(
   tree: TrustedWorktree, meta: ArchiveMetadata,
   destination: { readonly dir: string; readonly name: string; readonly removalPaths: readonly string[] },
 ): void {
+  checkArchiveDirectory(destination.dir, destination.removalPaths);
   mkdirSync(destination.dir, { recursive: true, mode: 0o700 });
   const dir = realpathSync(destination.dir);
-  if (destination.removalPaths.some((path) => inside(path, dir))) {
-    throw new Error('archive directory must be outside all checkouts marked for removal');
-  }
+  checkArchiveDirectory(dir, destination.removalPaths);
   const { changes, staged, untracked, baseCommit } = readWorktreeArchive(tree);
   archivePaths(tree, untracked);
   const scratch = mkdtempSync(join(dir, '.checkout-'));
@@ -83,6 +82,12 @@ export function archiveCheckout(
     publishArchive(pack(tree, scratch, untracked, files), dir, destination.name);
   } finally {
     rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
+function checkArchiveDirectory(dir: string, removalPaths: readonly string[]): void {
+  if (removalPaths.some((path) => inside(path, dir))) {
+    throw new Error('archive directory must be outside all checkouts and dependency copies marked for removal');
   }
 }
 

@@ -3,6 +3,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { devNull, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_AUTONOMY } from '../domain/autonomy.ts';
 import {
@@ -979,6 +980,46 @@ function fakePardev() {
   ].join('\n'), { mode: 0o700 });
   return { cli, fake };
 }
+
+it('prepares sibling copies in separate external run directories before runner setup', () => {
+  const repo = join(dir, 'repo');
+  const pardevHome = join(dir, 'runs');
+  const fake = join(dir, 'pardev-sibling');
+  const cli = new URL('../cli/bin.ts', import.meta.url);
+  const originalEntry = process.argv[1];
+  execFileSync('git', ['init', '-q', '-b', 'main', repo]);
+  mkdirSync(join(dir, 'lib'));
+  writeFileSync(join(dir, 'lib', 'index.js'), 'fixture library');
+  writeFileSync(join(repo, 'package.json'), JSON.stringify({ dependencies: { lib: 'file:../lib' } }));
+  fixtureGit('-C', repo, 'add', 'package.json');
+  fixtureGit('-C', repo, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'Fixture');
+  addProject('demo', repo);
+  addTask('demo');
+  addTask('demo');
+  writeFileSync(fake, [
+    '#!/usr/bin/env bash', 'set -eu', 'meta="$PARDEV_HOME/$3/$4"', 'mkdir -p "$meta"',
+    'worktree="$PARDEV_HOME/$3/checkout-$4"',
+    `git -c 'core.hooksPath=${devNull}' -C "$2" worktree add --detach "$worktree" "$7"`,
+    '(cd "$worktree" && bash -c "$PARDEV_SETUP")',
+    'printf "%s" "$worktree" > "$meta/worktree"',
+  ].join('\n'), { mode: 0o700 });
+  try {
+    process.argv[1] = fileURLToPath(cli);
+    vi.stubEnv('PARDEV_SETUP', 'test "$(cat ../lib/index.js)" = "fixture library"');
+    const started = executeDispatchPlan(db, planDispatch(db, roomyBudget(), { now: NOW }), {
+      orchestrator: 'test', pardevBin: fake, pardevHome, stateDir: dir, now: NOW,
+    });
+    expect(started).toHaveLength(2);
+    expect(new Set(started.map((task) => task.pardevRun)).size).toBe(2);
+  } finally {
+    process.argv[1] = originalEntry!;
+    vi.unstubAllEnvs();
+    for (const run of readdirSync(pardevHome)) {
+      const copy = join(pardevHome, run, 'lib');
+      if (existsSync(copy)) chmodSync(copy, 0o700);
+    }
+  }
+});
 
 it.each([
   ['agy', 'codex', ['--ask-for-approval', 'never', '--sandbox', 'read-only']],

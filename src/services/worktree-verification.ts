@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { terminalSafe } from '../render/terminal-text.ts';
 import type { ProjectRecord } from '../store/work-db.ts';
 import type { TrustedWorktree } from './pardev-worktree.ts';
+import { prepareSiblingFileDeps } from './sibling-file-deps.ts';
 
 const INSTALLERS = [
   ['pnpm-lock.yaml', 'pnpm', 'install', '--frozen-lockfile'],
@@ -47,7 +48,7 @@ export function verifyWorktree(project: ProjectRecord, tree: TrustedWorktree): V
 
   const cwd = tree.path;
   const options = { cwd, env: verificationEnvironment() };
-  const output: string[] = [];
+  const output = prepareSiblingFileDeps(project.repoPath, cwd);
   if (existsSync(join(cwd, 'package.json')) && !existsSync(join(cwd, 'node_modules'))) {
     const installer = INSTALLERS.find(([lockfile]) => existsSync(join(cwd, lockfile)));
     if (installer) {

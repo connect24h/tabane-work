@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { devNull, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
@@ -40,6 +40,41 @@ it('removes the new worktree and branch when a prepared patch cannot be used', (
     expect(git('worktree', 'list', '--porcelain').match(/^worktree /gm)).toHaveLength(1);
     expect(git('branch', '--list', branch)).toBe('');
   } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it('provides the sibling copy before launching the local worker', async () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'tabane-work-runner-')));
+  const repo = join(dir, 'repo');
+  const metadata = join(dir, 'runs', 'task');
+  const worktree = join(metadata, 'worktree-checkout');
+  const copy = join(metadata, 'lib');
+  const runner = join(dir, 'runner.mjs');
+  const git = (...args: string[]) => execFileSync('git', [...SAFE_GIT_ARGS, '-C', repo, ...args], { stdio: 'pipe' });
+  try {
+    mkdirSync(repo);
+    mkdirSync(join(dir, 'lib'));
+    writeFileSync(join(dir, 'lib', 'index.js'), 'fixture library');
+    writeFileSync(join(repo, 'package.json'), JSON.stringify({ dependencies: { lib: 'file:../lib' } }));
+    git('init', '-q', '-b', 'main');
+    git('add', 'package.json');
+    git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'Fixture');
+    writeFileSync(runner, [
+      "import { readFileSync, writeFileSync } from 'node:fs';",
+      "import { join } from 'node:path';",
+      'const dir = process.argv[3];',
+      "const value = readFileSync(join(dir, 'lib', 'index.js'), 'utf-8');",
+      "writeFileSync(join(dir, 'observed'), value);",
+    ].join('\n'));
+
+    startLocalWorker(runner, {
+      repo, metadata, branch: 'fixture/run', base: 'main', worker: 'codex',
+      promptPath: runner, worktree, readOnly: false,
+    });
+    await vi.waitFor(() => expect(readFileSync(join(metadata, 'observed'), 'utf-8')).toBe('fixture library'));
+  } finally {
+    if (existsSync(copy)) chmodSync(copy, 0o700);
     rmSync(dir, { recursive: true, force: true });
   }
 });

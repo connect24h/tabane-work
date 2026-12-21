@@ -1,15 +1,17 @@
-import { existsSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { existsSync, realpathSync } from 'node:fs';
+import { basename, join, resolve, sep } from 'node:path';
 import { defaultStateDir } from '../config/local-config.ts';
 import { terminalSafe } from '../render/terminal-text.ts';
 import type { ProjectRecord, TaskRecord, WorkDb } from '../store/work-db.ts';
 import { archiveCheckout } from './checkout-archive.ts';
-import { checkoutRoot } from './limits.ts';
+import { checkoutRoot, externalCheckoutRoot } from './limits.ts';
 import { LOCAL_REVIEW_PATCH } from './local-runner.ts';
+import { openExternalCheckout } from './pardev-dispatch.ts';
 import {
-  branchExists, branchMergedInto, deleteBranch, openTrustedWorktree, removeWorktree, worktreeHasChanges,
+  branchExists, branchMergedInto, deleteBranch, openTrustedWorktree, readMetadata, removeWorktree, worktreeHasChanges,
   type TrustedWorktree,
 } from './pardev-worktree.ts';
+import { removeSiblingFileDeps, siblingFileDepCopies } from './sibling-file-deps.ts';
 
 const FINISHED_STATUSES = new Set<TaskRecord['status']>(['done', 'failed', 'rejected']);
 const RUNNER_BRANCH_PREFIX = 'pardev/';
@@ -42,7 +44,8 @@ interface Candidate {
 
 function checkoutHasChanges(tree: TrustedWorktree, kind: CleanupItem['kind']): boolean {
   // The built-in runner reserves this path for input to its read-only review.
-  return worktreeHasChanges(tree, kind === 'review' ? LOCAL_REVIEW_PATCH : undefined);
+  const builtInReview = kind === 'review' && basename(tree.path) === 'worktree-checkout';
+  return worktreeHasChanges(tree, builtInReview ? LOCAL_REVIEW_PATCH : undefined);
 }
 
 /** Lists checkouts and branches of finished tasks that can be removed. Nothing is changed. */
@@ -62,14 +65,35 @@ function candidates(db: WorkDb, home: string): readonly Candidate[] {
     if (task.worktreePath && !(task.status === 'failed' && task.reviewRounds > 0)) {
       found.push({ task, project, kind: 'implementation', worktree: task.worktreePath, branch: task.branch });
     }
-    if (task.reviewPardevRun && task.reviewPardevTask) {
-      // Only the built-in runner's review checkouts have a location that tabane-work decides.
-      const worktree = join(home, task.reviewPardevRun, task.reviewPardevTask, 'worktree-checkout');
-      const branch = `${RUNNER_BRANCH_PREFIX}${task.reviewPardevRun}/${task.reviewPardevTask}`;
-      if (existsSync(worktree)) found.push({ task, project, kind: 'review', worktree, branch });
-    }
+    const review = reviewCandidate(db, { task, project }, home);
+    if (review) found.push(review);
   }
   return found.filter(({ worktree }) => existsSync(worktree));
+}
+
+function reviewCandidate(db: WorkDb, { task, project }: Pick<Candidate, 'task' | 'project'>, home: string): Candidate | undefined {
+  const { reviewPardevRun: run, reviewPardevTask: slug } = task;
+  if (!run || !slug || ![run, slug].every((part) => /^[\w-]+$/.test(part))) return undefined;
+  const metadata = join(home, run, slug);
+  const builtIn = join(metadata, 'worktree-checkout');
+  const candidate = { task, project, kind: 'review' } as const;
+  if (existsSync(builtIn)) {
+    return { ...candidate, worktree: builtIn, branch: `${RUNNER_BRANCH_PREFIX}${run}/${slug}` };
+  }
+  try {
+    const recorded = readMetadata(metadata, 'worktree');
+    if (!recorded) return undefined;
+    const repo = db.validateRepoPath(project.repoPath);
+    const path = openExternalCheckout(repo, db.validateRepoPath(recorded), home);
+    const roots = [realpathSync(home), externalCheckoutRoot(realpathSync(repo))];
+    if (!roots.some((root) => path.startsWith(join(root, run) + sep)) || siblingFileDepCopies(repo, path).length === 0) {
+      return undefined;
+    }
+    const branch = readMetadata(metadata, 'branch');
+    return { ...candidate, worktree: path, branch: branch === `${RUNNER_BRANCH_PREFIX}${run}/${slug}` ? branch : null };
+  } catch {
+    return undefined;
+  }
 }
 
 function planItem(db: WorkDb, { task, project, kind, worktree, branch }: Candidate, archiveDir?: string): CleanupItem {
@@ -123,7 +147,8 @@ export function applyCleanup(db: WorkDb, items: readonly CleanupItem[]): readonl
       if (item.archiveDir === undefined) continue;
       try {
         archiveCheckout(tree, { taskId: task.id, projectId: project.id, branch: item.branch }, {
-          dir: item.archiveDir, name: archiveName(task, item.kind), removalPaths,
+          dir: item.archiveDir, name: archiveName(task, item.kind),
+          removalPaths: [...removalPaths, ...siblingFileDepCopies(repo, tree.path)],
         });
       } catch (error) {
         const reason = `could not archive the checkout: ${error instanceof Error ? error.message : String(error)}`;
@@ -131,7 +156,14 @@ export function applyCleanup(db: WorkDb, items: readonly CleanupItem[]): readonl
         continue;
       }
     }
-    removeWorktree(repo, tree);
+    try {
+      removeSiblingFileDeps(repo, tree.path);
+      removeWorktree(repo, tree);
+    } catch (error) {
+      const reason = `could not remove the checkout: ${error instanceof Error ? error.message : String(error)}`;
+      failures.push({ ...item, reason, removeWorktree: false, deleteBranch: false });
+      continue;
+    }
     if (item.kind === 'implementation') db.clearTaskWorktree(task.id);
     if (item.deleteBranch && item.branch && branchMergedInto(repo, item.branch, project.defaultBranch)) {
       deleteBranch(repo, item.branch);

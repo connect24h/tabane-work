@@ -1,13 +1,17 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, expect, it } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { DEFAULT_AUTONOMY } from '../domain/autonomy.ts';
 import { WorkDb } from '../store/work-db.ts';
 import { applyCleanup, describeCleanupItem, planCleanup } from './cleanup.ts';
 import { SAFE_GIT_ARGS } from './git-safety.ts';
+import { externalCheckoutRoot } from './limits.ts';
 import { LOCAL_REVIEW_PATCH } from './local-runner.ts';
+import { openTrustedWorktree } from './pardev-worktree.ts';
+import { prepareSiblingFileDeps } from './sibling-file-deps.ts';
+import { verifyWorktree } from './worktree-verification.ts';
 
 let dir: string;
 let repo: string;
@@ -59,6 +63,48 @@ function task(status: 'done' | 'failed' | 'rejected' | 'running', branch: string
 }
 
 const branches = () => git('branch', '--format=%(refname:short)').split('\n').sort();
+
+it.each([false, true])('removes verified sibling copies with archiveDirty=%s', (archiveDirty) => {
+  const source = join(dir, 'shared', 'lib');
+  mkdirSync(source, { recursive: true });
+  writeFileSync(join(source, 'index.js'), 'first');
+  writeFileSync(join(repo, 'package.json'), JSON.stringify({ dependencies: { lib: 'file:../shared/lib' } }));
+  writeFileSync(join(repo, 'pnpm-lock.yaml'), 'fixture lockfile');
+  git('add', 'package.json', 'pnpm-lock.yaml');
+  git('commit', '-qm', 'Add sibling dependency');
+  const { worktree } = task('done', 'pardev/run/t1', archiveDirty ? 'dirty' : undefined);
+  const copy = join(worktree, '..', 'shared', 'lib');
+  const bin = join(dir, 'bin');
+  mkdirSync(bin);
+  writeFileSync(join(bin, 'pnpm'), '#!/bin/sh\ntest "$(cat ../shared/lib/index.js)" = fresh\n', { mode: 0o700 });
+  vi.stubEnv('PATH', `${bin}:${process.env.PATH}`);
+  try {
+    expect(prepareSiblingFileDeps(repo, worktree)).toEqual([]);
+    writeFileSync(join(source, 'index.js'), 'fresh');
+    const project = db.getProject('demo')!;
+    expect(verifyWorktree({
+      ...project, testCommand: 'test "$(cat ../shared/lib/index.js)" = fresh',
+      autonomy: { ...project.autonomy, run_tests: 'auto' },
+    }, openTrustedWorktree(repo, worktree))).toMatchObject({ passed: true });
+    expect(statSync(copy).mode & 0o777).toBe(0o555);
+    if (archiveDirty) {
+      expect(applyCleanup(db, planCleanup(db, { archiveDirty, archiveDir: copy }))).toEqual([
+        expect.objectContaining({ reason: expect.stringContaining('dependency copies marked for removal') }),
+      ]);
+      expect(existsSync(worktree)).toBe(true);
+      expect(existsSync(copy)).toBe(true);
+    }
+    const archiveDir = join(dir, 'archives');
+    expect(applyCleanup(db, planCleanup(db, { archiveDirty, archiveDir }))).toEqual([]);
+    expect(existsSync(worktree)).toBe(false);
+    expect(existsSync(copy)).toBe(false);
+    expect(existsSync(archiveDir)).toBe(archiveDirty);
+    expect(readFileSync(join(source, 'index.js'), 'utf-8')).toBe('fresh');
+  } finally {
+    vi.unstubAllEnvs();
+    if (existsSync(copy)) chmodSync(copy, 0o700);
+  }
+});
 
 it('archives a finished checkout before removing it, preserving binary changes and excluding ignored files', () => {
   writeFileSync(join(repo, '.gitignore'), 'node_modules/\n');
@@ -177,24 +223,48 @@ it('skips a checkout whose .git no longer points to its registered admin dir', (
   expect(branches()).toContain('pardev/run/t1');
 });
 
-function reviewCheckout() {
+function reviewCheckout(external = false) {
   const implementation = task('running', 'pardev/run/t1');
   db.markTaskFinished(implementation, { status: 'review', resultSummary: '', verificationSummary: '', exitCode: 0, diffStat: '1 files changed' });
   const slug = `r${implementation.id}-0`;
   db.markReviewRunning(implementation.id, { worker: 'agy', pardevRun: 'review', pardevTask: slug });
   const branch = `pardev/review/${slug}`;
-  const review = join(dir, 'runs', 'review', slug, 'worktree-checkout');
+  const metadata = join(dir, 'runs', 'review', slug);
+  const review = external ? join(externalCheckoutRoot(repo), 'review', slug) : join(metadata, 'worktree-checkout');
   git('worktree', 'add', '-q', '-b', branch, review, 'main');
-  writeFileSync(join(review, LOCAL_REVIEW_PATCH), 'review patch\n');
+  if (external) {
+    mkdirSync(metadata, { recursive: true });
+    writeFileSync(join(metadata, 'worktree'), review);
+    writeFileSync(join(metadata, 'branch'), branch);
+  } else {
+    writeFileSync(join(review, LOCAL_REVIEW_PATCH), 'review patch\n');
+  }
   return { implementation, review, branch };
 }
 
-function finishedReview() {
-  const fixture = reviewCheckout();
+function finishedReview(external = false) {
+  const fixture = reviewCheckout(external);
   db.markReviewFinished(fixture.implementation.id, { reviewStatus: 'passed', reviewNotes: 'ok' });
   db.markTaskDone(fixture.implementation.id);
   return fixture;
 }
+
+it('cleans sibling copies from a finished external review checkout', () => {
+  const { review } = finishedReview(true);
+  mkdirSync(join(dir, 'lib'));
+  writeFileSync(join(repo, 'package.json'), JSON.stringify({ dependencies: { lib: 'file:../lib' } }));
+  expect(prepareSiblingFileDeps(repo, review)).toEqual([]);
+  const copy = join(review, '..', 'lib');
+  try {
+    const plan = planCleanup(db, { pardevHome: join(dir, 'runs') });
+    expect(plan.find(({ kind }) => kind === 'review')).toMatchObject({ worktree: review, removeWorktree: true });
+    expect(applyCleanup(db, plan)).toEqual([]);
+    expect(existsSync(review)).toBe(false);
+    expect(existsSync(copy)).toBe(false);
+  } finally {
+    if (existsSync(copy)) chmodSync(copy, 0o700);
+  }
+});
 
 it('removes a review checkout that only holds the patch the built-in runner placed there', () => {
   const { implementation, review } = finishedReview();

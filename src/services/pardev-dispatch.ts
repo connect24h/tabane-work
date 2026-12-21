@@ -17,6 +17,7 @@ import { LOCAL_REVIEW_PATCH, startLocalWorker } from './local-runner.ts';
 import { ExecutableNotFoundError, resolveExecutable } from './executable.ts';
 import { SAFE_GIT_ARGS } from './git-safety.ts';
 import { checkoutRoot, externalCheckoutRoot } from './limits.ts';
+import { declaresSiblingFileDeps, prepareSiblingFileDeps } from './sibling-file-deps.ts';
 
 export interface ExecutedTask {
   readonly taskId: number;
@@ -49,6 +50,7 @@ interface LaunchContext {
   readonly artifactDir: string;
   readonly runId: string;
   readonly now: Date;
+  readonly prepareSiblings?: true;
 }
 
 export function executeDispatchPlan(db: WorkDb, plan: DispatchPlan, options: DispatchOptions): readonly ExecutedTask[] {
@@ -110,17 +112,18 @@ function tryLaunchImplementation(
   db: WorkDb, item: ImplementationInput, ctx: LaunchContext, onUnclaimed?: () => void,
 ): ExecutedTask | null {
   if (!isWorkerEligibleForKind(item.worker, item.task.kind)) return null;
-  const claim = { worker: item.worker, orchestrator: ctx.orchestrator, pardevRun: ctx.runId, pardevTask: `t${item.task.id}` };
+  // The external runner cannot guarantee read-only tasks stay review-free. Scans already finish without review.
+  const requiresReadOnly = item.project.autonomy.edit_worktree !== 'auto'
+    || (item.task.kind !== 'propose' && isReadOnlyTaskKind(item.task.kind));
+  const slug = `t${item.task.id}`;
+  const runner = requiresReadOnly ? { ...ctx, pardevBin: undefined } : isolatedExternalRun(ctx, db, item.project.repoPath, slug);
+  const claim = { worker: item.worker, orchestrator: ctx.orchestrator, pardevRun: runner.runId, pardevTask: slug };
   // Another dispatcher may have planned the same task or slot. Only the one that claims it launches a worker.
   if (!db.claimTask(item.task.id, claim, ctx.now)) {
     onUnclaimed?.();
     return null;
   }
   try {
-    // The external runner cannot guarantee read-only tasks stay review-free. Scans already finish without review.
-    const requiresReadOnly = item.project.autonomy.edit_worktree !== 'auto'
-      || (item.task.kind !== 'propose' && isReadOnlyTaskKind(item.task.kind));
-    const runner = requiresReadOnly ? { ...ctx, pardevBin: undefined } : ctx;
     return launchImplementation(db, item, runner);
   } catch (error) {
     if (error instanceof StartedWorkerError) {
@@ -154,8 +157,6 @@ function launchImplementation(
     const patch = readWorktreePatch(tree, base);
     if (patch) {
       patchPath = writeArtifact(ctx, `${slug}.patch`, patch);
-      if (ctx.pardevBin !== undefined)
-        env.PARDEV_SETUP = `git ${SAFE_GIT_ARGS.map(shellQuote).join(' ')} apply --whitespace=nowarn -- ${shellQuote(patchPath)} || exit $?\n${env.PARDEV_SETUP ?? ''}`;
     }
   } else {
     base = resolveBaseCommit(safeItem.project.repoPath, project.defaultBranch);
@@ -187,10 +188,38 @@ class StartedWorkerError extends Error {}
 function containedWorktree(ctx: LaunchContext, repo: string, slug: string, reported: string): string {
   const home = realpathSync(ctx.pardevHome);
   if (ctx.pardevBin === undefined) return join(home, ctx.runId, slug, 'worktree-checkout');
+  return openExternalCheckout(repo, reported, home);
+}
+
+export function openExternalCheckout(repo: string, reported: string, home: string): string {
   const { path } = openTrustedWorktree(repo, reported);
-  const roots = [home, externalCheckoutRoot(repo)];
+  const roots = [realpathSync(home), externalCheckoutRoot(realpathSync(repo))];
   if (!roots.some((root) => path.startsWith(root + sep))) throw new Error('Worker checkout is outside the run directories.');
   return path;
+}
+
+function isolatedExternalRun(ctx: LaunchContext, db: WorkDb, repo: string, slug: string): LaunchContext {
+  if (ctx.pardevBin === undefined) return ctx;
+  try {
+    if (declaresSiblingFileDeps(db.validateRepoPath(repo))) {
+      // External pardev checkouts in the same run share a parent.
+      return { ...ctx, runId: `${ctx.runId}-${slug}`, prepareSiblings: true };
+    }
+  } catch {
+    // The launcher validates the repo path when it claims the task.
+  }
+  return ctx;
+}
+
+const PREPARE_SIBLINGS_COMMAND = '__tabane-work-prepare-siblings';
+
+export function handlePardevSiblingFileDeps(args: readonly string[]): boolean {
+  if (args[0] !== PREPARE_SIBLINGS_COMMAND) return false;
+  const [, repo, home] = args;
+  if (args.length !== 3 || repo === undefined || home === undefined) throw new Error('Invalid sibling dependency job.');
+  const checkout = openExternalCheckout(repo, process.cwd(), home);
+  for (const warning of prepareSiblingFileDeps(repo, checkout)) process.stderr.write(`tabane-work: ${warning}\n`);
+  return true;
 }
 
 function shellQuote(value: string): string {
@@ -209,12 +238,13 @@ export function canDispatchReview(task: TaskRecord): boolean {
     || (task.reviewStatus === 'error' && reviewRetries(task) < MAX_REVIEW_RETRIES);
 }
 
-function launchReview(db: WorkDb, item: PlannedAssignment, ctx: LaunchContext): ExecutedTask | null {
+function launchReview(db: WorkDb, item: PlannedAssignment, context: LaunchContext): ExecutedTask | null {
   const { task, worker, project } = item;
   if (!canDispatchReview(task)) return null;
   const retryOf = task.reviewStatus === 'error' ? task : undefined;
   const suffix = retryOf ? `-retry${reviewRetries(task) + 1}` : '';
   const slug = `r${task.id}-${task.reviewRounds}${suffix}`;
+  const ctx = isolatedExternalRun(context, db, project.repoPath, slug);
   const run = { pardevRun: ctx.runId, pardevTask: slug };
   try {
     db.markReviewRunning(task.id, {
@@ -279,14 +309,32 @@ function startPardev(item: LauncherInput, ctx: LaunchContext, start: PardevStart
       ...(start.reviewPatch === undefined ? {} : { reviewPatch: start.reviewPatch }),
     });
   } else {
+    const setup = externalSetup(project.repoPath, ctx, start);
     execFileSync(resolveExecutable(ctx.pardevBin), ['add', project.repoPath, ctx.runId, slug, worker, promptPath, base], {
-      env, encoding: 'utf-8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 30_000,
+      env: { ...env, PARDEV_SETUP: setup }, encoding: 'utf-8', stdio: ['ignore', 'pipe', ctx.prepareSiblings ? 'inherit' : 'pipe'],
+      timeout: 30_000,
     });
   }
   return {
     taskId: task.id, projectId: project.id, worker, pardevRun: ctx.runId, pardevTask: slug,
     worktreePath: readMetadata(metadata, 'worktree'),
   };
+}
+
+function externalSetup(repo: string, ctx: LaunchContext, start: PardevStart): string | undefined {
+  const commands: string[] = [];
+  if (start.patchPath !== undefined) {
+    const args = ['git', ...SAFE_GIT_ARGS, 'apply', '--whitespace=nowarn', '--', start.patchPath];
+    commands.push(`${args.map(shellQuote).join(' ')} || exit $?`);
+  }
+  if (ctx.prepareSiblings) {
+    const entry = process.argv[1];
+    if (entry === undefined) throw new Error('Run tabane-work from its installed CLI to prepare sibling dependencies.');
+    const args = [process.execPath, realpathSync(entry), PREPARE_SIBLINGS_COMMAND, repo, ctx.pardevHome];
+    commands.push(`${args.map(shellQuote).join(' ')} || exit $?`);
+  }
+  if (commands.length === 0) return start.env.PARDEV_SETUP;
+  return [...commands, start.env.PARDEV_SETUP ?? ''].join('\n');
 }
 
 function writeArtifact(ctx: LaunchContext, name: string, content: string, mode = 0o600): string {
