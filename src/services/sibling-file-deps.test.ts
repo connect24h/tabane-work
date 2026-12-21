@@ -23,6 +23,7 @@ beforeEach(() => {
     mkdirSync(path, { recursive: true });
   }
   writeFileSync(join(lib, 'nested', 'index.js'), 'original');
+  writeFileSync(join(lib, 'package.json'), JSON.stringify({ name: 'lib' }));
   manifest({ dependencies: { lib: 'file:../shared/lib' } });
 });
 
@@ -44,7 +45,10 @@ it('copies read-only files from all dependency sections and refreshes them from 
     devDependencies: { dev: 'link:../dev' },
     optionalDependencies: { optional: 'file:../optional' },
   });
-  for (const name of ['dev', 'optional']) mkdirSync(join(repo, '..', name));
+  for (const name of ['dev', 'optional']) {
+    mkdirSync(join(repo, '..', name));
+    writeFileSync(join(repo, '..', name, 'package.json'), JSON.stringify({ name }));
+  }
 
   expect(prepareSiblingFileDeps(repo, checkout)).toEqual([]);
   const file = join(copy, 'nested', 'index.js');
@@ -124,4 +128,21 @@ it('keeps an unmarked destination and refuses a symlink in the destination path'
   symlinkSync(join(lib, '..'), join(checkout, '..', 'shared'));
   expect(prepareSiblingFileDeps(repo, checkout)).toHaveLength(1);
   expect(statSync(lib).mode & 0o200).toBe(0o200);
+});
+
+it('copies only the npm package named by the dependency and never hidden directories', () => {
+  manifest({ dependencies: { other: 'file:../shared/lib' } });
+  expect(prepareSiblingFileDeps(repo, checkout).join('\n')).toMatch(/not the npm package named by the dependency/);
+  expect(existsSync(copy)).toBe(false);
+
+  const hidden = join(dir, 'projects', '.secrets');
+  mkdirSync(hidden);
+  writeFileSync(join(hidden, 'package.json'), JSON.stringify({ name: 'keys' }));
+  manifest({ dependencies: { keys: 'file:../.secrets' } });
+  expect(prepareSiblingFileDeps(repo, checkout).join('\n')).toMatch(/without hidden parts/);
+
+  symlinkSync(hidden, join(dir, 'projects', 'plain'));
+  manifest({ dependencies: { keys: 'file:../plain' } });
+  expect(prepareSiblingFileDeps(repo, checkout).join('\n')).toMatch(/resolves into a hidden directory/);
+  expect(existsSync(join(checkout, '..', 'plain'))).toBe(false);
 });

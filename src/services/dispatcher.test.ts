@@ -991,6 +991,7 @@ it('prepares sibling copies in separate external run directories before runner s
   mkdirSync(join(dir, 'lib'));
   writeFileSync(join(dir, 'lib', 'index.js'), 'fixture library');
   writeFileSync(join(repo, 'package.json'), JSON.stringify({ dependencies: { lib: 'file:../lib' } }));
+  writeFileSync(join(join(dir, 'lib'), 'package.json'), JSON.stringify({ name: 'lib' }));
   fixtureGit('-C', repo, 'add', 'package.json');
   fixtureGit('-C', repo, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'Fixture');
   addProject('demo', repo);

@@ -1,5 +1,5 @@
 import {
-  chmodSync, closeSync, constants, copyFileSync, fstatSync, lstatSync, mkdirSync, mkdtempSync,
+  chmodSync, closeSync, constants, copyFileSync, fchmodSync, fstatSync, lstatSync, mkdirSync, mkdtempSync,
   openSync, opendirSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, writeFileSync,
 } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
@@ -19,7 +19,7 @@ const packageJson = z.object({ dependencies, devDependencies: dependencies, opti
 const relativePath = z.string().max(4096).refine((path) => {
   const parts = path.split('/');
   return parts.length <= MAX_DEPTH && !/[\\\0]/u.test(path)
-    && parts.every((part) => part !== '' && part !== '.' && part !== '..' && !excluded.has(part));
+    && parts.every((part) => part !== '' && !part.startsWith('.') && !excluded.has(part));
 });
 const copyRegistry = z.strictObject({ version: z.literal(1), paths: z.array(relativePath) });
 
@@ -60,18 +60,33 @@ function registeredCopies(checkout: string): string[] {
 }
 
 function dependencyPaths(repo: string, warnings: string[]): string[] {
+  return [...dependencySpecs(repo, warnings).keys()].sort();
+}
+
+/** Maps each sibling path to the package name that must be declared in its package.json. */
+function dependencySpecs(repo: string, warnings: string[]): Map<string, string> {
   const manifest = readText(join(repo, 'package.json'));
-  if (manifest === undefined) return [];
+  if (manifest === undefined) return new Map();
   const { dependencies, devDependencies, optionalDependencies } = packageJson.parse(JSON.parse(manifest));
-  const paths = new Set<string>();
-  for (const spec of [dependencies, devDependencies, optionalDependencies].flatMap((deps) => Object.values(deps ?? {}))) {
+  const paths = new Map<string, string>();
+  for (const [name, spec] of [dependencies, devDependencies, optionalDependencies].flatMap((deps) => Object.entries(deps ?? {}))) {
     const match = /^(?:file|link):(.*)$/su.exec(spec)?.[1];
     if (match === undefined || (!match.startsWith('..') && !isAbsolute(match))) continue;
     const parsed = relativePath.safeParse(match.slice(3));
-    if (match.startsWith('../') && parsed.success) paths.add(parsed.data);
-    else warnings.push(`Skipped sibling dependency ${terminalSafe(spec)}: expected file:../ or link:../ followed by a relative path`);
+    if (match.startsWith('../') && parsed.success) paths.set(parsed.data, name);
+    else warnings.push(`Skipped sibling dependency ${terminalSafe(spec)}: expected file:../ or link:../ followed by a relative path without hidden parts`);
   }
-  return [...paths].sort();
+  return paths;
+}
+
+const packageName = z.object({ name: z.string() });
+
+/** Only a real npm package whose name matches the dependency key may be copied. */
+function requirePackage(source: string, name: string): void {
+  const manifest = readText(join(source, 'package.json'));
+  if (manifest === undefined || packageName.safeParse(JSON.parse(manifest)).data?.name !== name) {
+    throw new Error('source is not the npm package named by the dependency');
+  }
 }
 
 export function declaresSiblingFileDeps(repo: string): boolean {
@@ -86,6 +101,10 @@ function sourceDirectory(repo: string, checkout: string, path: string): string {
   for (const part of path.split('/')) {
     source = realpathSync(join(source, part));
     if (source === parent || !inside(parent, source)) throw new Error('source escapes the project parent');
+  }
+  // A plain name may still resolve into a hidden directory (credentials, state, pardev checkouts) through a symlink.
+  if (relative(parent, source).split(sep).some((part) => part.startsWith('.'))) {
+    throw new Error('source resolves into a hidden directory');
   }
   if (overlaps(repo, source) || overlaps(dirname(checkout), source)) {
     throw new Error('source must stay outside the project and run directories');
@@ -134,12 +153,25 @@ function removeCopy(path: string): void {
     return;
   }
   // Deleting entries only requires directory write permission. Leave files and link targets alone.
-  chmodSync(path, 0o700);
+  // Change the mode through a descriptor of the directory itself, and stop if the path was swapped meanwhile.
+  const before = lstatSync(path);
+  const fd = openSync(path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+  try {
+    const opened = fstatSync(fd);
+    if (opened.dev !== before.dev || opened.ino !== before.ino) throw new Error('copy changed while it was being removed');
+    fchmodSync(fd, 0o700);
+  } finally {
+    closeSync(fd);
+  }
   const names = readdirSync(path);
   for (const name of names) {
     if (name !== MARKER) removeCopy(join(path, name));
   }
   if (names.includes(MARKER)) removeCopy(join(path, MARKER));
+  const after = lstatSync(path);
+  if (!after.isDirectory() || after.dev !== before.dev || after.ino !== before.ino) {
+    throw new Error('copy changed while it was being removed');
+  }
   rmdirSync(path);
 }
 
@@ -207,11 +239,13 @@ function removeManagedCopy(repo: string, checkout: string, path: string): void {
   if (!overlaps(repo, target) && isManaged(target, checkout, path)) removeCopy(target);
 }
 
-function refreshCopy(repo: string, checkout: string, path: string): void {
+function refreshCopy(repo: string, checkout: string, path: string, name: string): void {
   const target = destination(checkout, path);
   if (overlaps(repo, target)) throw new Error('destination conflicts with the project repo');
   try {
-    publishCopy(sourceDirectory(repo, checkout, path), checkout, path);
+    const source = sourceDirectory(repo, checkout, path);
+    requirePackage(source, name);
+    publishCopy(source, checkout, path);
   } catch (error) {
     removeManagedCopy(repo, checkout, path);
     throw error;
@@ -224,7 +258,8 @@ export function prepareSiblingFileDeps(repo: string, checkout: string): string[]
   try {
     repo = realpathSync(repo);
     checkout = realpathSync(checkout);
-    const paths = dependencyPaths(repo, warnings);
+    const specs = dependencySpecs(repo, warnings);
+    const paths = [...specs.keys()].sort();
     if (!safeCheckoutParent(repo, checkout)) {
       if (paths.length > 0) throw new Error('checkout needs a separate run directory');
       return warnings;
@@ -248,7 +283,7 @@ export function prepareSiblingFileDeps(repo: string, checkout: string): string[]
     for (const path of paths) {
       if (copied.some((parent) => path.startsWith(`${parent}/`))) continue;
       try {
-        refreshCopy(repo, checkout, path);
+        refreshCopy(repo, checkout, path, specs.get(path)!);
         copied.push(path);
       } catch (error) {
         warnings.push(`Skipped sibling dependency ${terminalSafe(path)}: ${reason(error)}`);

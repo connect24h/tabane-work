@@ -69,6 +69,7 @@ it.each([false, true])('removes verified sibling copies with archiveDirty=%s', (
   mkdirSync(source, { recursive: true });
   writeFileSync(join(source, 'index.js'), 'first');
   writeFileSync(join(repo, 'package.json'), JSON.stringify({ dependencies: { lib: 'file:../shared/lib' } }));
+  writeFileSync(join(source, 'package.json'), JSON.stringify({ name: 'lib' }));
   writeFileSync(join(repo, 'pnpm-lock.yaml'), 'fixture lockfile');
   git('add', 'package.json', 'pnpm-lock.yaml');
   git('commit', '-qm', 'Add sibling dependency');
@@ -253,6 +254,7 @@ it('cleans sibling copies from a finished external review checkout', () => {
   const { review } = finishedReview(true);
   mkdirSync(join(dir, 'lib'));
   writeFileSync(join(repo, 'package.json'), JSON.stringify({ dependencies: { lib: 'file:../lib' } }));
+  writeFileSync(join(join(dir, 'lib'), 'package.json'), JSON.stringify({ name: 'lib' }));
   expect(prepareSiblingFileDeps(repo, review)).toEqual([]);
   const copy = join(review, '..', 'lib');
   try {

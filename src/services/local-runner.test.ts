@@ -57,6 +57,7 @@ it('provides the sibling copy before launching the local worker', async () => {
     mkdirSync(join(dir, 'lib'));
     writeFileSync(join(dir, 'lib', 'index.js'), 'fixture library');
     writeFileSync(join(repo, 'package.json'), JSON.stringify({ dependencies: { lib: 'file:../lib' } }));
+    writeFileSync(join(join(dir, 'lib'), 'package.json'), JSON.stringify({ name: 'lib' }));
     git('init', '-q', '-b', 'main');
     git('add', 'package.json');
     git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'Fixture');
