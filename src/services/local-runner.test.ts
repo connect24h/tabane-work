@@ -144,6 +144,7 @@ it('gives the Claude implementer Bash only together with a closed sandbox', () =
     enabled: true, allowUnsandboxedCommands: false, failIfUnavailable: true,
     network: { allowedDomains: [], strictAllowlist: true },
   });
+  expect(settings.sandbox.filesystem).toMatchObject({ denyRead: expect.arrayContaining(['~/.ssh', '~/.git-credentials', '~/.npmrc']) });
 });
 
 it('puts the sandbox directory ahead of PATH for Claude only', () => {

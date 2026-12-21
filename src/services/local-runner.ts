@@ -105,7 +105,11 @@ export const CLAUDE_SANDBOX_SETTINGS = JSON.stringify({
     enabled: true, autoAllowBashIfSandboxed: true, allowUnsandboxedCommands: false, failIfUnavailable: true,
     network: { allowedDomains: [], strictAllowlist: true },
     filesystem: {
-      denyRead: ['~/.ssh', '~/.gnupg', '~/.aws', '~/.config', '~/.codex', '~/.gemini', '~/.claude', '~/.local/share/claude'],
+      // The checkout itself can live under the home directory, so the list names credential stores instead.
+      denyRead: [
+        '~/.ssh', '~/.gnupg', '~/.aws', '~/.config', '~/.codex', '~/.gemini', '~/.claude', '~/.local/share/claude',
+        '~/.git-credentials', '~/.netrc', '~/.docker', '~/.kube', '~/.npmrc', '~/.pypirc',
+      ],
     },
   },
 });
