@@ -188,3 +188,11 @@ it('keeps the other workers reading the prompt from standard input', () => {
   expect(withAgyPromptFile(localWorkerArgs('agy', true), '/tmp/fixture/prompt.md')).toContain('/tmp/fixture');
   expect(localWorkerArgs('codex', true).at(-1)).toBe('-');
 });
+
+it('keeps agy plan mode effective for read-only runs', () => {
+  // agy prints "--mode plan has no effect while slash command expansion is disabled".
+  expect(localWorkerArgs('agy', true)).not.toContain('--disable-slash-commands');
+  expect(localWorkerArgs('agy', false)).toContain('--disable-slash-commands');
+  const instruction = withAgyPromptFile(localWorkerArgs('agy', true), '/tmp/fixture/prompt.md').at(-1)!;
+  expect(instruction.startsWith('Read the task file /tmp/fixture/prompt.md')).toBe(true);
+});

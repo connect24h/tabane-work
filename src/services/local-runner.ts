@@ -175,8 +175,10 @@ export function localWorkerArgs(worker: WorkerName, readOnly: boolean, agyModel?
         '--print', '--strict-mcp-config', ...claudeWorkerArgs(readOnly, CLAUDE_SANDBOX_SETTINGS),
       ];
     case 'agy':
+      // agy ignores --mode plan while slash commands are disabled, so read-only runs keep them enabled.
+      // That is safe because --print only ever carries the fixed "read the task file" instruction.
       return [
-        '--sandbox', '--mode', readOnly ? 'plan' : 'accept-edits', '--disable-slash-commands',
+        '--sandbox', '--mode', readOnly ? 'plan' : 'accept-edits', ...(readOnly ? [] : ['--disable-slash-commands']),
         ...(agyModel === undefined ? [] : ['--model', agyModel]),
         '--print', AGY_PROMPT_PLACEHOLDER,
       ];
