@@ -55,7 +55,9 @@ function assertTrustedWorktree({ path, gitDir, commonDir }: TrustedWorktree): vo
     throw new Error('Worktree commondir does not point to the project repository.');
   }
   for (const name of ['config', 'config.worktree']) {
-    if (lstatSync(join(gitDir, name), { throwIfNoEntry: false })) {
+    const stat = lstatSync(join(gitDir, name), { throwIfNoEntry: false });
+    // The Claude Code sandbox leaves an empty regular file where it denied writes. It holds no settings.
+    if (stat && !(stat.isFile() && stat.size === 0)) {
       throw new Error(`Worktree git directory must not contain ${name}.`);
     }
   }

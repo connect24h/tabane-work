@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { devNull, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
@@ -83,4 +83,32 @@ it.each([
   ['sub', '!', null],
 ])('rewrites %s/.gitignore line %j relative to the top level', (dir, line, expected) => {
   expect(rebaseIgnorePattern(dir, line)).toBe(expected);
+});
+
+it.each([
+  ['an empty sandbox placeholder', (path: string) => writeFileSync(path, ''), true],
+  ['a file with settings', (path: string) => writeFileSync(path, '[core]\n\tfsmonitor = /tmp/fixture-hook\n'), false],
+  ['a symlink to an empty file', (path: string) => { writeFileSync(`${path}.target`, ''); symlinkSync(`${path}.target`, path); }, false],
+])('treats config.worktree as %s', (_name, create, accepted) => {
+  const git = vi.mocked(spawnSync);
+  git.mockReturnValue({ status: 0, stdout: '', stderr: '', pid: 1, output: [], signal: null });
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'tabane-work-worktree-')));
+  try {
+    const worktree = join(root, 'checkout');
+    const commonDir = join(root, 'repo.git');
+    const gitDir = join(commonDir, 'worktrees', 'checkout');
+    mkdirSync(worktree);
+    mkdirSync(gitDir, { recursive: true });
+    writeFileSync(join(worktree, '.git'), `gitdir: ${gitDir}\n`);
+    writeFileSync(join(gitDir, 'gitdir'), `${join(worktree, '.git')}\n`);
+    writeFileSync(join(gitDir, 'commondir'), '../..\n');
+    writeFileSync(join(gitDir, 'HEAD'), 'ref: refs/heads/main\n');
+    create(join(gitDir, 'config.worktree'));
+    const tree = { path: worktree, gitDir, commonDir, attrSource: '4b825dc642cb6eb9a060e54bf8d69288fbee4904' };
+    const read = () => readWorktreeDiffStat(tree, '0123456789abcdef0123456789abcdef01234567');
+    if (accepted) expect(read()).toBe('');
+    else expect(read).toThrow('must not contain config.worktree');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
