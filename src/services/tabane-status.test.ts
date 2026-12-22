@@ -7,12 +7,13 @@ import { evaluateBudget, type TabaneStatusOutput, type TabaneWindow } from '../d
 import { readTabaneStatus } from './tabane-status.ts';
 
 const { spawnStatus } = vi.hoisted(() => ({
-  spawnStatus: vi.fn<() => Pick<SpawnSyncReturns<string>, 'stdout' | 'stderr' | 'status'>>(),
+  spawnStatus: vi.fn<() => Pick<SpawnSyncReturns<string>, 'stdout' | 'stderr' | 'status' | 'error'>>(),
 }));
 vi.mock('node:child_process', () => ({ spawnSync: spawnStatus }));
 
 const OBSERVED_AT = '2026-12-05T00:00:00.000Z';
 const DEFAULT_RESET = '2026-12-09T00:00:00.000Z';
+const LEDGER_FALLBACK = 'Shared ledger quota is unavailable. Using local quota status.';
 
 function windowFor(source: string, overrides: Partial<TabaneWindow> = {}): TabaneWindow {
   return {
@@ -35,10 +36,12 @@ describe('readTabaneStatus', () => {
   let cachePath: string;
 
   beforeEach(() => {
+    spawnStatus.mockReset();
     dir = mkdtempSync(join(tmpdir(), 'tabane-work-status-'));
     cachePath = join(dir, 'tabane', 'status-cache.json');
     vi.stubEnv('TABANE_WORK_STATE_DIR', undefined);
     vi.stubEnv('XDG_STATE_HOME', dir);
+    vi.stubEnv('TABANE_CORE_SCRIPT', undefined);
     vi.setSystemTime(new Date(OBSERVED_AT));
   });
 
@@ -53,6 +56,54 @@ describe('readTabaneStatus', () => {
     spawnStatus.mockReturnValueOnce({ stdout: JSON.stringify(status), stderr: '', status: status.warning ? 2 : 0 });
     return readTabaneStatus({ tabaneBin: 'tabane-fixture' });
   }
+
+  it('reads local quota by default', () => {
+    const window = windowFor('codex');
+    expect(read([window]).windows).toEqual([window]);
+    expect(spawnStatus).toHaveBeenCalledExactlyOnceWith('tabane-fixture', ['status', '--json'], {
+      encoding: 'utf-8', timeout: 30_000,
+    });
+  });
+
+  it.each([0, 1, 2])('uses ledger windows and failures on exit %i', (exitCode) => {
+    const status = {
+      windows: [windowFor('codex', { usedPercent: 90 })],
+      failures: exitCode === 1 ? ['claude: observation unavailable'] : [],
+      warning: exitCode === 2,
+    };
+    spawnStatus.mockReturnValueOnce({ stdout: JSON.stringify(status), stderr: '', status: exitCode });
+    expect(readTabaneStatus({ tabaneScript: '/tmp/tabane-fixture.mjs', quotaSource: 'ledger' })).toEqual(status);
+    expect(spawnStatus).toHaveBeenCalledExactlyOnceWith(process.execPath, ['/tmp/tabane-fixture.mjs', 'status', '--ledger', '--json'], {
+      encoding: 'utf-8', timeout: 30_000,
+    });
+  });
+
+  it.each([
+    { scenario: 'a spawn error', stdout: '', error: Object.assign(new Error('missing'), { code: 'ENOENT' }) },
+    { scenario: 'a timeout', stdout: JSON.stringify({ windows: [windowFor('codex')], failures: [], warning: false }),
+      error: Object.assign(new Error('timeout'), { code: 'ETIMEDOUT' }) },
+    { scenario: 'empty output', stdout: ' \n' },
+    { scenario: 'invalid JSON', stdout: '{oops' },
+    { scenario: 'invalid quota data', stdout: '{"windows":null,"failures":[],"warning":false}' },
+    { scenario: 'an unsupported option', stdout: '', stderr: 'Unknown option --ledger', status: 1 },
+    { scenario: 'no windows', stdout: '{"windows":[],"failures":["no shared data"],"warning":false}', status: 1 },
+  ])('falls back to local quota after $scenario', ({ scenario: _scenario, ...result }) => {
+    // A cached window must not make an empty ledger result look usable.
+    read([windowFor('codex', { usedPercent: 80 })]);
+    spawnStatus.mockClear();
+    const local = { windows: [windowFor('codex')], failures: ['agy: observation unavailable'], warning: true };
+    spawnStatus.mockReturnValueOnce({ stderr: '', status: null, ...result });
+    spawnStatus.mockReturnValueOnce({ stdout: JSON.stringify(local), stderr: '', status: 2 });
+
+    expect(readTabaneStatus({ tabaneBin: 'tabane-fixture', quotaSource: 'ledger' })).toEqual({
+      ...local, failures: [...local.failures, LEDGER_FALLBACK],
+    });
+    const options = { encoding: 'utf-8', timeout: 30_000 };
+    expect(spawnStatus.mock.calls).toEqual([
+      ['tabane-fixture', ['status', '--ledger', '--json'], options],
+      ['tabane-fixture', ['status', '--json'], options],
+    ]);
+  });
 
   it('provides no scheduling capacity when the CLI result is missing or invalid', () => {
     read([windowFor('claude')]);

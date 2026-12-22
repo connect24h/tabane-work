@@ -127,6 +127,7 @@ export function startSiteServe(args: readonly string[], rt: CliRuntime): Server 
     log: (line) => rt.stderr.write(`${line}\n`),
     minFreeDiskGB: cfg.limits.minFreeDiskGB,
     pace: cfg.pace,
+    quotaSource: cfg.quotaSource,
     ...(rt.readStatus ? { readStatus: rt.readStatus } : {}),
   });
   server.listen(port, '127.0.0.1', () => {

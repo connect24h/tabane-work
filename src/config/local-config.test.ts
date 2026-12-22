@@ -25,6 +25,7 @@ describe('loadLocalConfig', () => {
     expect(cfg.manifestsDir).toBeNull();
     expect(cfg.boardLinks).toEqual([{ label: '← Usage dashboard (tabane)', href: './' }]);
     expect(cfg.boardMode).toBe('actions');
+    expect(cfg.quotaSource).toBe('local');
     expect(cfg.weeklyUsageCapPercent).toBeNull();
   });
 
@@ -168,6 +169,18 @@ describe('loadLocalConfig', () => {
 
     writeFileSync(file, JSON.stringify({ pace: 'fast' }));
     expect(() => loadLocalConfig(file, {})).toThrow(/pace/);
+  });
+
+  it.each(['local', 'ledger'])('accepts the %s quota source', (quotaSource) => {
+    const file = join(dir, 'config.json');
+    writeFileSync(file, JSON.stringify({ quotaSource }));
+    expect(loadLocalConfig(file, {}).quotaSource).toBe(quotaSource);
+  });
+
+  it('rejects an unknown quota source', () => {
+    const file = join(dir, 'config.json');
+    writeFileSync(file, JSON.stringify({ quotaSource: 'remote' }));
+    expect(() => loadLocalConfig(file, {})).toThrow(/quotaSource/);
   });
 
   it.each([10, 50, 95])('accepts a weekly usage cap of %i percent', (weeklyUsageCapPercent) => {

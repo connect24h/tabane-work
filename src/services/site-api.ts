@@ -1,6 +1,6 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { z } from 'zod';
-import { DEFAULT_WORK_LIMITS } from '../config/local-config.ts';
+import { DEFAULT_WORK_LIMITS, type QuotaSource } from '../config/local-config.ts';
 import {
   bindWorkerAccounts, budgetPolicyForPace, evaluateBudget, tabaneStatusSchema,
   type Pace, type TabaneStatusOutput, type WorkerName,
@@ -45,6 +45,7 @@ interface SiteApiOptions {
   readonly readStatus?: () => TabaneStatusOutput;
   readonly minFreeDiskGB?: number;
   readonly pace?: Pace;
+  readonly quotaSource?: QuotaSource;
 }
 
 function routeRequest(req: IncomingMessage): Route {
@@ -139,7 +140,8 @@ function respondToOperation(res: ServerResponse, reply: SiteOperationReply): voi
 
 function readClaimStatus(options: SiteApiOptions): TabaneStatusOutput | undefined {
   try {
-    return tabaneStatusSchema.parse((options.readStatus ?? readTabaneStatus)());
+    const status = options.readStatus?.() ?? readTabaneStatus({ quotaSource: options.quotaSource ?? 'local' });
+    return tabaneStatusSchema.parse(status);
   } catch {
     options.log?.('tabane-work site serve: could not read quota status');
     return undefined;

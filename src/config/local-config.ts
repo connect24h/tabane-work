@@ -82,6 +82,9 @@ function resolveLimits(raw: z.infer<typeof limitsSchema> | undefined): WorkLimit
   };
 }
 
+const quotaSourceSchema = z.enum(['local', 'ledger']);
+export type QuotaSource = z.infer<typeof quotaSourceSchema>;
+
 const localConfigSchema = z.object({
   protectedPaths: z.array(z.string().min(1)).default([]),
   defaultDisabledProjects: z.array(z.string().min(1)).default([]),
@@ -96,6 +99,7 @@ const localConfigSchema = z.object({
   workerAccounts: z.partialRecord(z.enum(WORKER_NAMES), z.string().regex(/^[a-z0-9][a-z0-9-]{0,31}$/)).optional(),
   limits: limitsSchema.optional(),
   pace: z.enum(PACES).optional(),
+  quotaSource: quotaSourceSchema.default('local'),
   weeklyUsageCapPercent: z.number().int().min(10).max(95).optional(),
   autoApprove: z.boolean().default(false),
   workers: z.array(z.enum(WORKER_NAMES)).min(1)
@@ -129,6 +133,7 @@ export interface LocalConfig {
   /** Pace of automatic dispatch; TABANE_WORK_PACE overrides the config file. */
   readonly pace: Pace;
   readonly paceSource: PaceSource;
+  readonly quotaSource: QuotaSource;
   /** Optional ceiling on both the weekly pacing target and hard stop. */
   readonly weeklyUsageCapPercent: number | null;
   /** Approve every proposal of an enabled project at each dispatch, without waiting for a person. */
@@ -214,6 +219,7 @@ export function loadLocalConfig(
     ...(parsed.agyModel === undefined ? {} : { agyModel: parsed.agyModel }),
     ...(parsed.workerAccounts === undefined ? {} : { workerAccounts: parsed.workerAccounts }),
     ...pace,
+    quotaSource: parsed.quotaSource,
     weeklyUsageCapPercent: parsed.weeklyUsageCapPercent ?? null,
     autoApprove: parsed.autoApprove,
     workers: parsed.workers ?? null,

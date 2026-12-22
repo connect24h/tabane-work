@@ -154,6 +154,10 @@ function evaluatePacedBudget(status: Parameters<typeof evaluateBudget>[0], now: 
   return evaluateBudget(status, now, budgetPolicyForPace(cfg.pace, cfg.weeklyUsageCapPercent));
 }
 
+function readQuotaStatus(cfg: LocalConfig, rt: CliRuntime): ReturnType<typeof readTabaneStatus> {
+  return rt.readStatus?.() ?? readTabaneStatus({ quotaSource: cfg.quotaSource });
+}
+
 function handleBudget(args: readonly string[], { cfg, rt }: ProjectCliContext): number {
   const { values } = parseArgs({
     args: [...args],
@@ -164,7 +168,7 @@ function handleBudget(args: readonly string[], { cfg, rt }: ProjectCliContext): 
     },
     allowPositionals: true,
   });
-  const status = bindWorkerAccounts((rt.readStatus ?? readTabaneStatus)(), cfg.workerAccounts);
+  const status = bindWorkerAccounts(readQuotaStatus(cfg, rt), cfg.workerAccounts);
   const now = (rt.now ?? (() => new Date()))();
   const budget = evaluatePacedBudget(status, now, cfg);
   const kind = asEnum(values.kind, TASK_KINDS, 'implement');
@@ -565,7 +569,7 @@ function handleDispatch(args: readonly string[], db: WorkDb, { cfg, rt }: Projec
     },
   });
   // Read the quota before taking `now`: an observation stamped after `now` does not count as fresh.
-  const status = bindWorkerAccounts((rt.readStatus ?? readTabaneStatus)(), cfg.workerAccounts);
+  const status = bindWorkerAccounts(readQuotaStatus(cfg, rt), cfg.workerAccounts);
   const now = (rt.now ?? (() => new Date()))();
   // Claims left by a dispatcher that stopped before launching would otherwise hold project slots forever.
   if (!values['dry-run']) {
@@ -659,7 +663,7 @@ function handleReport(args: readonly string[], rt: CliRuntime): number {
 
 function writeBoard(db: WorkDb, cfg: LocalConfig, rt: CliRuntime, output: string): void {
   const now = (rt.now ?? (() => new Date()))();
-  const budget = evaluatePacedBudget((rt.readStatus ?? readTabaneStatus)(), now, cfg);
+  const budget = evaluatePacedBudget(readQuotaStatus(cfg, rt), now, cfg);
   const secret = cfg.boardMode === 'actions' && cfg.boardActions ? loadBoardActionsSecret(defaultStateDir()) : null;
   const html = renderWorkBoard({
     budget,

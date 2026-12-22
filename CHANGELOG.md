@@ -17,6 +17,8 @@ dispatches coding CLIs (Codex, Claude Code, agy) to separate git worktrees withi
   tabane's dashboard. The page runs no script.
 - `lang` setting (`en` by default, or `ja`) for the board, task names and the instructions sent to workers.
 - `agyModel` setting: the model is passed to agy only when it is set.
+- `quotaSource` setting defaults to `local`. Opt in to `ledger` to include quota readings from other machines
+  that share the same accounts. A fallback to local readings is reported when the ledger is unavailable or empty.
 - `pace` setting (`normal` by default, `turbo` or `conserve`), overridden by `TABANE_WORK_PACE`. `turbo` stops
   at 90% of each weekly quota. `conserve` keeps `dispatch` from starting new tasks and automatic scans, while
   cross-reviews of finished work, `sync` and `board` continue. `budget` and `dispatch --json` report the pace

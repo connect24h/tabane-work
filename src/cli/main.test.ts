@@ -81,22 +81,24 @@ describe('tabane-work CLI', () => {
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     vi.unstubAllEnvs();
     rmSync(dir, { recursive: true, force: true });
   });
 
-  function exec(argv: string[], overrides: Partial<CliRuntime> = {}) {
+  function exec(argv: string[], overrides: Omit<Partial<CliRuntime>, 'readStatus'> & { readStatus?: CliRuntime['readStatus'] } = {}) {
     let out = '';
     let err = '';
+    const { readStatus, ...runtime } = { readStatus: () => MOCK_STATUS, ...overrides };
     const code = runCli(argv, {
       stdout: { write: (s) => { out += s; } },
       stderr: { write: (s) => { err += s; } },
       dbPath,
-      readStatus: () => MOCK_STATUS,
+      ...(readStatus ? { readStatus } : {}),
       now: () => new Date('2026-12-05T02:36:00.000Z'),
       isInteractive: false,
       measureDisk: (path) => ({ path, freeBytes: 100 * 1024 ** 3 }),
-      ...overrides,
+      ...runtime,
     });
     return { code, out, err };
   }
@@ -256,6 +258,44 @@ describe('tabane-work CLI', () => {
       workers: { codex: { blocked: true, recommendedConcurrency: 0 }, claude: { blocked: false } },
     });
     expect(dispatch().assignments).toMatchObject([{ worker: 'claude' }]);
+  });
+
+  it('stops new work at the weekly cap reported by the ledger', () => {
+    const file = join(dir, 'config.json');
+    const script = join(dir, 'quota.mjs');
+    vi.setSystemTime(new Date('2026-12-05T02:36:00.000Z'));
+    vi.stubEnv('TABANE_CORE_SCRIPT', script);
+    vi.stubEnv('TABANE_WORK_STATE_DIR', join(dir, 'state'));
+    const windows = MOCK_STATUS.windows.filter(({ source }) => source === 'codex')
+      .map((window) => ({ ...window, resetsAt: '2026-12-05T20:00:00.000Z', elapsed: 0.9 }));
+    const status = { ...MOCK_STATUS, windows };
+    writeFileSync(script, [
+      "import { writeFileSync } from 'node:fs';",
+      `const status = ${JSON.stringify(status)};`,
+      "if (process.argv.includes('--ledger')) status.windows[0].usedPercent = 55;",
+      'writeFileSync(1, JSON.stringify(status));',
+    ].join('\n'));
+    const config = { weeklyUsageCapPercent: 50, interactiveCap: false };
+    const overrides = { readStatus: undefined };
+    const budget = () => exec(['budget', '--json'], overrides);
+    const dispatch = () => JSON.parse(exec(['dispatch', '--dry-run', '--json'], overrides).out).plan;
+    exec(['project', 'add', '--id', 'demo', '--repo', gitRepo()]);
+    exec(['task', 'add', '--project', 'demo', '--title', 'Wait for shared quota']);
+
+    writeFileSync(file, JSON.stringify(config));
+    expect(JSON.parse(budget().out)).toMatchObject({ failures: [], workers: { codex: { usedPercent: 9, blocked: false } } });
+    expect(dispatch().assignments).toMatchObject([{ worker: 'codex' }]);
+
+    writeFileSync(file, JSON.stringify({ ...config, quotaSource: 'ledger' }));
+    const stopped = budget();
+    expect(stopped.code).toBe(2);
+    expect(JSON.parse(stopped.out).workers.codex).toMatchObject({
+      usedPercent: 55, blocked: true, reason: 'weekly usage 55% reached hard stop (50%)',
+    });
+    expect(dispatch().assignments).toEqual([]);
+    const htmlPath = join(dir, 'work.html');
+    expect(exec(['board', '-o', htmlPath], overrides).code).toBe(0);
+    expect(readFileSync(htmlPath, 'utf-8')).toContain('Used 55%');
   });
 
   it('accepts a Claude task preference and dispatches the implementation to Claude', () => {

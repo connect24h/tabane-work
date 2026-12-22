@@ -192,6 +192,9 @@ Use the [example config](examples/config.example.json) in `~/.config/tabane-work
 - `lang`: `"en"` (default) or `"ja"`, the language of the board and of the instructions sent to workers.
 - `agyModel`: the model passed to agy with `--model`. Without it, agy uses its own default.
 - `workerAccounts`: the account of each provider that the local worker is signed into.
+- `quotaSource` defaults to `"local"` and uses this machine's quota readings. Set it to `"ledger"` to include
+  usage from other machines that share the same accounts through tabane's shared ledger. If `tabane status --ledger --json`
+  is unavailable or returns an invalid or empty snapshot, tabane-work falls back to `tabane status --json` and reports the fallback.
 - `pace`: how much automatic dispatch may use. `"normal"` (default) paces each weekly quota toward 95%.
   `"turbo"` paces the same way but stops at 90% of each weekly quota, leaving 10%. The 5-hour limits stay the same.
   `"conserve"` keeps `dispatch` from starting new tasks and automatic scans. Cross-reviews of finished

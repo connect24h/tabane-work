@@ -2,7 +2,7 @@ import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { debuglog } from 'node:util';
-import { defaultStateDir } from '../config/local-config.ts';
+import { defaultStateDir, type QuotaSource } from '../config/local-config.ts';
 import { hasFreshQuotaTimestamps, isActiveQuotaWindow, tabaneStatusSchema, type TabaneStatusOutput, type TabaneWindow } from '../domain/budget.ts';
 import { assertPrivateDirectory, writePrivateState } from '../store/private-state.ts';
 
@@ -10,20 +10,19 @@ export interface StatusReaderOptions {
   readonly nodeBin?: string;
   readonly tabaneScript?: string;
   readonly tabaneBin?: string;
+  readonly quotaSource?: QuotaSource;
 }
 
 const debug = debuglog('tabane-work');
 
-function resolveInvocation(options: StatusReaderOptions): { readonly cmd: string; readonly args: readonly string[] } {
+function resolveInvocation(options: StatusReaderOptions, source: QuotaSource): { readonly cmd: string; readonly args: string[] } {
+  const args = source === 'ledger' ? ['status', '--ledger', '--json'] : ['status', '--json'];
   const explicitScript = options.tabaneScript ?? process.env.TABANE_CORE_SCRIPT;
   if (explicitScript) {
-    return { cmd: options.nodeBin ?? process.execPath, args: [explicitScript, 'status', '--json'] };
+    return { cmd: options.nodeBin ?? process.execPath, args: [explicitScript, ...args] };
   }
   const explicitBin = options.tabaneBin ?? process.env.TABANE_CORE_BIN;
-  if (explicitBin) {
-    return { cmd: explicitBin, args: ['status', '--json'] };
-  }
-  return { cmd: 'tabane', args: ['status', '--json'] };
+  return { cmd: explicitBin || 'tabane', args };
 }
 
 function readCache(cachePath: string): TabaneWindow[] {
@@ -65,20 +64,36 @@ function fillMissingSources(status: TabaneStatusOutput): TabaneStatusOutput {
   return { ...status, windows: [...live.filter((window) => !restoredSources.has(window.source)), ...fallback] };
 }
 
-export function readTabaneStatus(options: StatusReaderOptions = {}): TabaneStatusOutput {
-  const { cmd, args } = resolveInvocation(options);
-  const res = spawnSync(cmd, [...args], {
+function runStatus(options: StatusReaderOptions, source: QuotaSource): TabaneStatusOutput | string {
+  const { cmd, args } = resolveInvocation(options, source);
+  const res = spawnSync(cmd, args, {
     encoding: 'utf-8',
     timeout: 30_000,
   });
-  // tabane status exits 2 when a window hits warning threshold, yet still emits valid JSON on stdout.
+  // Failures and warnings use exit codes 1 and 2 and can still include usable windows on stdout.
   const raw = res.stdout?.trim();
   if (!raw || res.error) {
-    return { windows: [], failures: ['Tabane quota data is unavailable. Check tabane status and PATH.'], warning: false };
+    return 'Tabane quota data is unavailable. Check tabane status and PATH.';
   }
   try {
-    return fillMissingSources(tabaneStatusSchema.parse(JSON.parse(raw)));
+    return tabaneStatusSchema.parse(JSON.parse(raw));
   } catch {
-    return { windows: [], failures: ['Tabane returned invalid quota data.'], warning: false };
+    return 'Tabane returned invalid quota data.';
   }
+}
+
+export function readTabaneStatus(options: StatusReaderOptions = {}): TabaneStatusOutput {
+  const useLedger = options.quotaSource === 'ledger';
+  if (useLedger) {
+    const ledger = runStatus(options, 'ledger');
+    if (typeof ledger !== 'string' && ledger.windows.length > 0) return fillMissingSources(ledger);
+  }
+
+  const local = runStatus(options, 'local');
+  const status = typeof local === 'string'
+    ? { windows: [], failures: [local], warning: false }
+    : fillMissingSources(local);
+  return useLedger ? {
+    ...status, failures: [...status.failures, 'Shared ledger quota is unavailable. Using local quota status.'],
+  } : status;
 }
