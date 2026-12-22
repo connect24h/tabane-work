@@ -68,6 +68,18 @@ export interface UpsertProjectInput {
   readonly sourceManifest: string | null;
 }
 
+/** Settings to change on a registered project; an undefined one keeps its stored value. */
+export interface ProjectChanges {
+  readonly repoPath?: string | undefined;
+  readonly defaultBranch?: string | undefined;
+  readonly priority?: number | undefined;
+  readonly concurrency?: number | undefined;
+  readonly testCommand?: string | undefined;
+  readonly lintCommand?: string | undefined;
+  readonly enabled?: boolean | undefined;
+  readonly siteOnly?: boolean | undefined;
+}
+
 export interface TaskRecord {
   readonly id: number;
   readonly projectId: string;
@@ -528,6 +540,32 @@ export class WorkDb {
     const record = this.getProject(input.id);
     if (!record) throw new Error(`Failed to read project after upsert: ${input.id}`);
     return record;
+  }
+
+  /**
+   * Changes only the given settings. The other columns are not rewritten from a parsed record,
+   * so autonomy keys that this version's schema does not know also survive.
+   */
+  updateProject(id: string, changes: ProjectChanges, now: Date = new Date()): ProjectRecord {
+    const columns: readonly (readonly [string, string | number | undefined])[] = [
+      ['repo_path', changes.repoPath === undefined ? undefined : this.validateRepoPath(changes.repoPath)],
+      ['default_branch', changes.defaultBranch],
+      ['priority', changes.priority],
+      ['concurrency', changes.concurrency],
+      ['test_command', changes.testCommand],
+      ['lint_command', changes.lintCommand],
+      ['enabled', changes.enabled === undefined ? undefined : Number(changes.enabled)],
+      ['site_only', changes.siteOnly === undefined ? undefined : Number(changes.siteOnly)],
+      ['updated_at', now.toISOString()],
+    ];
+    const given = columns.flatMap(([column, value]) => (value === undefined ? [] : [{ column, value }]));
+    const res = this.db
+      .prepare(`UPDATE projects SET ${given.map(({ column }) => `${column} = ?`).join(', ')} WHERE id = ?`)
+      .run(...given.map(({ value }) => value), id);
+    if (res.changes === 0) throw new Error(`Project not found: ${id}`);
+    const updated = this.getProject(id);
+    if (!updated) throw new Error(`Project not found after update: ${id}`);
+    return updated;
   }
 
   getProject(id: string): ProjectRecord | null {

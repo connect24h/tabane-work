@@ -5,6 +5,7 @@ import { devNull, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { DEFAULT_AUTONOMY } from '../domain/autonomy.ts';
 import type { TabaneStatusOutput } from '../domain/budget.ts';
 import { terminalSafe } from '../render/terminal-text.ts';
 import { buildTaskPrompt } from '../services/dispatch-prompts.ts';
@@ -585,6 +586,76 @@ describe('tabane-work CLI', () => {
 
     expect(exec(['project', 'add', '--id', 'demo', '--repo', gitRepo()]).code).toBe(0);
     expect(JSON.parse(exec(['project', 'list', '--json']).out)).toMatchObject([{ id: 'demo' }]);
+  });
+
+  describe('project add on a registered project', () => {
+    function readRow(): Record<string, unknown> {
+      const raw = new DatabaseSync(dbPath);
+      try {
+        return { ...raw.prepare('SELECT * FROM projects WHERE id = ?').get('demo') };
+      } finally {
+        raw.close();
+      }
+    }
+
+    /** Gives every setting a non-default value, including an autonomy key this version does not know. */
+    function customProject(): Record<string, unknown> {
+      exec(['project', 'add', '--id', 'demo', '--repo', gitRepo()]);
+      const raw = new DatabaseSync(dbPath);
+      try {
+        raw.prepare(
+          `UPDATE projects SET default_branch = 'develop', priority = 80, concurrency = 3, test_command = 'old test',
+            lint_command = 'old lint', slack_channel = 'example-channel', quiet_hours_json = ?, autonomy_json = ?,
+            enabled = 0, source_manifest = 'demo.yaml', site_only = 1, updated_at = '2026-01-01T00:00:00.000Z'
+          WHERE id = 'demo'`,
+        ).run(
+          JSON.stringify({ start: '22:00', end: '07:00' }),
+          JSON.stringify({ push_branch: 'auto', future_setting: true }),
+        );
+      } finally {
+        raw.close();
+      }
+      return readRow();
+    }
+
+    it('changes only the test command when only --test is given', () => {
+      const before = customProject();
+      const res = exec(['project', 'add', '--id', 'demo', '--test', 'new test', '--json']);
+      expect(res.code).toBe(0);
+      expect(JSON.parse(res.out)).toMatchObject({ testCommand: 'new test', priority: 80, enabled: false });
+      const after = readRow();
+      expect(after).toEqual({ ...before, test_command: 'new test', updated_at: after.updated_at });
+      expect(after.updated_at).not.toBe(before.updated_at);
+    });
+
+    it('changes every option that is given, even to the value of a default', () => {
+      const before = customProject();
+      const repo = gitRepo(join(dir, 'moved'));
+      exec(['project', 'add', '--id', 'demo', '--repo', repo, '--branch', 'main', '--priority', '50', '--concurrency', '1', '--lint', 'new lint']);
+      const after = readRow();
+      expect(after).toEqual({
+        ...before, repo_path: after.repo_path, default_branch: 'main', priority: 50, concurrency: 1,
+        lint_command: 'new lint', updated_at: after.updated_at,
+      });
+      expect(after.repo_path).not.toBe(before.repo_path);
+    });
+
+    it('pauses an enabled project with --paused', () => {
+      exec(['project', 'add', '--id', 'demo', '--repo', gitRepo()]);
+      const before = readRow();
+      exec(['project', 'add', '--id', 'demo', '--paused']);
+      expect(readRow()).toEqual({ ...before, enabled: 0, updated_at: expect.any(String) });
+    });
+  });
+
+  it('registers a new project with the defaults and still requires --repo', () => {
+    expect(() => exec(['project', 'add', '--id', 'demo', '--test', 'pnpm test'])).toThrow(/Usage: project add/);
+    const res = exec(['project', 'add', '--id', 'demo', '--repo', gitRepo(), '--json']);
+    expect(JSON.parse(res.out)).toMatchObject({
+      id: 'demo', defaultBranch: 'main', priority: 50, concurrency: 1, testCommand: null, lintCommand: null,
+      slackChannel: null, quietHours: null, autonomy: DEFAULT_AUTONOMY, enabled: true, siteOnly: false, sourceManifest: null,
+    });
+    expect(() => exec(['project', 'add', '--id', 'demo', '--repo', ''])).toThrow(/Usage: project add/);
   });
 
   it.each([

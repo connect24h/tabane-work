@@ -59,6 +59,8 @@ dispatches coding CLIs (Codex, Claude Code, agy) to separate git worktrees withi
 - Quiet hours use the configured time zone. Unknown time zones are rejected with a readable error.
 - Invalid or expired quota timestamps are rejected.
 - `project add` refuses a `--repo` that does not exist or is not a Git work tree.
+- `project add` with a registered `--id` changes only the options given, and `--repo` can be omitted. It used
+  to reset the other settings, including autonomy, to their defaults.
 - `--help` and `-h` after any command print the usage text instead of failing.
 - Node.js's `ExperimentalWarning` for `node:sqlite` is no longer printed on every command.
 - The example config leaves `timeZone` unset, so the system time zone applies, as documented.

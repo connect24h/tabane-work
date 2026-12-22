@@ -94,7 +94,7 @@ The autonomy fields `local_commit`, `push_branch`, `open_pr`, `merge_pr`, `deplo
 
 | Command | Options |
 | --- | --- |
-| `project add` | `--id` and `--repo` (required), `--branch` (default `main`), `--priority` (default 50), `--concurrency` (default 1), `--test`, `--lint`, `--paused` |
+| `project add` | `--id` and `--repo` (required), `--branch` (default `main`), `--priority` (default 50), `--concurrency` (default 1), `--test`, `--lint`, `--paused`. For a registered `--id`, only the options given change and `--repo` is optional |
 | `project site-only <id> on\|off` | Run the project’s writing tasks (implement, verify, design) only at sites. Use `project add --site-only` to enable this when registering a project. |
 | `project import` | `--dir` (default `manifestsDir`), `--disable <id,...>` to register those projects paused |
 | `site add <id>` | `--os <linux\|wsl\|macos>` and `--worker <name>` (required), `--project <id>` for a registered project, `--account <worker>=<label>`. Repeat `--worker`, `--project` and `--account` as needed. Prints the new token once. |

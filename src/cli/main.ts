@@ -52,7 +52,9 @@ import { implementationBase, openTrustedWorktree, readWorktreePatch } from '../s
 import { collectReport, reportOptions } from '../services/report.ts';
 import { formatReport } from '../services/report-markdown.ts';
 import { readTabaneStatus } from '../services/tabane-status.ts';
-import { TASK_STATUSES, WorkDb, type TaskRecord, type TaskStatus } from '../store/work-db.ts';
+import {
+  TASK_STATUSES, WorkDb, type ProjectChanges, type TaskRecord, type TaskStatus, type UpsertProjectInput,
+} from '../store/work-db.ts';
 import { writePrivateState } from '../store/private-state.ts';
 import { handleSite, handleSiteRun } from './site-cli.ts';
 
@@ -279,34 +281,53 @@ function handleProjectAdd(rest: readonly string[], db: WorkDb, rt: CliRuntime): 
     options: {
       id: { type: 'string' },
       repo: { type: 'string' },
-      branch: { type: 'string', default: 'main' },
-      priority: { type: 'string', default: '50' },
-      concurrency: { type: 'string', default: '1' },
+      branch: { type: 'string' },
+      priority: { type: 'string' },
+      concurrency: { type: 'string' },
       test: { type: 'string' },
       lint: { type: 'string' },
-      paused: { type: 'boolean', default: false },
+      paused: { type: 'boolean' },
       'site-only': { type: 'boolean' },
       json: { type: 'boolean', default: false },
     },
   });
-  if (!values.id || !values.repo) throw new Error('Usage: project add --id <id> --repo <path>');
-  const record = db.upsertProject({
-    id: values.id,
-    repoPath: assertGitWorkTree(db.validateRepoPath(values.repo)),
+  const { id, repo } = values;
+  const exists = Boolean(id && db.getProject(id));
+  // Only a registered project already has a repository to fall back on.
+  if (!id || repo === '' || (repo === undefined && !exists)) throw new Error('Usage: project add --id <id> --repo <path>');
+  const changes: ProjectChanges = {
+    repoPath: repo === undefined ? undefined : assertGitWorkTree(db.validateRepoPath(repo)),
     defaultBranch: values.branch,
-    priority: Number(values.priority),
-    concurrency: Number(values.concurrency),
-    testCommand: values.test ?? null,
-    lintCommand: values.lint ?? null,
+    priority: values.priority === undefined ? undefined : Number(values.priority),
+    concurrency: values.concurrency === undefined ? undefined : Number(values.concurrency),
+    testCommand: values.test,
+    lintCommand: values.lint,
+    enabled: values.paused ? false : undefined,
+    siteOnly: values['site-only'] ? true : undefined,
+  };
+  const record = exists ? db.updateProject(id, changes) : db.upsertProject(newProject(id, changes));
+  writeOut(rt, record, Boolean(values.json), `Saved project ${record.id} (${record.repoPath})`);
+  return 0;
+}
+
+/** Fills in the defaults that apply only when a project is registered for the first time. */
+function newProject(id: string, given: ProjectChanges): UpsertProjectInput {
+  if (given.repoPath === undefined) throw new Error('A new project needs a repository path');
+  return {
+    id,
+    repoPath: given.repoPath,
+    defaultBranch: given.defaultBranch ?? 'main',
+    priority: given.priority ?? 50,
+    concurrency: given.concurrency ?? 1,
+    testCommand: given.testCommand ?? null,
+    lintCommand: given.lintCommand ?? null,
     slackChannel: null,
     quietHours: null,
     autonomy: DEFAULT_AUTONOMY,
-    enabled: !values.paused,
-    ...(values['site-only'] ? { siteOnly: true } : {}),
+    enabled: given.enabled ?? true,
+    siteOnly: given.siteOnly ?? false,
     sourceManifest: null,
-  });
-  writeOut(rt, record, Boolean(values.json), `Saved project ${record.id} (${record.repoPath})`);
-  return 0;
+  };
 }
 
 /** A typo in --repo would otherwise register a project that every later dispatch skips silently. */

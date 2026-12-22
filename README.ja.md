@@ -98,7 +98,7 @@ tabane-work board
 
 | コマンド | オプション |
 | --- | --- |
-| `project add` | `--id` と `--repo`（必須）、`--branch`（既定は `main`）、`--priority`（既定は50）、`--concurrency`（既定は1）、`--test`、`--lint`、`--paused` |
+| `project add` | `--id` と `--repo`（必須）、`--branch`（既定は `main`）、`--priority`（既定は50）、`--concurrency`（既定は1）、`--test`、`--lint`、`--paused`。登録済みの `--id` では指定したオプションだけを変更し、`--repo` は省略できる |
 | `project site-only <id> on\|off` | プロジェクトの書き込みタスク（implement、verify、design）を site でのみ実行する。登録時は `project add --site-only` で有効にできる。 |
 | `project import` | `--dir`（既定は `manifestsDir`）、`--disable <id,...>`（指定したプロジェクトを一時停止の状態で登録） |
 | `site add <id>` | `--os <linux\|wsl\|macos>` と `--worker <name>`（必須）、登録済みプロジェクトを指定する `--project <id>`、`--account <worker>=<label>`。`--worker`、`--project`、`--account` は繰り返し指定できます。発行したトークンは1回だけ表示します。 |
