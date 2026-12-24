@@ -1,4 +1,4 @@
-import { existsSync, realpathSync } from 'node:fs';
+import { existsSync, readdirSync, realpathSync } from 'node:fs';
 import { basename, join, resolve, sep } from 'node:path';
 import { defaultStateDir } from '../config/local-config.ts';
 import { terminalSafe } from '../render/terminal-text.ts';
@@ -15,6 +15,14 @@ import { removeSiblingFileDeps, siblingFileDepCopies } from './sibling-file-deps
 
 const FINISHED_STATUSES = new Set<TaskRecord['status']>(['done', 'failed', 'rejected']);
 const RUNNER_BRANCH_PREFIX = 'pardev/';
+/** Runs started by the dispatcher, and the task or review id at the start of each slug in them. */
+const DISPATCHED_RUN = /^tw-[\w-]+$/;
+const RUN_SLUG = /^([tr])(\d+)(?:-[\w-]+)?$/;
+
+interface RunRef {
+  readonly run: string;
+  readonly slug: string;
+}
 
 export interface CleanupItem {
   readonly taskId: number;
@@ -24,6 +32,8 @@ export interface CleanupItem {
   readonly removeWorktree: boolean;
   readonly deleteBranch: boolean;
   readonly archiveDir?: string;
+  /** Set for a checkout of an earlier run that a retry or a new review replaced. */
+  readonly superseded?: RunRef;
   /** Why something is kept. */
   readonly reason?: string;
 }
@@ -40,6 +50,7 @@ interface Candidate {
   readonly kind: CleanupItem['kind'];
   readonly worktree: string;
   readonly branch: string | null;
+  readonly superseded?: RunRef;
 }
 
 function checkoutHasChanges(tree: TrustedWorktree, kind: CleanupItem['kind']): boolean {
@@ -68,7 +79,53 @@ function candidates(db: WorkDb, home: string): readonly Candidate[] {
     const review = reviewCandidate(db, { task, project }, home);
     if (review) found.push(review);
   }
-  return found.filter(({ worktree }) => existsSync(worktree));
+  return [...found.filter(({ worktree }) => existsSync(worktree)), ...supersededCandidates(db, home)];
+}
+
+/** Checkouts of earlier runs. A task records only its latest run, so nothing else would ever remove these. */
+function supersededCandidates(db: WorkDb, home: string): readonly Candidate[] {
+  const found: Candidate[] = [];
+  for (const run of directories(home).filter((name) => DISPATCHED_RUN.test(name))) {
+    for (const slug of directories(join(home, run))) {
+      const match = RUN_SLUG.exec(slug);
+      const worktree = join(home, run, slug, 'worktree-checkout');
+      if (!match || !existsSync(worktree)) continue;
+      const task = db.getTask(Number(match[2]));
+      const project = task && db.getProject(task.projectId);
+      if (!task || !project || !isSuperseded(task, { run, slug }, worktree)) continue;
+      found.push({
+        task, project, kind: match[1] === 'r' ? 'review' : 'implementation', worktree,
+        branch: `${RUNNER_BRANCH_PREFIX}${run}/${slug}`, superseded: { run, slug },
+      });
+    }
+  }
+  return found;
+}
+
+function directories(path: string): readonly string[] {
+  if (!existsSync(path)) return [];
+  return readdirSync(path, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map(({ name }) => name).toSorted();
+}
+
+/** The run has ended, and the task refers to it neither as its work, its review nor its checkout. */
+function isSuperseded(task: TaskRecord, { run, slug }: RunRef, worktree: string): boolean {
+  if (task.pardevRun === run && task.pardevTask === slug) return false;
+  if (task.reviewPardevRun === run && task.reviewPardevTask === slug) return false;
+  if (task.worktreePath && existsSync(task.worktreePath) && realpathSync(task.worktreePath) === realpathSync(worktree)) {
+    return false;
+  }
+  const metadata = join(worktree, '..');
+  return readMetadata(metadata, 'exit') !== '' && !processExists(readMetadata(metadata, 'pid'));
+}
+
+function processExists(pid: string): boolean {
+  if (!/^[1-9]\d*$/.test(pid)) return false;
+  try {
+    process.kill(Number(pid), 0);
+    return true;
+  } catch (error) {
+    return !(error instanceof Error && 'code' in error && error.code === 'ESRCH');
+  }
 }
 
 function reviewCandidate(db: WorkDb, { task, project }: Pick<Candidate, 'task' | 'project'>, home: string): Candidate | undefined {
@@ -96,11 +153,13 @@ function reviewCandidate(db: WorkDb, { task, project }: Pick<Candidate, 'task' |
   }
 }
 
-function planItem(db: WorkDb, { task, project, kind, worktree, branch }: Candidate, archiveDir?: string): CleanupItem {
+function planItem(db: WorkDb, candidate: Candidate, archiveDir?: string): CleanupItem {
+  const { task, project, kind, worktree, branch, superseded } = candidate;
+  const origin = superseded ? { superseded } : {};
   const keep = (reason: string): CleanupItem => ({
-    taskId: task.id, kind, worktree, branch, removeWorktree: false, deleteBranch: false, reason,
+    taskId: task.id, kind, worktree, branch, ...origin, removeWorktree: false, deleteBranch: false, reason,
   });
-  if (kind === 'review' && task.reviewStatus === 'running') return keep('the review is still running');
+  if (!superseded && kind === 'review' && task.reviewStatus === 'running') return keep('the review is still running');
   let tree: TrustedWorktree;
   let dirty: boolean;
   try {
@@ -111,7 +170,7 @@ function planItem(db: WorkDb, { task, project, kind, worktree, branch }: Candida
     return keep(`not a trusted checkout: ${error instanceof Error ? error.message : String(error)}`);
   }
   const item = {
-    taskId: task.id, kind, worktree: tree.path, branch, removeWorktree: true,
+    taskId: task.id, kind, worktree: tree.path, branch, ...origin, removeWorktree: true,
     ...(dirty && archiveDir !== undefined ? { archiveDir } : {}),
   };
   if (!branch || !branchExists(project.repoPath, branch)) return { ...item, deleteBranch: false };
@@ -124,9 +183,9 @@ function planItem(db: WorkDb, { task, project, kind, worktree, branch }: Candida
   return { ...item, deleteBranch: true };
 }
 
-function archiveName(task: TaskRecord, kind: CleanupItem['kind']): string {
-  const run = kind === 'review' ? task.reviewPardevRun : task.pardevRun;
-  const slug = kind === 'review' ? task.reviewPardevTask : task.pardevTask;
+function archiveName(task: TaskRecord, { kind, superseded }: CleanupItem): string {
+  const run = superseded?.run ?? (kind === 'review' ? task.reviewPardevRun : task.pardevRun);
+  const slug = superseded?.slug ?? (kind === 'review' ? task.reviewPardevTask : task.pardevTask);
   const safe = (value: string) => value.replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 100);
   return `${safe(run || 'task')}-${safe(slug || `t${task.id}`)}`;
 }
@@ -139,15 +198,17 @@ export function applyCleanup(db: WorkDb, items: readonly CleanupItem[]): readonl
     if (!item.removeWorktree) continue;
     const task = db.getTask(item.taskId);
     const project = task && db.getProject(task.projectId);
-    if (!task || !project || !FINISHED_STATUSES.has(task.status)) continue;
-    if (item.kind === 'review' && task.reviewStatus === 'running') continue;
+    if (!task || !project) continue;
+    if (item.superseded) {
+      if (!isSuperseded(task, item.superseded, item.worktree)) continue;
+    } else if (!FINISHED_STATUSES.has(task.status) || (item.kind === 'review' && task.reviewStatus === 'running')) continue;
     const repo = db.validateRepoPath(project.repoPath);
     const tree = openTrustedWorktree(repo, db.validateRepoPath(item.worktree));
     if (checkoutHasChanges(tree, item.kind)) {
       if (item.archiveDir === undefined) continue;
       try {
         archiveCheckout(tree, { taskId: task.id, projectId: project.id, branch: item.branch }, {
-          dir: item.archiveDir, name: archiveName(task, item.kind),
+          dir: item.archiveDir, name: archiveName(task, item),
           removalPaths: [...removalPaths, ...siblingFileDepCopies(repo, tree.path)],
         });
       } catch (error) {
@@ -164,7 +225,7 @@ export function applyCleanup(db: WorkDb, items: readonly CleanupItem[]): readonl
       failures.push({ ...item, reason, removeWorktree: false, deleteBranch: false });
       continue;
     }
-    if (item.kind === 'implementation') db.clearTaskWorktree(task.id);
+    if (item.kind === 'implementation' && !item.superseded) db.clearTaskWorktree(task.id);
     if (item.deleteBranch && item.branch && branchMergedInto(repo, item.branch, project.defaultBranch)) {
       deleteBranch(repo, item.branch);
     }
@@ -174,7 +235,7 @@ export function applyCleanup(db: WorkDb, items: readonly CleanupItem[]): readonl
 
 /** One plan entry for a terminal; every value from git, the worker or the config is escaped. */
 export function describeCleanupItem(item: CleanupItem): string {
-  const what = `${item.kind === 'review' ? 'review checkout' : 'checkout'} of task #${item.taskId}`;
+  const what = `${item.superseded ? 'earlier ' : ''}${item.kind === 'review' ? 'review checkout' : 'checkout'} of task #${item.taskId}`;
   const verb = item.removeWorktree ? (item.archiveDir === undefined ? 'remove' : 'archive and remove') : 'keep';
   const action = `${verb} ${what}: ${terminalSafe(item.worktree)}`;
   const branch = item.branch === null ? [] : [`  ${item.deleteBranch ? 'delete' : 'keep'} branch ${terminalSafe(item.branch)}`];

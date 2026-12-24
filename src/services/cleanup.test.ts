@@ -355,3 +355,72 @@ it('escapes control characters from worker- and git-supplied values in the human
   expect(text).toContain('keep checkout of task #9');
   expect(text.split('\n')).toHaveLength(3);
 });
+
+function supersededRun(id: number, run: string, slug: string, options: { exit?: string; pid?: string; file?: string } = {}) {
+  const metadata = join(dir, 'runs', run, slug);
+  const worktree = join(metadata, 'worktree-checkout');
+  const branch = `pardev/${run}/${slug}`;
+  git('worktree', 'add', '-q', '-b', branch, worktree, 'main');
+  if (options.exit !== '') writeFileSync(join(metadata, 'exit'), options.exit ?? '0');
+  if (options.pid) writeFileSync(join(metadata, 'pid'), options.pid);
+  if (options.file) writeFileSync(join(worktree, options.file), 'left over\n');
+  return { id, worktree, branch };
+}
+
+it('archives and removes checkouts of earlier runs while the task itself is still open', () => {
+  const current = task('running', 'pardev/run/t1');
+  const work = supersededRun(current.id, 'tw-old', `t${current.id}`, { file: 'untracked' });
+  const review = supersededRun(current.id, 'tw-old', `r${current.id}-0-retry1`, { file: LOCAL_REVIEW_PATCH });
+  const archiveDir = join(dir, 'archives');
+  const options = { pardevHome: join(dir, 'runs'), archiveDirty: true, archiveDir };
+
+  expect(applyCleanup(db, planCleanup(db, options))).toEqual([]);
+  expect(existsSync(work.worktree)).toBe(false);
+  expect(existsSync(review.worktree)).toBe(false);
+  expect(existsSync(join(archiveDir, `tw-old-t${current.id}.tar.gz`))).toBe(true);
+  expect(existsSync(join(archiveDir, `tw-old-r${current.id}-0-retry1.tar.gz`))).toBe(false);
+  expect(existsSync(current.worktree)).toBe(true);
+  expect(db.getTask(current.id)?.worktreePath).toBe(current.worktree);
+  expect(branches()).toEqual(['main', 'pardev/run/t1']);
+});
+
+it('keeps the recorded checkout of a finished task when only an earlier run is removed', () => {
+  const finished = task('done', 'pardev/run/t1', 'dirty');
+  const old = supersededRun(finished.id, 'tw-old', `t${finished.id}`);
+  applyCleanup(db, planCleanup(db, { pardevHome: join(dir, 'runs') }));
+  expect(existsSync(old.worktree)).toBe(false);
+  expect(db.getTask(finished.id)?.worktreePath).toBe(finished.worktree);
+});
+
+it('keeps earlier runs with changes unless archiving is requested', () => {
+  const current = task('running', 'pardev/run/t1');
+  const old = supersededRun(current.id, 'tw-old', `t${current.id}`, { file: 'untracked' });
+  const plan = planCleanup(db, { pardevHome: join(dir, 'runs') });
+  expect(plan).toEqual([expect.objectContaining({ removeWorktree: false, reason: expect.stringMatching(/changes/) })]);
+  applyCleanup(db, plan);
+  expect(existsSync(old.worktree)).toBe(true);
+});
+
+it('ignores unfinished runs, live workers, unknown tasks and runs not started by tabane-work', () => {
+  const { id } = task('running', 'pardev/run/t1');
+  supersededRun(id, 'tw-starting', `t${id}`, { exit: '' });
+  supersededRun(id, 'tw-live', `t${id}`, { pid: String(process.pid) });
+  supersededRun(id, 'tw-unknown', 't999');
+  supersededRun(id, 'manual', `t${id}`);
+  expect(planCleanup(db, { pardevHome: join(dir, 'runs') })).toEqual([]);
+});
+
+it('keeps an earlier run that became the recorded checkout after planning', () => {
+  const { id } = db.createTask({
+    projectId: 'demo', title: 'Retry', description: '', kind: 'implement', category: 'test', risk: 'low',
+    priority: 50, proposed: false, createdBy: 'user',
+  });
+  const old = supersededRun(id, 'tw-old', `t${id}`);
+  const plan = planCleanup(db, { pardevHome: join(dir, 'runs') });
+  expect(plan).toEqual([expect.objectContaining({ taskId: id, removeWorktree: true })]);
+  db.markTaskRunning(id, {
+    worker: 'codex', orchestrator: 'test', pardevRun: 'tw-old', pardevTask: `t${id}`, branch: old.branch, worktreePath: old.worktree,
+  });
+  applyCleanup(db, plan);
+  expect(existsSync(old.worktree)).toBe(true);
+});
