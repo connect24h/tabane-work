@@ -352,6 +352,37 @@ describe('site API over HTTP', () => {
     expect((await post(`${route}/result`, { ...result, generation: 1 })).status).toBe(409);
   });
 
+  it.each(['expired', 'reported', 'running'] as const)('respects project review concurrency when the site lease is %s', async (status) => {
+    const candidate = task();
+    const implementation = db.markTaskRunning(candidate.id, {
+      worker: 'codex', orchestrator: 'cli', pardevRun: 'run', pardevTask: 'task',
+      branch: 'topic/review', worktreePath: dir,
+    }, NOW);
+    expect(db.markTaskFinished(implementation, {
+      status: 'review', resultSummary: 'Finished', verificationSummary: 'Passed', exitCode: 0, diffStat: '',
+    }, NOW)).toMatchObject({ reviewStatus: 'pending' });
+    const siteTask = task();
+    const { attempt } = await claim();
+    if (status === 'expired') {
+      now = leaseEnd(10);
+      db.siteAttempts.expire(now);
+    } else if (status === 'reported') {
+      expect((await post(`/v1/attempts/${attempt.id}/result`, { ...result, generation: attempt.generation })).status).toBe(204);
+    }
+    expect(db.siteAttempts.list()).toMatchObject([{ id: attempt.id, taskId: siteTask.id, status }]);
+    expect(db.getTask(siteTask.id)).toMatchObject({ status: 'running', orchestrator: `site:${a.id}` });
+
+    const review = { worker: 'claude', pardevRun: 'review', pardevTask: 'r1' } as const;
+    if (status === 'running') {
+      expect(() => db.markReviewRunning(candidate.id, review, now)).toThrow('could not reserve a review slot');
+      expect(db.getTask(candidate.id)?.reviewStatus).toBe('pending');
+    } else {
+      expect(db.markReviewRunning(candidate.id, review, now)).toMatchObject({
+        reviewStatus: 'running', reviewWorker: review.worker, reviewPardevRun: review.pardevRun, reviewPardevTask: review.pardevTask,
+      });
+    }
+  });
+
   it('validates routes, media type, body size and JSON schemas and expires leases on every request', async () => {
     task();
     const { attempt } = await claim();

@@ -908,9 +908,8 @@ export class WorkDb {
           OR (? = 1 AND review_status IN ('error', 'needs_fix') AND review_pardev_run IS ?
             AND review_pardev_task IS ? AND review_notes IS ?))
         AND assigned_worker <> ? AND review_rounds = COALESCE(?, review_rounds)
-        AND (SELECT COUNT(*) FROM tasks AS other WHERE other.project_id = tasks.project_id
-          AND (other.status = 'running' OR (other.status = 'review' AND other.review_status = 'running')))
-          < (SELECT concurrency FROM projects WHERE projects.id = tasks.project_id)
+        AND (SELECT (${PROJECT_SLOT_COUNT_SQL}) < project.concurrency
+          FROM projects AS project WHERE project.id = tasks.project_id)
       RETURNING *
     `).get(meta.worker, meta.pardevRun, meta.pardevTask, now.toISOString(), id,
       Number(Boolean(previous)), Number(Boolean(previous)), previous?.reviewPardevRun ?? null,
