@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
+import { siteAttemptIdSchema } from './site-attempts.ts';
 
 /** One row per site attempt whose result has been applied to its task. */
 export const SITE_RESULTS_SCHEMA_SQL = `
@@ -21,7 +22,7 @@ const resultSchema = z.object({
 });
 
 const pendingRowSchema = z.object({
-  attemptId: z.string(), taskId: z.number().int(), siteId: z.string(), generation: z.number().int(),
+  attemptId: siteAttemptIdSchema, taskId: z.number().int(), siteId: z.string(), generation: z.number().int(),
   projectId: z.string(), resultJson: z.string(),
 });
 
@@ -55,16 +56,17 @@ export class SiteResultStore {
   }
 
   /** Reported attempts whose task the site still holds and that have not been applied yet. */
-  pending(): readonly PendingSiteResult[] {
+  pending(attemptId: string | null = null): readonly PendingSiteResult[] {
     return this.db.prepare(`
       SELECT attempt.id AS attemptId, attempt.task_id AS taskId, attempt.site_id AS siteId,
         attempt.generation, task.project_id AS projectId, attempt.result_json AS resultJson
       FROM site_attempts AS attempt JOIN tasks AS task ON task.id = attempt.task_id
       WHERE attempt.status = 'reported' AND attempt.result_json IS NOT NULL
+        AND (? IS NULL OR attempt.id = ?)
         AND task.status = 'running' AND task.orchestrator = 'site:' || attempt.site_id
         AND NOT EXISTS (SELECT 1 FROM site_harvests WHERE attempt_id = attempt.id)
       ORDER BY attempt.task_id
-    `).all().map((row) => {
+    `).all(attemptId, attemptId).map((row) => {
       const { resultJson, ...rest } = pendingRowSchema.parse(row);
       return { ...rest, result: resultSchema.parse(JSON.parse(resultJson)) };
     });

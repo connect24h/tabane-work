@@ -1,7 +1,9 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, rmSync } from 'node:fs';
 import { devNull } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import type { DatabaseSync } from 'node:sqlite';
+import { ensurePrivateDirectory } from '../store/private-state.ts';
 import type { PendingSiteResult, SiteBranchToDelete, SiteHarvest } from '../store/site-results.ts';
 import type { ProjectRecord, WorkDb } from '../store/work-db.ts';
 import { MAX_GIT_OUTPUT_BYTES, SAFE_GIT_ARGS } from './git-safety.ts';
@@ -162,22 +164,44 @@ function harvestOne(db: WorkDb, pending: PendingSiteResult, options: SiteSyncOpt
   }
 }
 
+// A separate SQLite file per attempt keeps network I/O outside the work DB's write
+// transaction. The OS releases the lock on process exit. Never unlink a lock file
+// while another sync could have the same inode open.
+function lockAttempt(checkoutRoot: string, attemptId: string): DatabaseSync | null {
+  const directory = join(dirname(checkoutRoot), 'site-sync-locks');
+  ensurePrivateDirectory(directory);
+  const lock = new (process.getBuiltinModule('node:sqlite').DatabaseSync)(join(directory, attemptId));
+  try {
+    lock.exec('BEGIN IMMEDIATE');
+    return lock;
+  } catch (error) {
+    lock.close();
+    if (error instanceof Error && 'errcode' in error && error.errcode === 5) return null; // SQLITE_BUSY
+    throw error;
+  }
+}
+
 function harvest(db: WorkDb, options: SiteSyncOptions, errors: string[]): SiteSyncReport['harvested'] {
   const done: { taskId: number; outcome: SiteHarvest['outcome'] }[] = [];
-  for (const pending of db.siteResults.pending()) {
-    let result: SiteHarvest;
+  for (const { attemptId, taskId } of db.siteResults.pending()) {
+    let lock: DatabaseSync | null = null;
     try {
-      result = harvestOne(db, pending, options);
+      lock = lockAttempt(options.checkoutRoot, attemptId);
+      if (!lock) continue;
+      const [pending] = db.siteResults.pending(attemptId);
+      if (!pending) continue;
+      const result = harvestOne(db, pending, options);
+      if (db.siteResults.apply(pending, result, options.now)) {
+        done.push({ taskId, outcome: result.outcome });
+      } else if (result.worktreePath) {
+        // A person may have released the attempt while git was running.
+        const project = db.getProject(pending.projectId);
+        if (project) removeWorktree(project.repoPath, openTrustedWorktree(project.repoPath, result.worktreePath));
+      }
     } catch (error) {
-      errors.push(`task #${pending.taskId}: ${error instanceof Error ? error.message : 'could not apply the site result'}`);
-      continue;
-    }
-    if (db.siteResults.apply(pending, result, options.now)) {
-      done.push({ taskId: pending.taskId, outcome: result.outcome });
-    } else if (result.worktreePath) {
-      // Another run applied or released the attempt first; drop the duplicate checkout.
-      const project = db.getProject(pending.projectId);
-      if (project) removeWorktree(project.repoPath, openTrustedWorktree(project.repoPath, result.worktreePath));
+      errors.push(`task #${taskId}: ${error instanceof Error ? error.message : 'could not apply the site result'}`);
+    } finally {
+      lock?.close();
     }
   }
   return done;

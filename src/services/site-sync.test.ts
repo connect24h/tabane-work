@@ -2,11 +2,12 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_AUTONOMY } from '../domain/autonomy.ts';
 import { WorkDb } from '../store/work-db.ts';
 import { handleSiteSync } from '../cli/site-sync-cli.ts';
 import { SAFE_GIT_ARGS } from './git-safety.ts';
+import { openTrustedWorktree, readWorktreeDiffStat } from './pardev-worktree.ts';
 import { syncSites } from './site-sync.ts';
 
 const NOW = new Date('2026-12-11T04:00:00.000Z');
@@ -82,9 +83,64 @@ function report(claim: ReturnType<typeof claimTask>, result: { status: 'succeede
   expect(reply.kind).toBe('ok');
 }
 
-const sync = () => syncSites(db, { checkoutRoot: join(dir, 'checkouts'), now: NOW });
+const sync = (connection = db) => syncSites(connection, { checkoutRoot: join(dir, 'checkouts'), now: NOW });
+
+function reportedChange() {
+  const claim = claimTask();
+  report(claim, { status: 'succeeded', branch: claim.branch, commit: sitePush(claim.branch) });
+  return claim.task.id;
+}
+
+function expectReviewDiff(taskId: number) {
+  const task = db.getTask(taskId)!;
+  expect(task.status).toBe('review');
+  const tree = openTrustedWorktree(repo, task.worktreePath!);
+  expect(readWorktreeDiffStat(tree, task.baseCommit!)).toBe('1 files changed');
+}
 
 describe('site sync', () => {
+  it.each(['after listing', 'before applying'])('preserves the review checkout when sync overlaps %s', (stage) => {
+    const taskId = reportedChange();
+    const other = new WorkDb(join(dir, 'work.db'));
+    const pending = db.siteResults.pending.bind(db.siteResults);
+    const apply = db.siteResults.apply.bind(db.siteResults);
+    const otherPending = vi.spyOn(other.siteResults, 'pending');
+    const otherApply = vi.spyOn(other.siteResults, 'apply');
+    const firstApply = vi.spyOn(db.siteResults, 'apply');
+    const reports: ReturnType<typeof sync>[] = [];
+    try {
+      if (stage === 'after listing') {
+        vi.spyOn(db.siteResults, 'pending').mockImplementationOnce(() => {
+          const snapshot = pending();
+          reports.push(sync(other));
+          return snapshot;
+        });
+      } else {
+        firstApply.mockImplementationOnce((...args) => {
+          reports.push(sync(other));
+          return apply(...args);
+        });
+      }
+      reports.push(sync());
+      expect(otherPending.mock.results[0]?.value).toMatchObject([{ taskId }]);
+      expect(reports.flatMap((run) => run.errors)).toEqual([]);
+      expect(reports.flatMap((run) => run.harvested)).toEqual([{ taskId, outcome: 'review' }]);
+      expect(firstApply.mock.calls.length + otherApply.mock.calls.length).toBe(1);
+      expectReviewDiff(taskId);
+    } finally {
+      other.close();
+    }
+  });
+
+  it('retries an interrupted sync with a registered checkout left before apply', () => {
+    const taskId = reportedChange();
+    vi.spyOn(db.siteResults, 'apply').mockImplementationOnce(() => { throw new Error('interrupted'); });
+    expect(sync().errors).toEqual([`task #${taskId}: interrupted`]);
+    expect(db.siteResults.pending()).toMatchObject([{ taskId }]);
+    expect(sync()).toMatchObject({ errors: [], harvested: [{ taskId, outcome: 'review' }] });
+    expectReviewDiff(taskId);
+  });
+
   it('publishes the base branch of every project a site serves', () => {
     const report = sync();
     expect(remoteRef('refs/heads/tw/base/demo')).toBe(git(repo, 'rev-parse', 'main'));
