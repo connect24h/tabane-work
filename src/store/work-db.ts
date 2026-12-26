@@ -663,7 +663,9 @@ export class WorkDb {
     const task = this.getTask(taskId);
     if (!task) throw new Error(`Task not found: ${taskId}`);
     if (goalId !== null) this.goals.assertLinkable(goalId, task.projectId);
-    this.db.prepare('UPDATE tasks SET goal_id = ?, updated_at = ? WHERE id = ?').run(goalId, now.toISOString(), taskId);
+    this.db.prepare(`UPDATE tasks SET goal_id = ?,
+      updated_at = CASE WHEN status IN ('done', 'rejected', 'failed') THEN updated_at ELSE ? END
+      WHERE id = ?`).run(goalId, now.toISOString(), taskId);
     return this.getTask(taskId)!;
   }
 
@@ -863,9 +865,9 @@ export class WorkDb {
 
   /** Forgets the checkout of a finished task after `cleanup` removed it. */
   /** Housekeeping only: updated_at keeps the closing time that the results summary counts by. */
-  clearTaskWorktree(id: number, _now: Date = new Date()): void {
+  clearTaskWorktree(id: number, expectedPath: string): void {
     this.db.prepare(`UPDATE tasks SET worktree_path = NULL
-      WHERE id = ? AND status IN ('done', 'failed', 'rejected')`).run(id);
+      WHERE id = ? AND worktree_path = ? AND status IN ('done', 'failed', 'rejected')`).run(id, expectedPath);
   }
 
   /** Returns a claimed task to the queue when its worker never started. */

@@ -17,6 +17,7 @@ export const tabaneWindowSchema = z.object({
   window: z.string(),
   resetsAt: z.string().nullable(),
   observedAt: z.string(),
+  observingEnv: z.string().regex(/^[a-z0-9][a-z0-9-]{0,31}$/).optional().catch(undefined),
   level: z.enum(['ok', 'warning', 'reset', 'stale']),
   usedPercent: z.number().min(0).max(100).nullable(),
   elapsed: z.number().nullable(),
@@ -29,6 +30,8 @@ export const tabaneWindowSchema = z.object({
 });
 
 export const tabaneStatusSchema = z.object({
+  ledgerState: z.enum(['ok', 'empty', 'partial', 'unavailable']).optional(),
+  cachedSources: z.array(z.string()).optional(),
   windows: z.array(tabaneWindowSchema),
   failures: z.array(z.string()),
   warning: z.boolean(),
@@ -184,10 +187,19 @@ export function isActiveQuotaWindow(window: TabaneWindow, now: number): window i
     (window.resetsAt === null || Date.parse(window.resetsAt) > now);
 }
 
+function agyFamily(readings: TabaneWindow[], model?: string): TabaneWindow[] {
+  const thirdParty = readings.filter((entry) => entry.window === '3p-5h' || entry.window === '3p-7d');
+  const gemini = readings.filter((entry) => !entry.window.startsWith('3p-'));
+  if (model && /claude|gpt/i.test(model)) return thirdParty;
+  if (model || gemini.some((entry) => entry.window === '5h' || entry.window === '7d')) return gemini;
+  return thirdParty.length ? thirdParty : gemini;
+}
+
 /** Restricts scheduling to an account the locally signed-in worker is known to use. */
 export function bindWorkerAccounts(
   status: TabaneStatusOutput,
   accounts: Readonly<Partial<Record<WorkerName, string>>> = {},
+  agyModel?: string,
 ): TabaneStatusOutput {
   const failures = [...status.failures];
   const windows = WORKER_NAMES.flatMap((worker) => {
@@ -196,13 +208,13 @@ export function bindWorkerAccounts(
     if (name !== undefined) {
       const matching = readings.filter(({ accountLabel }) => accountLabel === name);
       if (matching.length === 0) failures.push(`${worker}: no observations for the configured worker account`);
-      return matching;
+      return worker === 'agy' ? agyFamily(matching, agyModel) : matching;
     }
     if (countAccounts(readings) > 1 || readings.some(({ accounts }) => (accounts ?? 1) > 1)) {
       failures.push(`${worker}: set workerAccounts before dispatching with multiple accounts`);
       return [];
     }
-    return readings;
+    return worker === 'agy' ? agyFamily(readings, agyModel) : readings;
   });
   return { ...status, windows, failures };
 }
@@ -212,7 +224,7 @@ function countAccounts(windows: readonly TabaneWindow[]): number {
   const count = (name: string) => new Set(
     windows.filter((window) => window.window === name).map((window) => window.accountLabel ?? window.account ?? window),
   ).size;
-  return Math.max(labels.size, count('7d'), count('5h'));
+  return Math.max(labels.size, count('7d'), count('5h'), count('3p-7d'), count('3p-5h'));
 }
 
 function bestWindow(windows: readonly TabaneWindow[], now: Date): TabaneWindow | undefined {
@@ -221,8 +233,8 @@ function bestWindow(windows: readonly TabaneWindow[], now: Date): TabaneWindow |
 }
 
 function selectAccountWindows(windows: readonly TabaneWindow[], now: Date) {
-  const weeklyWindows = windows.filter((w) => w.window === '7d');
-  const shortWindows = windows.filter((w) => w.window === '5h');
+  const weeklyWindows = windows.filter((w) => w.window === '7d' || (w.source === 'agy' && w.window === '3p-7d'));
+  const shortWindows = windows.filter((w) => w.window === '5h' || (w.source === 'agy' && w.window === '3p-5h'));
   const weekly = bestWindow(weeklyWindows, now);
   // tabane numbers accounts independently in each window. Labels can identify the same account across windows.
   const matchingShort = shortWindows.filter((w) => w.accountLabel !== undefined && w.accountLabel === weekly?.accountLabel);

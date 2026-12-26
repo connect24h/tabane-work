@@ -209,6 +209,9 @@ export function buildAutoScanPrompt(project: ProjectRecord, lang: Lang = 'en', g
     t.scanRules,
     t.scanNoEdits,
     t.scanNoVague,
+    lang === 'ja'
+      ? '- 任意で files に対象ファイルの相対パスを最大5件、expected に関数名と期待する挙動を記載してください。'
+      : '- Optionally include files (up to 5 relative paths) and expected (function name and expected behavior).',
     ...(firstGoal ? [t.scanGoalRule] : []),
     t.scanJson,
     '',

@@ -150,7 +150,8 @@ it('warns on invalid project IDs and caps valid projects at 100', () => {
 
   const { out, err } = exec('results', '--json');
   expect(JSON.parse(out)).toMatchObject({ projects: valid.slice(0, 100).map((id) => ({ id })) });
-  expect(err.trimEnd().split('\n')).toHaveLength(invalid.length);
+  expect(err.trimEnd().split('\n')).toHaveLength(invalid.length + 1);
+  expect(err).toContain('omitted 2 projects');
   expect(err).toContain('with\\nnewline');
   expect(err).toContain('Upper');
 });

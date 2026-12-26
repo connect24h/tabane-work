@@ -285,7 +285,9 @@ describe('WorkDb', () => {
     }, new Date('2026-12-01T00:00:00Z'))!;
 
     // Cleanup is housekeeping: results count finished tasks by this timestamp.
-    db.clearTaskWorktree(task.id, new Date('2026-12-20T00:00:00Z'));
+    db.clearTaskWorktree(task.id, '/tmp/wt/old');
+    expect(db.getTask(task.id)?.worktreePath).toBe('/tmp/wt/t1');
+    db.clearTaskWorktree(task.id, '/tmp/wt/t1');
     expect(db.getTask(task.id)).toMatchObject({ worktreePath: null, updatedAt: finished.updatedAt });
   });
 });

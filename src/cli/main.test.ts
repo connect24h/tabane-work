@@ -192,7 +192,9 @@ describe('tabane-work CLI', () => {
     const res = exec(['dispatch', '--dry-run'], { measureDisk });
 
     expect(res.code).toBe(0);
-    expect(res.out.trimEnd().split('\n')).toHaveLength(5);
+    expect(res.out.trimEnd().split('\n').filter((line) => line.includes('runs'))).toHaveLength(1);
+    expect(res.out).not.toContain('\x1b');
+    expect(res.out).toContain('quota: local | ledger: off');
     expect(res.out).toContain('runs\\n\\x1b[31m is 0 GB');
   });
 
@@ -235,6 +237,23 @@ describe('tabane-work CLI', () => {
     vi.stubEnv('TABANE_WORK_PACE', 'conserve');
     expect(budget()).toMatchObject({ pace: 'conserve', paceSource: 'env' });
     expect(exec(['budget']).out.split('\n')[0]).toBe('pace: conserve (env): dispatch starts no new tasks');
+  });
+
+  it('binds the board to the same account and clock as dispatch', () => {
+    writeFileSync(join(dir, 'config.json'), JSON.stringify({ workerAccounts: { codex: 'second' } }));
+    const windows = ['first', 'second'].map((accountLabel, index) => ({
+      ...MOCK_STATUS.windows[1]!, accountLabel, accounts: 2, account: index + 1, usedPercent: index ? 99 : 10,
+    }));
+    const path = join(dir, 'board.html');
+    let read = false;
+    const readStatus = () => {
+      read = true;
+      return { ...MOCK_STATUS, windows };
+    };
+    const now = () => new Date(read ? windows[0]!.observedAt : '2026-12-05T02:30:00Z');
+    expect(exec(['board', '-o', path], { readStatus, now }).code).toBe(0);
+    expect(readFileSync(path, 'utf-8')).toContain('Used 99%');
+    expect(JSON.parse(exec(['dispatch', '--dry-run', '--json'], { readStatus, now }).out).budget.workers.codex.blocked).toBe(true);
   });
 
   it('reports the configured cap and skips dispatch for a worker at the cap', () => {
@@ -289,6 +308,7 @@ describe('tabane-work CLI', () => {
 
     writeFileSync(file, JSON.stringify({ ...config, quotaSource: 'ledger' }));
     const stopped = budget();
+    expect(JSON.parse(stopped.out).quota).toMatchObject({ requested: 'ledger', ledgerState: 'unknown' });
     expect(stopped.code).toBe(2);
     expect(JSON.parse(stopped.out).workers.codex).toMatchObject({
       usedPercent: 55, blocked: true, reason: 'weekly usage 55% reached hard stop (50%)',

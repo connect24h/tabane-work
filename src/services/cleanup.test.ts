@@ -62,6 +62,22 @@ function task(status: 'done' | 'failed' | 'rejected' | 'running', branch: string
   return { id, worktree, pardevRun: running.pardevRun, pardevTask: running.pardevTask };
 }
 
+it('skips a plan when a retry has replaced the checkout', () => {
+  const old = task('failed', 'old');
+  const plan = planCleanup(db, { pardevHome: join(dir, 'runs') });
+  const path = join(dir, 'retry');
+  git('worktree', 'add', '-q', '-b', 'retry', path, 'main');
+  db.approveTask(old.id);
+  const next = db.markTaskRunning(old.id, {
+    worker: 'codex', orchestrator: 'test', pardevRun: 'new', pardevTask: 'retry', branch: 'retry', worktreePath: path,
+  });
+  db.markTaskFinished(next, { status: 'done', resultSummary: '', verificationSummary: '', exitCode: 0, diffStat: '' });
+  expect(runCleanup(db, plan)).toMatchObject([{ result: 'skipped', removeWorktree: false, reason: 'a newer run has replaced the checkout' }]);
+  expect(db.getTask(old.id)?.worktreePath).toBe(path);
+  expect(existsSync(path)).toBe(true);
+  expect(existsSync(old.worktree)).toBe(true);
+});
+
 const branches = () => git('branch', '--format=%(refname:short)').split('\n').sort();
 
 it.each([false, true])('removes verified sibling copies with archiveDirty=%s', (archiveDirty) => {

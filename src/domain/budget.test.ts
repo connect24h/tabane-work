@@ -76,6 +76,15 @@ function claudeWindow(overrides: Partial<TabaneWindow>): TabaneWindow {
   return { ...weekly, ...overrides };
 }
 
+it('uses one agy model family at a time and honors an explicit model', () => {
+  const gemini = claudeWindow({ source: 'agy', usedPercent: 10 });
+  const other = { ...gemini, window: '3p-7d', usedPercent: 99 };
+  const status = sampleStatus({ windows: [gemini, other] });
+  expect(evaluateBudget(bindWorkerAccounts(status), NOW).workers.agy.usedPercent).toBe(10);
+  expect(evaluateBudget(bindWorkerAccounts(status, {}, 'claude-test'), NOW).workers.agy.blocked).toBe(true);
+  expect(evaluateBudget(bindWorkerAccounts(sampleStatus({ windows: [other] })), NOW).workers.agy.usedPercent).toBe(99);
+});
+
 it('holds an unbound multi-account worker and evaluates only the confirmed local account', () => {
   const status = sampleStatus({ windows: [
     claudeWindow({ accountLabel: 'primary', usedPercent: 99, accounts: 2 }),

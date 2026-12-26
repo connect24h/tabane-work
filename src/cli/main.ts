@@ -19,6 +19,7 @@ import {
   bindWorkerAccounts,
   budgetPolicyForPace,
   evaluateBudget,
+  isActiveQuotaWindow,
   selectWorker,
   type BudgetSummary,
   type TaskKind,
@@ -160,6 +161,31 @@ function readQuotaStatus(cfg: LocalConfig, rt: CliRuntime): ReturnType<typeof re
   return rt.readStatus?.() ?? readTabaneStatus({ quotaSource: cfg.quotaSource });
 }
 
+function readBudget(cfg: LocalConfig, rt: CliRuntime) {
+  const status = bindWorkerAccounts(readQuotaStatus(cfg, rt), cfg.workerAccounts, cfg.agyModel);
+  const now = (rt.now ?? (() => new Date()))();
+  const readings = status.windows.map(({ source, window, observedAt, resetsAt, observingEnv }) => ({
+    source, window, observedAt, resetsAt, observingEnv, cached: status.cachedSources?.includes(source) ?? false,
+  }));
+  const quota = {
+    requested: cfg.quotaSource,
+    ledgerState: cfg.quotaSource === 'ledger' ? status.ledgerState ?? 'unknown' : 'off',
+    readings,
+  };
+  const lines = WORKER_NAMES.map((worker) => {
+    const windows = status.windows.filter((entry) => entry.source === worker && isActiveQuotaWindow(entry, now.getTime()));
+    const observed = windows.map((entry) => entry.observedAt).sort((a, b) => Date.parse(a) - Date.parse(b))[0] ?? 'unknown';
+    const resets = windows.flatMap((entry) => entry.resetsAt ? [entry.resetsAt] : []);
+    const reset = resets.sort((a, b) => Date.parse(a) - Date.parse(b))[0] ?? 'unknown';
+    const envs = [...new Set(windows.flatMap((entry) => entry.observingEnv ? [entry.observingEnv] : []))];
+    const origin = envs.length ? ' from ' + envs.join(', ') : '';
+    const cached = status.cachedSources?.includes(worker) ? ' (cache)' : '';
+    return `  ${worker}${cached}${origin}: oldest observation ${observed}, next reset ${reset}`;
+  });
+  const budget = { ...evaluatePacedBudget(status, now, cfg), quota };
+  return { status, now, budget, diagnostics: [`quota: ${quota.requested} | ledger: ${quota.ledgerState}`, ...lines] };
+}
+
 function handleBudget(args: readonly string[], { cfg, rt }: ProjectCliContext): number {
   const { values } = parseArgs({
     args: [...args],
@@ -170,9 +196,7 @@ function handleBudget(args: readonly string[], { cfg, rt }: ProjectCliContext): 
     },
     allowPositionals: true,
   });
-  const status = bindWorkerAccounts(readQuotaStatus(cfg, rt), cfg.workerAccounts);
-  const now = (rt.now ?? (() => new Date()))();
-  const budget = evaluatePacedBudget(status, now, cfg);
+  const { status, budget, diagnostics } = readBudget(cfg, rt);
   const kind = asEnum(values.kind, TASK_KINDS, 'implement');
   const recommended = selectWorker(budget, kind, asOptWorker(values.preferred));
   const payload = {
@@ -191,7 +215,8 @@ function handleBudget(args: readonly string[], { cfg, rt }: ProjectCliContext): 
       return `  ${name.padEnd(7)} used:${used.padEnd(6)} target:${w.targetPercent}% slack:${w.slack}% conc:${w.recommendedConcurrency}${fiveH} (${w.reason})`;
     }),
     `recommended(${kind}): ${recommended ? `${recommended.worker} [${recommended.reason}]` : 'none (no eligible worker)'}`,
-    ...status.failures,
+    ...diagnostics,
+    ...status.failures.map(terminalSafe),
   ];
   writeOut(rt, payload, Boolean(values.json), lines.join('\n'));
   return budget.mode === 'stop' ? 2 : 0;
@@ -595,15 +620,13 @@ function handleDispatch(args: readonly string[], db: WorkDb, { cfg, rt }: Projec
     },
   });
   // Read the quota before taking `now`: an observation stamped after `now` does not count as fresh.
-  const status = bindWorkerAccounts(readQuotaStatus(cfg, rt), cfg.workerAccounts);
-  const now = (rt.now ?? (() => new Date()))();
+  const { status, now, budget, diagnostics } = readBudget(cfg, rt);
   // Claims left by a dispatcher that stopped before launching would otherwise hold project slots forever.
   if (!values['dry-run']) {
     expireStaleLaunches(db, { now });
     syncRunningReviews(db, { now });
   }
   const autoApproved = cfg.autoApprove && !values['dry-run'] ? autoApproveProposals(db, now) : [];
-  const budget = evaluatePacedBudget(status, now, cfg);
   const pace = { pace: cfg.pace, paceSource: cfg.paceSource };
   const projects = db.listProjects();
   const plan = planDispatch(db, budget, {
@@ -629,7 +652,9 @@ function handleDispatch(args: readonly string[], db: WorkDb, { cfg, rt }: Projec
       `reviews: ${plan.reviewAssignments.map((a) => `#${a.task.id}->${a.worker}`).join(', ') || 'none'}`,
       `autoScan: ${plan.autoScanProjects.join(', ') || 'none'}`,
       ...plan.skippedReasons.map(terminalSafe),
-      ...status.failures,
+      ...diagnostics,
+      ...WORKER_NAMES.filter((name) => budget.workers[name].blocked).map((name) => `${name}: ${budget.workers[name].reason}`),
+      ...status.failures.map(terminalSafe),
     ].join('\n');
     writeOut(rt, { ...pace, budget, plan, executed: [] }, Boolean(values.json), text);
     return 0;
@@ -647,7 +672,7 @@ function handleDispatch(args: readonly string[], db: WorkDb, { cfg, rt }: Projec
     ...(cfg.pace === 'conserve' ? [CONSERVE_PACE_REASON] : []),
     // The journal is where unattended runs are read, so it needs the same reasons as the dry run.
     ...plan.skippedReasons.filter((reason) => reason !== CONSERVE_PACE_REASON).map(terminalSafe),
-    ...status.failures,
+    ...status.failures.map(terminalSafe),
   ].join('\n');
   writeOut(rt, { ...pace, budget, plan, executed }, Boolean(values.json), text);
   return 0;
@@ -688,8 +713,7 @@ function handleReport(args: readonly string[], rt: CliRuntime): number {
 }
 
 function writeBoard(db: WorkDb, cfg: LocalConfig, rt: CliRuntime, output: string): void {
-  const now = (rt.now ?? (() => new Date()))();
-  const budget = evaluatePacedBudget(readQuotaStatus(cfg, rt), now, cfg);
+  const { now, budget } = readBudget(cfg, rt);
   const secret = cfg.boardMode === 'actions' && cfg.boardActions ? loadBoardActionsSecret(defaultStateDir()) : null;
   const html = renderWorkBoard({
     budget,

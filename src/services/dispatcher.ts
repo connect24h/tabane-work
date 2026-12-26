@@ -307,6 +307,8 @@ export function parseReviewVerdict(output: string): z.infer<typeof reviewVerdict
 
 const proposalItemSchema = z.object({
   title: z.string().min(3).max(160),
+  files: z.array(z.string().regex(/^(?!\/|.*\.\.)(?:[\w.-]+\/)*[\w.-]+$/).max(200)).max(5).optional().catch(undefined),
+  expected: z.string().trim().min(1).max(300).optional().catch(undefined),
   description: z.string().max(2000).default(''),
   category: z.enum(TASK_CATEGORIES).default('feature'),
   risk: z.enum(TASK_RISKS).default('medium'),
@@ -316,6 +318,8 @@ const proposalItemSchema = z.object({
 });
 
 export interface ParsedProposal {
+  readonly files?: string[] | undefined;
+  readonly expected?: string | undefined;
   readonly title: string;
   readonly description: string;
   readonly category: TaskCategory;
@@ -537,26 +541,44 @@ function syncFinishedTask(
   return finished ? { taskId: task.id, status: nextStatus } : null;
 }
 
+// A shared file alone is weak evidence. Require a second match on a symbol or expected behavior.
+function proposalDescription(item: ParsedProposal, tasks: readonly TaskRecord[]): string {
+  const files = item.files ?? [];
+  const expected = item.expected ?? '';
+  const words = (text: string) => new Set(text.toLowerCase().match(/[a-z_][a-z0-9_]{4,}/g));
+  const terms = words(expected);
+  const related = tasks.filter((task) => {
+    if (!['proposed', 'ready', 'running', 'review'].includes(task.status) || task.kind === 'propose') return false;
+    const text = task.title + '\n' + task.description;
+    if (!files.some((file) => text.includes(file))) return false;
+    if (expected && text.includes(expected)) return true;
+    const existing = words(text);
+    return [...terms].some((term) => existing.has(term) && !files.some((file) => file.toLowerCase().includes(term)));
+  }).slice(0, 3);
+  return [
+    item.description,
+    files.length && 'Files: ' + files.join(', '),
+    expected && 'Expected: ' + expected,
+    related.length && 'Possibly related: ' + related.map((task) => '#' + task.id).join(', '),
+  ].filter(Boolean).join('\n');
+}
+
 function registerProposals(db: WorkDb, sourceTask: TaskRecord, output: string, now: Date): number {
   const proposals = parseProposalsFromOutput(output);
   if (proposals.length === 0) return 0;
-  const existingTitles = new Set(
-    db
-      .listTasks({ projectId: sourceTask.projectId })
-      .filter((t) => t.status !== 'rejected')
-      .map((t) => t.title.toLowerCase()),
-  );
+  const tasks = [...db.listTasks({ projectId: sourceTask.projectId })];
+  const existingTitles = new Set(tasks.filter((task) => task.status !== 'rejected').map((task) => task.title.toLowerCase()));
   const activeGoalIds = new Set(db.goals.list({ projectId: sourceTask.projectId }).map((goal) => goal.id));
   let count = 0;
   for (const item of proposals) {
     if (existingTitles.has(item.title.toLowerCase())) continue;
     const goalId = item.goalId !== undefined && activeGoalIds.has(item.goalId) ? item.goalId : null;
     const penalty = goalId === null && activeGoalIds.size > 0 ? UNLINKED_PROPOSAL_PENALTY : 0;
-    db.createTask(
+    const created = db.createTask(
       {
         projectId: sourceTask.projectId,
         title: item.title,
-        description: item.description,
+        description: proposalDescription(item, tasks),
         kind: 'implement',
         category: item.category,
         risk: item.risk,
@@ -567,6 +589,7 @@ function registerProposals(db: WorkDb, sourceTask: TaskRecord, output: string, n
       },
       now,
     );
+    tasks.push(created);
     existingTitles.add(item.title.toLowerCase());
     count += 1;
   }

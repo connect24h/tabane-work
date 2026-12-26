@@ -30,11 +30,15 @@ export function handleResults(args: readonly string[], db: WorkDb, rt: CliRuntim
   if (!parsed.success) throw new Error('--days must be a positive integer.');
   const days = parsed.data;
   const now = rt.now?.() ?? new Date();
-  const projects = summarizeResults(db.listProjects(), db.listTasks(), { now, days }).filter(({ id }) => {
+  const valid = summarizeResults(db.listProjects(), db.listTasks(), { now, days }).filter(({ id }) => {
     if (PROJECT_ID.test(id)) return true;
     rt.stderr.write(`Warning: skipping invalid project ID "${terminalSafe(id)}".\n`);
     return false;
-  }).slice(0, 100);
+  });
+  const projects = valid.slice(0, 100);
+  if (valid.length > projects.length) {
+    rt.stderr.write(`Warning: omitted ${valid.length - projects.length} projects beyond the 100-project limit.\n`);
+  }
 
   if (values.json) {
     const document = {

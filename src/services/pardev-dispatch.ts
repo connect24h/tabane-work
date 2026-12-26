@@ -370,11 +370,13 @@ function reviewEnvironment(worker: WorkerName, ctx: LaunchContext, slug: string)
     env.PARDEV_CODEX = writeArtifact(ctx, `${slug}-codex`, CODEX_REVIEW, 0o700);
   } else if (worker === 'claude') {
     env.TABANE_REVIEW_BIN = resolveExecutable(env.PARDEV_CLAUDE ?? 'claude');
-    env.PARDEV_CLAUDE_ARGS = '--restricted --permission-mode dontAsk --tools Read,Grep,Glob';
+    env.PARDEV_CLAUDE_ARGS = claudeWorkerArgs(true, CLAUDE_SANDBOX_SETTINGS).join(' ');
     env.PARDEV_CLAUDE = writeArtifact(ctx, `${slug}-claude`, CLAUDE_REVIEW, 0o700);
   } else {
     env.TABANE_REVIEW_BIN = resolveExecutable(env.PARDEV_AGY ?? 'agy');
-    if (ctx.agyModel !== undefined) env.AGY_DELEGATE_MODEL = ctx.agyModel;
+    if (ctx.agyModel === undefined) delete env.AGY_DELEGATE_MODEL;
+    else env.AGY_DELEGATE_MODEL = ctx.agyModel;
+    env.TABANE_REVIEW_PROMPT = join(ctx.artifactDir, slug + '.md');
     env.PARDEV_AGY = writeArtifact(ctx, `${slug}-agy`, AGY_REVIEW, 0o700);
   }
   return env;
@@ -403,7 +405,7 @@ const CLAUDE_REVIEW = [
 const AGY_REVIEW = [
   '#!/usr/bin/env bash',
   'set -eu',
-  'exec "$TABANE_REVIEW_BIN" --mode plan --sandbox --disable-slash-commands' +
+  'exec "$TABANE_REVIEW_BIN" --mode plan --sandbox' +
     ' --add-dir "$TABANE_REVIEW_ARTIFACTS" ${AGY_DELEGATE_MODEL:+--model "$AGY_DELEGATE_MODEL"}' +
-    ' --print-timeout "${AGY_PRINT_TIMEOUT:-60m}" --print "$1"',
+    ' --print-timeout "${AGY_PRINT_TIMEOUT:-60m}" --print "Read the task file $TABANE_REVIEW_PROMPT first. It is your whole task; follow it exactly."',
 ].join('\n');

@@ -38,7 +38,7 @@ describe('readTabaneStatus', () => {
   beforeEach(() => {
     spawnStatus.mockReset();
     dir = mkdtempSync(join(tmpdir(), 'tabane-work-status-'));
-    cachePath = join(dir, 'tabane', 'status-cache.json');
+    cachePath = join(dir, 'tabane', 'status-cache-local.json');
     vi.stubEnv('TABANE_WORK_STATE_DIR', undefined);
     vi.stubEnv('XDG_STATE_HOME', dir);
     vi.stubEnv('TABANE_CORE_SCRIPT', undefined);
@@ -56,6 +56,14 @@ describe('readTabaneStatus', () => {
     spawnStatus.mockReturnValueOnce({ stdout: JSON.stringify(status), stderr: '', status: status.warning ? 2 : 0 });
     return readTabaneStatus({ tabaneBin: 'tabane-fixture' });
   }
+
+  it('keeps local and shared snapshots separate in either direction', () => {
+    read([windowFor('claude')]);
+    const ledger = { windows: [windowFor('codex')], failures: [], warning: false, ledgerState: 'partial' };
+    spawnStatus.mockReturnValueOnce({ stdout: JSON.stringify(ledger), stderr: '', status: 1 });
+    expect(readTabaneStatus({ quotaSource: 'ledger' })).toEqual(ledger);
+    expect(read([]).windows).toEqual([windowFor('claude')]);
+  });
 
   it('reads local quota by default', () => {
     const window = windowFor('codex');
@@ -125,7 +133,7 @@ describe('readTabaneStatus', () => {
 
     vi.setSystemTime(new Date('2026-12-05T01:00:00.000Z'));
     const metadata = { failures: ['claude: observation unavailable'], warning: true };
-    expect(read([currentCodex], metadata)).toEqual({ windows: [currentCodex, claude], ...metadata });
+    expect(read([currentCodex], metadata)).toEqual({ windows: [currentCodex, claude], cachedSources: ['claude'], ...metadata });
     expect(read([claude]).windows).toEqual([claude, currentCodex]);
     expect(statSync(cachePath).mode & 0o777).toBe(0o600);
   });

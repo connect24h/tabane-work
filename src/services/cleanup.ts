@@ -29,6 +29,7 @@ export interface CleanupItem {
   readonly kind: 'implementation' | 'review';
   readonly worktree: string;
   readonly branch: string | null;
+  readonly runId?: string | null;
   readonly removeWorktree: boolean;
   readonly deleteBranch: boolean;
   readonly archiveDir?: string;
@@ -164,7 +165,9 @@ function reviewCandidate(db: WorkDb, { task, project }: Pick<Candidate, 'task' |
 
 function planItem(db: WorkDb, candidate: Candidate, archiveDir?: string): CleanupItem {
   const { task, project, kind, worktree, branch, superseded } = candidate;
-  const origin = superseded ? { superseded } : {};
+  const origin = superseded ? { superseded } : {
+    runId: kind === 'review' ? task.reviewPardevRun : task.pardevRun,
+  };
   const keep = (reason: string): CleanupItem => ({
     taskId: task.id, kind, worktree, branch, ...origin, removeWorktree: false, deleteBranch: false, reason,
   });
@@ -213,8 +216,17 @@ export function runCleanup(db: WorkDb, items: readonly CleanupItem[]): readonly 
     if (!task || !project) return notDone('skipped', 'the task or its project no longer exists');
     if (item.superseded) {
       if (!isSuperseded(task, item.superseded, item.worktree)) return notDone('skipped', 'the checkout is in use again');
-    } else if (!FINISHED_STATUSES.has(task.status) || (item.kind === 'review' && task.reviewStatus === 'running')) {
-      return notDone('skipped', 'the task is no longer finished or its review is running');
+    } else {
+      if (!FINISHED_STATUSES.has(task.status) || (item.kind === 'review' && task.reviewStatus === 'running')) {
+        return notDone('skipped', 'the task is no longer finished or its review is running');
+      }
+      const replaced = item.kind === 'review'
+        ? task.reviewPardevRun !== item.runId
+        : task.pardevRun !== item.runId || !task.worktreePath || realpathSync(task.worktreePath) !== item.worktree;
+      if (replaced) return notDone('skipped', 'a newer run has replaced the checkout');
+      if (item.kind === 'implementation' && task.status === 'failed' && task.reviewRounds > 0) {
+        return notDone('skipped', 'a failed rework still needs the checkout');
+      }
     }
     const repo = db.validateRepoPath(project.repoPath);
     const tree = openTrustedWorktree(repo, db.validateRepoPath(item.worktree));
@@ -236,7 +248,7 @@ export function runCleanup(db: WorkDb, items: readonly CleanupItem[]): readonly 
     } catch (error) {
       return notDone('failed', `could not remove the checkout: ${error instanceof Error ? error.message : String(error)}`);
     }
-    if (item.kind === 'implementation' && !item.superseded) db.clearTaskWorktree(task.id);
+    if (item.kind === 'implementation' && !item.superseded && task.worktreePath) db.clearTaskWorktree(task.id, task.worktreePath);
     const result = dirty ? 'archived' : 'removed';
     if (!item.deleteBranch || !item.branch) return { ...item, planned, result };
     if (!branchMergedInto(repo, item.branch, project.defaultBranch)) {

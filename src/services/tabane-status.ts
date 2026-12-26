@@ -43,8 +43,8 @@ function writeCache(cachePath: string, windows: readonly TabaneWindow[]): void {
   }
 }
 
-function fillMissingSources(status: TabaneStatusOutput): TabaneStatusOutput {
-  const cachePath = join(defaultStateDir(), 'status-cache.json');
+function fillMissingSources(status: TabaneStatusOutput, source: QuotaSource): TabaneStatusOutput {
+  const cachePath = join(defaultStateDir(), `status-cache-${source}.json`);
   const now = Date.now();
   const cached = readCache(cachePath).filter((window) => isActiveQuotaWindow(window, now));
   // A partial snapshot could hide an account or the short window's hard stop.
@@ -61,7 +61,11 @@ function fillMissingSources(status: TabaneStatusOutput): TabaneStatusOutput {
 
   // Account numbers are local to a snapshot. Replace or restore each source's windows together.
   const restoredSources = new Set(fallback.map((window) => window.source));
-  return { ...status, windows: [...live.filter((window) => !restoredSources.has(window.source)), ...fallback] };
+  return {
+    ...status,
+    ...(restoredSources.size && { cachedSources: [...restoredSources] }),
+    windows: [...live.filter((window) => !restoredSources.has(window.source)), ...fallback],
+  };
 }
 
 function runStatus(options: StatusReaderOptions, source: QuotaSource): TabaneStatusOutput | string {
@@ -84,16 +88,20 @@ function runStatus(options: StatusReaderOptions, source: QuotaSource): TabaneSta
 
 export function readTabaneStatus(options: StatusReaderOptions = {}): TabaneStatusOutput {
   const useLedger = options.quotaSource === 'ledger';
+  let ledgerState: TabaneStatusOutput['ledgerState'];
   if (useLedger) {
     const ledger = runStatus(options, 'ledger');
-    if (typeof ledger !== 'string' && ledger.windows.length > 0) return fillMissingSources(ledger);
+    if (typeof ledger !== 'string') {
+      if (ledger.windows.length > 0) return fillMissingSources(ledger, 'ledger');
+      ledgerState = ledger.ledgerState;
+    }
   }
 
   const local = runStatus(options, 'local');
   const status = typeof local === 'string'
     ? { windows: [], failures: [local], warning: false }
-    : fillMissingSources(local);
+    : fillMissingSources(local, 'local');
   return useLedger ? {
-    ...status, failures: [...status.failures, 'Shared ledger quota is unavailable. Using local quota status.'],
+    ...status, ...(ledgerState && { ledgerState }), failures: [...status.failures, 'Shared ledger quota is unavailable. Using local quota status.'],
   } : status;
 }

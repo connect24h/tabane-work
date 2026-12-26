@@ -96,6 +96,9 @@ describe('goals', () => {
 
     const task = addTask('demo');
     expect(task.goalId).toBeNull();
+    const closed = db.rejectTask(task.id, 'closed', T0);
+    expect(db.linkTaskToGoal(task.id, goal.id, T1).updatedAt).toBe(closed.updatedAt);
+    expect(db.linkTaskToGoal(task.id, null, T1).updatedAt).toBe(closed.updatedAt);
     expect(db.linkTaskToGoal(task.id, goal.id).goalId).toBe(goal.id);
     expect(db.linkTaskToGoal(task.id, null).goalId).toBeNull();
   });

@@ -176,7 +176,7 @@ The period runs through the current time. It starts seven 24-hour days earlier b
 `--since` overrides `--days` and accepts an ISO date at midnight UTC or an ISO timestamp with a time zone offset.
 The approval and review queues are snapshots at report time. The monthly inventory lists proposals still awaiting approval for at least `--stale-days` days (default 30), oldest first.
 
-- Counts and medians use the currently stored task rows. The last update is used for done and rejected decisions, and the finish time for failures and execution durations. Review wait is measured from finish to the done or rejected decision. Later changes such as cleanup can shift the observed decision date. Scan failures are stored as `propose` and shown as `scan`.
+- Counts and medians use the currently stored task rows. The last update is used for done and rejected decisions, and the finish time for failures and execution durations. Review wait is measured from finish to the done or rejected decision. Cleanup and goal links preserve the closing date. Scan failures are stored as `propose` and shown as `scan`.
 - A rerun is a task with at least two recorded starts and a repeat start in the period. Each site attempt counts as a start at its claim time. The rework rate covers tasks with review results and a last update in the period, including prior returns recorded in the task's review counter.
 - Acceptance uses the first recorded start or the last update as a proxy for the decision date. Directly added ready tasks count as accepted, and a rejection before the first start is counted as a declined proposal. Scan jobs are excluded from acceptance. Free-text source names are grouped under a private source label.
 - Disk usage sums the allocated space of distinct, registered worktrees referenced by tasks, including built-in review checkouts. Missing checkouts are skipped. If an existing checkout cannot be measured, total usage is unknown. Free space is the lowest reading from the worktree filesystems that could be measured. If none yields a reading, the report measures the runner directory (`PARDEV_HOME`, default `~/.local/state/pardev`). Both are point-in-time measurements.
@@ -195,10 +195,14 @@ Use the [example config](examples/config.example.json) in `~/.config/tabane-work
 - `timeZone`: the IANA time zone for quiet hours and board times. The system time zone is the default.
 - `lang`: `"en"` (default) or `"ja"`, the language of the board and of the instructions sent to workers.
 - `agyModel`: the model passed to agy with `--model`. Without it, agy uses its own default.
+  Model names containing claude or gpt select the 3p quota. Other explicit names select Gemini.
+  With no model configured, scheduling prefers Gemini and accepts 3p when only that family is present.
 - `workerAccounts`: the account of each provider that the local worker is signed into.
 - `quotaSource` defaults to `"local"` and uses this machine's quota readings. Set it to `"ledger"` to include
   usage from other machines that share the same accounts through tabane's shared ledger. If `tabane status --ledger --json`
   is unavailable or returns an invalid or empty snapshot, tabane-work falls back to `tabane status --json` and reports the fallback.
+  `budget` and `dispatch --dry-run` show the ledger read state, cached sources, observation times and next known resets.
+  Local and ledger caches are separate. The first run ignores the older shared cache.
 - `pace`: how much automatic dispatch may use. `"normal"` (default) paces each weekly quota toward 95%.
   `"turbo"` paces the same way but stops at 90% of each weekly quota, leaving 10%. The 5-hour limits stay the same.
   `"conserve"` keeps `dispatch` from starting new tasks and automatic scans. Cross-reviews of finished

@@ -1083,6 +1083,12 @@ it.each([
     expect(args).toEqual(expect.arrayContaining([...flags]));
     expect(args).not.toContain('workspace-write');
     const reviewDir = join(stateDir, 'prompts', recorded.reviewPardevRun!, recorded.reviewPardevTask!);
+    if (worker === 'agy') {
+      expect(args).not.toContain('--disable-slash-commands');
+      expect(args[args.indexOf('--print') + 1]).toContain(join(reviewDir, recorded.reviewPardevTask! + '.md'));
+      expect(args.join(' ')).not.toContain('Original request');
+    }
+    if (worker === 'claude') expect(args).toContain('--setting-sources');
     const artifact = join(reviewDir, `${recorded.reviewPardevTask}.patch`);
     const patch = readFileSync(artifact, 'utf-8');
     expect(patch).toContain('+changed');
@@ -1259,15 +1265,17 @@ it('passes active goals to the auto-scan and links proposals to them', () => {
   writeFileSync(join(meta, 'state'), 'done');
   const base = { description: 'Evidence', category: 'test', risk: 'low', priority: 60 };
   writeFileSync(join(meta, 'result.md'), JSON.stringify([
-    { ...base, title: 'Linked proposal', goalId: goal.id },
-    { ...base, title: 'Unlinked proposal' },
-    { ...base, title: 'Foreign goal proposal', goalId: otherGoal.id },
+    { ...base, title: 'Linked proposal', goalId: goal.id, files: ['src/tasks.ts'], expected: 'keepTaskDate preserves closing time' },
+    { ...base, title: 'Unlinked proposal', files: ['src/tasks.ts'], expected: 'keepTaskDate で日付を保持' },
+    { ...base, title: 'Foreign goal proposal', goalId: otherGoal.id, files: ['src/tasks.ts'], expected: 'validateInput' },
     { ...base, title: 'Closed goal proposal', goalId: closed.id },
     { ...base, title: 'Low priority proposal', priority: 10 },
   ]));
   syncRunningTasks(db, { pardevHome: dir, now: NOW });
   const byTitle = (title: string) => db.listTasks().find((task) => task.title === title);
   expect(byTitle('Linked proposal')).toMatchObject({ goalId: goal.id, priority: 60, status: 'proposed' });
+  expect(byTitle('Unlinked proposal')?.description).toContain('Possibly related: #' + byTitle('Linked proposal')!.id);
+  expect(byTitle('Foreign goal proposal')?.description).not.toContain('Possibly related');
   expect(byTitle('Unlinked proposal')).toMatchObject({ goalId: null, priority: 40 });
   expect(byTitle('Foreign goal proposal')).toMatchObject({ goalId: null, priority: 40 });
   expect(byTitle('Closed goal proposal')).toMatchObject({ goalId: null, priority: 40 });
@@ -1826,7 +1834,7 @@ it.each([
   const { cli, fake } = fakePardev();
   try {
     vi.stubEnv('PATH', `${dir}:${process.env.PATH}`);
-    vi.stubEnv('AGY_DELEGATE_MODEL', undefined);
+    vi.stubEnv('AGY_DELEGATE_MODEL', 'claude-inherited');
     const budget = roomyBudget();
     const limited = { ...budget, workers: { ...budget.workers, claude: { ...budget.workers.claude, blocked: true } } };
     vi.stubEnv('PARDEV_AGY', cli);
