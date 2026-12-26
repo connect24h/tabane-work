@@ -921,7 +921,9 @@ describe('tabane-work CLI', () => {
     expect(declined.code).toBe(1);
     expect(existsSync(worktree)).toBe(true);
 
-    expect(exec(['cleanup', '--yes']).code).toBe(0);
+    const applied = exec(['cleanup', '--yes']);
+    expect(applied.code).toBe(0);
+    expect(applied.out).toContain('Result: 1 removed, 0 archived and removed, 0 kept, 0 skipped, 0 failed (of 1 listed).');
     expect(existsSync(worktree)).toBe(false);
     expect(exec(['cleanup']).out).toContain('Nothing to clean up.');
   });
@@ -940,11 +942,16 @@ describe('tabane-work CLI', () => {
     const failure = exec(['cleanup', '--archive-dirty', '--archive-dir', invalid, '--yes', '--json']);
     expect(failure.code).toBe(1);
     expect(JSON.parse(failure.out)).toEqual([
-      expect.objectContaining({ removeWorktree: false, reason: expect.stringContaining('could not archive') }),
+      expect.objectContaining({
+        removeWorktree: false, reason: expect.stringContaining('could not archive'),
+        result: 'failed', planned: { removeWorktree: true, deleteBranch: false },
+      }),
     ]);
     expect(existsSync(worktree)).toBe(true);
 
-    expect(exec(['cleanup', '--archive-dirty', '--yes']).code).toBe(0);
+    const archived = exec(['cleanup', '--archive-dirty', '--yes', '--json']);
+    expect(archived.code).toBe(0);
+    expect(JSON.parse(archived.out)).toEqual([expect.objectContaining({ removeWorktree: true, result: 'archived' })]);
     expect(existsSync(join(archiveDir, `run-t${id}.tar.gz`))).toBe(true);
     expect(existsSync(worktree)).toBe(false);
   });

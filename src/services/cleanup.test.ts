@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { DEFAULT_AUTONOMY } from '../domain/autonomy.ts';
 import { WorkDb } from '../store/work-db.ts';
-import { applyCleanup, describeCleanupItem, planCleanup } from './cleanup.ts';
+import { applyCleanup, describeCleanupItem, planCleanup, runCleanup, summarizeCleanup } from './cleanup.ts';
 import { SAFE_GIT_ARGS } from './git-safety.ts';
 import { externalCheckoutRoot } from './limits.ts';
 import { LOCAL_REVIEW_PATCH } from './local-runner.ts';
@@ -423,4 +423,50 @@ it('keeps an earlier run that became the recorded checkout after planning', () =
   });
   applyCleanup(db, plan);
   expect(existsSync(old.worktree)).toBe(true);
+});
+
+it('reports what happened to each planned checkout, separately from the plan', () => {
+  const clean = task('done', 'pardev/run/t1');
+  const edited = task('done', 'pardev/run/t2');
+  const reused = task('done', 'pardev/run/t3');
+  const dirty = task('failed', 'pardev/run/t4', 'dirty');
+  const plan = planCleanup(db, { pardevHome: join(dir, 'runs') });
+  expect(plan.map(({ removeWorktree }) => removeWorktree)).toEqual([true, true, true, false]);
+
+  // After the plan: one checkout gets a new file, and one task starts running again.
+  writeFileSync(join(edited.worktree, 'late'), 'added after the plan\n');
+  const getTask = db.getTask.bind(db);
+  vi.spyOn(db, 'getTask').mockImplementation((id) => {
+    const found = getTask(id);
+    return found && id === reused.id ? { ...found, status: 'running' } : found;
+  });
+
+  const outcomes = runCleanup(db, plan);
+  expect(outcomes.map(({ taskId, result, removeWorktree, deleteBranch, planned }) => [taskId, result, removeWorktree, deleteBranch, planned])).toEqual([
+    [clean.id, 'removed', true, true, { removeWorktree: true, deleteBranch: true }],
+    [edited.id, 'skipped', false, false, { removeWorktree: true, deleteBranch: true }],
+    [reused.id, 'skipped', false, false, { removeWorktree: true, deleteBranch: true }],
+    [dirty.id, 'kept', false, false, { removeWorktree: false, deleteBranch: false }],
+  ]);
+  expect(outcomes[1]!.reason).toMatch(/changed after the plan/);
+  expect(outcomes[2]!.reason).toMatch(/no longer finished/);
+  expect([existsSync(clean.worktree), existsSync(edited.worktree), existsSync(reused.worktree), existsSync(dirty.worktree)]).toEqual([false, true, true, true]);
+  expect(branches()).toEqual(['main', 'pardev/run/t2', 'pardev/run/t3', 'pardev/run/t4']);
+  vi.restoreAllMocks();
+  expect(summarizeCleanup(outcomes)).toEqual({ planned: 4, removed: 1, archived: 0, kept: 1, skipped: 2, failed: 0 });
+  expect(describeCleanupItem(outcomes[1]!)).toContain('skipped checkout');
+});
+
+it('marks an archive failure as failed and an archived checkout as archived', () => {
+  const dirty = task('failed', 'pardev/run/t1', 'dirty');
+  const archiveDir = join(dir, 'archive');
+  const options = { pardevHome: join(dir, 'runs'), archiveDirty: true, archiveDir };
+  const blocked = join(dir, 'blocked');
+  writeFileSync(blocked, 'a file where a directory is needed\n');
+  const failed = runCleanup(db, planCleanup(db, { ...options, archiveDir: blocked }));
+  expect(failed.map(({ result, removeWorktree, planned }) => [result, removeWorktree, planned.removeWorktree])).toEqual([['failed', false, true]]);
+  expect(existsSync(dirty.worktree)).toBe(true);
+  const done = runCleanup(db, planCleanup(db, options));
+  expect(done.map(({ result, removeWorktree }) => [result, removeWorktree])).toEqual([['archived', true]]);
+  expect(existsSync(dirty.worktree)).toBe(false);
 });

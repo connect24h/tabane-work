@@ -76,6 +76,9 @@ New files are found with the ignore rules committed in the task's base commit, n
 More than 1,000 new files, more than 16 MiB of new content, or a nested Git repository fails the task before verification. Commit ignore rules for generated output to the default branch.
 `tabane-work cleanup` lists clean checkouts of finished tasks and their runner branches, and removes them after confirmation (`--yes` without a terminal).
 It also covers checkouts of earlier runs that a retry or a new review replaced, even while the task is still open. `--archive-dirty` saves uncommitted changes to an archive before removing a checkout.
+Each checkout is checked again right before removal. After `cleanup --yes`, the last lines count what was done (`removed`, `archived and removed`, `kept`, `skipped`, `failed`; they add up to the listed entries), and `--json` prints one entry per listed checkout:
+`removeWorktree` and `deleteBranch` say what was actually done, `planned` holds what the list asked for, and `result` is `removed`, `archived`, `kept` (never planned for removal), `skipped` (planned, but the checkout changed or the task is in use again; see `reason`) or `failed`.
+Before this change a skipped checkout kept the planned `removeWorktree: true` in the JSON. Scripts that read `removeWorktree` now get the outcome without changes; to read the plan, use `planned.removeWorktree`, e.g. `jq '.[] | select(.planned.removeWorktree and .result == "skipped")'` lists what was held back.
 `tabane-work goal add --project <id> --title <title> --metric <metric>` records a project goal with an optional `--baseline`, `--target`, `--current` and `--due YYYY-MM-DD`.
 `goal update <id>` changes these values (`none` clears one), `goal close <id> achieved|dropped` ends the goal, and `goal list` shows active goals (`--status all` for every goal).
 Link a task to an active goal of its project with `task add --goal <id>` or `task link <id> <goal-id|none>`.
