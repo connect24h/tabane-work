@@ -38,6 +38,15 @@ export interface CleanupItem {
   readonly reason?: string;
 }
 
+/** What `runCleanup` did with one plan entry. `kept` was never planned for removal; `skipped` was planned but the recheck held it back. */
+export type CleanupResult = 'removed' | 'archived' | 'kept' | 'skipped' | 'failed';
+
+/** A plan entry after `runCleanup`: `removeWorktree` and `deleteBranch` say what was done, `planned` what the plan asked for. */
+export interface CleanupOutcome extends CleanupItem {
+  readonly planned: { readonly removeWorktree: boolean; readonly deleteBranch: boolean };
+  readonly result: CleanupResult;
+}
+
 interface CleanupOptions {
   readonly pardevHome?: string;
   readonly archiveDirty?: boolean;
@@ -190,55 +199,79 @@ function archiveName(task: TaskRecord, { kind, superseded }: CleanupItem): strin
   return `${safe(run || 'task')}-${safe(slug || `t${task.id}`)}`;
 }
 
-/** Applies a plan from `planCleanup`, checking each checkout again right before removing it. */
-export function applyCleanup(db: WorkDb, items: readonly CleanupItem[]): readonly CleanupItem[] {
-  const failures: CleanupItem[] = [];
+/** Applies a plan from `planCleanup`, checking each checkout again right before removing it, and reports every entry. */
+export function runCleanup(db: WorkDb, items: readonly CleanupItem[]): readonly CleanupOutcome[] {
   const removalPaths = items.filter((item) => item.removeWorktree).map((item) => item.worktree);
-  for (const item of items) {
-    if (!item.removeWorktree) continue;
+  return items.map((item): CleanupOutcome => {
+    const planned = { removeWorktree: item.removeWorktree, deleteBranch: item.deleteBranch };
+    const notDone = (result: 'skipped' | 'failed', reason: string): CleanupOutcome => ({
+      ...item, planned, result, reason, removeWorktree: false, deleteBranch: false,
+    });
+    if (!item.removeWorktree) return { ...item, planned, result: 'kept' };
     const task = db.getTask(item.taskId);
     const project = task && db.getProject(task.projectId);
-    if (!task || !project) continue;
+    if (!task || !project) return notDone('skipped', 'the task or its project no longer exists');
     if (item.superseded) {
-      if (!isSuperseded(task, item.superseded, item.worktree)) continue;
-    } else if (!FINISHED_STATUSES.has(task.status) || (item.kind === 'review' && task.reviewStatus === 'running')) continue;
+      if (!isSuperseded(task, item.superseded, item.worktree)) return notDone('skipped', 'the checkout is in use again');
+    } else if (!FINISHED_STATUSES.has(task.status) || (item.kind === 'review' && task.reviewStatus === 'running')) {
+      return notDone('skipped', 'the task is no longer finished or its review is running');
+    }
     const repo = db.validateRepoPath(project.repoPath);
     const tree = openTrustedWorktree(repo, db.validateRepoPath(item.worktree));
-    if (checkoutHasChanges(tree, item.kind)) {
-      if (item.archiveDir === undefined) continue;
+    const dirty = checkoutHasChanges(tree, item.kind);
+    if (dirty) {
+      if (item.archiveDir === undefined) return notDone('skipped', 'the checkout changed after the plan');
       try {
         archiveCheckout(tree, { taskId: task.id, projectId: project.id, branch: item.branch }, {
           dir: item.archiveDir, name: archiveName(task, item),
           removalPaths: [...removalPaths, ...siblingFileDepCopies(repo, tree.path)],
         });
       } catch (error) {
-        const reason = `could not archive the checkout: ${error instanceof Error ? error.message : String(error)}`;
-        failures.push({ ...item, reason, removeWorktree: false, deleteBranch: false });
-        continue;
+        return notDone('failed', `could not archive the checkout: ${error instanceof Error ? error.message : String(error)}`);
       }
     }
     try {
       removeSiblingFileDeps(repo, tree.path);
       removeWorktree(repo, tree);
     } catch (error) {
-      const reason = `could not remove the checkout: ${error instanceof Error ? error.message : String(error)}`;
-      failures.push({ ...item, reason, removeWorktree: false, deleteBranch: false });
-      continue;
+      return notDone('failed', `could not remove the checkout: ${error instanceof Error ? error.message : String(error)}`);
     }
     if (item.kind === 'implementation' && !item.superseded) db.clearTaskWorktree(task.id);
-    if (item.deleteBranch && item.branch && branchMergedInto(repo, item.branch, project.defaultBranch)) {
-      deleteBranch(repo, item.branch);
+    const result = dirty ? 'archived' : 'removed';
+    if (!item.deleteBranch || !item.branch) return { ...item, planned, result };
+    if (!branchMergedInto(repo, item.branch, project.defaultBranch)) {
+      return { ...item, planned, result, deleteBranch: false, reason: `the branch is no longer merged into ${project.defaultBranch}` };
     }
-  }
-  return failures;
+    deleteBranch(repo, item.branch);
+    return { ...item, planned, result };
+  });
+}
+
+/** Applies a plan and returns only the entries that failed, in the shape of a kept plan entry. */
+export function applyCleanup(db: WorkDb, items: readonly CleanupItem[]): readonly CleanupItem[] {
+  return runCleanup(db, items).flatMap(({ planned: _planned, result, ...item }) => (result === 'failed' ? [item] : []));
+}
+
+/** Counts per result; the five results add up to `planned`. */
+export function summarizeCleanup(outcomes: readonly CleanupOutcome[]): Record<CleanupResult | 'planned', number> {
+  const count = (result: CleanupResult) => outcomes.filter((outcome) => outcome.result === result).length;
+  return {
+    planned: outcomes.length, removed: count('removed'), archived: count('archived'), kept: count('kept'),
+    skipped: count('skipped'), failed: count('failed'),
+  };
 }
 
 /** One plan entry for a terminal; every value from git, the worker or the config is escaped. */
-export function describeCleanupItem(item: CleanupItem): string {
+export function describeCleanupItem(item: CleanupItem | CleanupOutcome): string {
   const what = `${item.superseded ? 'earlier ' : ''}${item.kind === 'review' ? 'review checkout' : 'checkout'} of task #${item.taskId}`;
-  const verb = item.removeWorktree ? (item.archiveDir === undefined ? 'remove' : 'archive and remove') : 'keep';
+  const result = 'result' in item ? item.result : undefined;
+  const done = { removed: 'removed', archived: 'archived and removed', kept: 'kept', skipped: 'skipped', failed: 'failed to remove' };
+  const verb = result !== undefined
+    ? done[result]
+    : item.removeWorktree ? (item.archiveDir === undefined ? 'remove' : 'archive and remove') : 'keep';
   const action = `${verb} ${what}: ${terminalSafe(item.worktree)}`;
-  const branch = item.branch === null ? [] : [`  ${item.deleteBranch ? 'delete' : 'keep'} branch ${terminalSafe(item.branch)}`];
+  const branchVerb = item.deleteBranch ? (result === undefined ? 'delete' : 'deleted') : (result === undefined ? 'keep' : 'kept');
+  const branch = item.branch === null ? [] : [`  ${branchVerb} branch ${terminalSafe(item.branch)}`];
   // The reason can carry git's stderr, so it is as untrusted as the path and the branch name.
   return [action, ...branch, ...(item.reason ? [`  (${terminalSafe(item.reason)})`] : [])].join('\n');
 }

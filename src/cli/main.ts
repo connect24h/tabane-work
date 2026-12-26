@@ -40,7 +40,7 @@ import {
   syncRunningTasks,
 } from '../services/dispatcher.ts';
 import { boardActionToken, createBoardActionsServer, loadBoardActionsSecret } from '../services/board-actions.ts';
-import { applyCleanup, describeCleanupItem, planCleanup } from '../services/cleanup.ts';
+import { describeCleanupItem, planCleanup, runCleanup, summarizeCleanup } from '../services/cleanup.ts';
 import { buildTaskPrompt } from '../services/dispatch-prompts.ts';
 import { MAX_GIT_OUTPUT_BYTES, SAFE_GIT_ARGS } from '../services/git-safety.ts';
 import {
@@ -434,13 +434,18 @@ function handleCleanup(args: readonly string[], db: WorkDb, rt: CliRuntime): num
       return 1;
     }
   }
-  const failures = applyCleanup(db, plan);
-  if (values.json) writeOut(rt, plan.map((item) => failures.find((failure) => failure.worktree === item.worktree) ?? item), true, '');
+  // The plan above says what was intended; the outcomes say what was done after the recheck.
+  const outcomes = runCleanup(db, plan);
+  const counts = summarizeCleanup(outcomes);
+  if (values.json) writeOut(rt, outcomes, true, '');
   else {
-    for (const failure of failures) rt.stdout.write(`${describeCleanupItem(failure)}\n`);
-    rt.stdout.write(failures.length ? 'Cleanup finished with archive failures.\n' : 'Cleanup finished.\n');
+    for (const outcome of outcomes) {
+      if (outcome.result === 'skipped' || outcome.result === 'failed') rt.stdout.write(`${describeCleanupItem(outcome)}\n`);
+    }
+    rt.stdout.write(`Result: ${counts.removed} removed, ${counts.archived} archived and removed, ${counts.kept} kept, ${counts.skipped} skipped, ${counts.failed} failed (of ${counts.planned} listed).\n`);
+    rt.stdout.write(counts.failed ? 'Cleanup finished with archive failures.\n' : 'Cleanup finished.\n');
   }
-  return failures.length ? 1 : 0;
+  return counts.failed ? 1 : 0;
 }
 
 /** The prompt that dispatch builds for the task, framed so that no line of it can pass for tool output. */

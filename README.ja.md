@@ -79,6 +79,9 @@ tabane-work board
 新しく作られたファイルは、checkout の `.gitignore` ではなく、タスクの起点のコミットに含まれる ignore の規則で判定します。ワーカーが `.gitignore` を書いてもファイルを隠せません。
 新しいファイルが1,000件を超える、合計が16 MiBを超える、または中に別のGitリポジトリがある場合、検証の前にタスクを失敗にします。生成物の ignore の規則は既定のブランチにコミットしてください。
 `tabane-work cleanup` は、終わったタスクの変更の残っていない checkout とランナーのブランチを一覧にし、確かめてから消します（端末でない時は `--yes`）。
+消す直前に checkout をもう一度確かめます。`cleanup --yes` の最後に、実際の結果の件数（消した・退避して消した・残した・見送った・失敗。合計は一覧の件数と同じ）を出します。`--json` は一覧の1件ごとに結果を出します。
+`removeWorktree` と `deleteBranch` は実際に行ったこと、`planned` は一覧の時点の予定、`result` は `removed`・`archived`（退避して消した）・`kept`（もともと消す予定でない）・`skipped`（予定していたが、後から変更が入った・タスクが再び使われているなどで見送った。理由は `reason`）・`failed` です。
+以前は、見送った checkout の JSON に予定の `removeWorktree: true` が残っていました。`removeWorktree` を読むスクリプトは、そのままで実際の結果を読めます。予定を読む時は `planned.removeWorktree` を使います。例：`jq '.[] | select(.planned.removeWorktree and .result == "skipped")'` で見送った分を一覧にできます。
 `tabane-work goal add --project <id> --title <題名> --metric <成果指標>` は、プロジェクトの目的を記録します。`--baseline`（基準値）、`--target`（目標値）、`--current`（現在値）、`--due YYYY-MM-DD`（期限）は任意です。
 `goal update <id>` でこれらの値を変え（`none` で消す）、`goal close <id> achieved|dropped` で目的を終え、`goal list` で進行中の目的を表示します（すべて表示するには `--status all`）。
 タスクは `task add --goal <id>` か `task link <id> <goal-id|none>` で、同じプロジェクトの進行中の目的に結び付けます。
