@@ -12,7 +12,7 @@ const bin = join(root, 'bin');
 const env = {
   TABANE_WORK_STATE_DIR: join(root, 'state'),
   TABANE_WORK_DB: join(root, 'state', 'work.db'),
-  TABANE_WORK_CONFIG: join(root, 'missing-config.json'),
+  TABANE_WORK_CONFIG: join(root, 'fixture-config.json'),
   TABANE_CORE_BIN: join(root, 'missing-tabane'),
   PARDEV_HOME: join(root, 'runs'),
   GIT_CONFIG_GLOBAL: '/dev/null',
@@ -32,6 +32,8 @@ function git(args) {
 }
 
 try {
+  // The tiny synthetic checkout must fit on a small tmpfs, independently of the production disk reserve.
+  writeFileSync(env.TABANE_WORK_CONFIG, JSON.stringify({ limits: { minFreeDiskGB: 0.1 } }), { mode: 0o600 });
   mkdirSync(repo);
   mkdirSync(bin);
   git(['init', '-q', '-b', 'main']);

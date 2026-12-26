@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
 import { DEFAULT_WORK_LIMITS } from '../config/local-config.ts';
-import { TASK_CATEGORIES, TASK_RISKS } from '../domain/autonomy.ts';
+import { isInQuietHours, TASK_CATEGORIES, TASK_RISKS } from '../domain/autonomy.ts';
 import { TASK_KINDS, WORKER_NAMES, WRITING_TASK_KINDS, type WorkerName } from '../domain/budget.ts';
 import { orderReadyTasks } from '../services/allocation.ts';
 import type { SiteRecord } from './sites.ts';
@@ -90,6 +90,8 @@ export type SiteClaim = z.infer<typeof siteClaimReplySchema>;
 
 export interface SiteClaimPolicy {
   readonly minFreeDiskGB: number;
+  /** IANA time zone used to evaluate project quiet hours. */
+  readonly timeZone: string;
   readonly hasQuota: (worker: WorkerName, label: string, now: Date) => boolean;
 }
 
@@ -212,7 +214,7 @@ export class SiteAttemptStore {
   }
 
   private claim(siteId: string, operation: ClaimOperation, now: Date): SiteOperationReply {
-    const resumed = this.resumeClaim(siteId, now);
+    const resumed = this.resumeClaim(siteId, now, operation.worker);
     if (resumed) return resumed;
     const site = this.work.sites.get(siteId);
     if (!site) throw new Error('The authenticated site is missing.');
@@ -240,7 +242,7 @@ export class SiteAttemptStore {
     return { kind: 'claimed', claim: { task: claimTask(task, worker), attempt } };
   }
 
-  private resumeClaim(siteId: string, now: Date): SiteOperationReply | null {
+  private resumeClaim(siteId: string, now: Date, worker?: WorkerName): SiteOperationReply | null {
     const row = this.db.prepare(`
       SELECT * FROM site_attempts WHERE site_id = ? AND status = 'running'
       ORDER BY claimed_at, id LIMIT 1
@@ -248,6 +250,7 @@ export class SiteAttemptStore {
     if (!row) return null;
     const { id, taskId, generation, expiresAt } = mapAttempt(row);
     const task = claimTask(this.work.getTask(taskId));
+    if (worker !== undefined && worker !== task.assignedWorker) return { kind: 'empty' };
     this.audit({ siteId, action: 'claim_resume', detail: { attemptId: id, generation } }, now);
     return { kind: 'claimed', claim: { task, attempt: { id, generation, expiresAt } } };
   }
@@ -255,6 +258,13 @@ export class SiteAttemptStore {
   private pickCandidate(site: SiteRecord, operation: ClaimOperation, now: Date): ClaimCandidate {
     const workers = site.workers.filter((worker) => operation.worker === undefined || worker === operation.worker);
     if (workers.length === 0) return { action: 'claim_empty' };
+    const projects = new Map(this.work.listProjects().map((project) => [project.id, project]));
+    const timeZone = operation.policy?.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
+    // Quiet hours only gate new claims, as in VPS dispatch. A running attempt resumes before this point.
+    const open = site.projects.filter((id) => {
+      const project = projects.get(id);
+      return project !== undefined && !isInQuietHours(now, project.quietHours, timeZone);
+    });
     const eligible = new Set(this.db.prepare(`
       SELECT task.id
       FROM tasks AS task JOIN projects AS project ON project.id = task.project_id
@@ -264,12 +274,12 @@ export class SiteAttemptStore {
         AND project.enabled = 1 AND project.id IN (SELECT value FROM json_each(?))
         AND (${PROJECT_SLOT_COUNT_SQL}) < project.concurrency
         AND NOT EXISTS (SELECT 1 FROM site_attempts WHERE task_id = task.id AND status = 'running')
-    `).all(JSON.stringify(WRITING_TASK_KINDS), JSON.stringify(site.projects)).map((row) => row.id));
+    `).all(JSON.stringify(WRITING_TASK_KINDS), JSON.stringify(open)).map((row) => row.id));
     if (eligible.size === 0) return { action: 'claim_empty' };
     const history = this.work.listTasks();
     const ready = orderReadyTasks({
       ready: history.filter((task) => task.status === 'ready'),
-      projects: new Map(this.work.listProjects().map((project) => [project.id, project])),
+      projects,
       history, activeGoalIds: new Set(this.work.goals.list().map(({ id }) => id)), now,
     });
     const available = new Set(workers.filter((worker) => {

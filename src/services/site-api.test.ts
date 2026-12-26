@@ -8,7 +8,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { Worker } from 'node:worker_threads';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import { DEFAULT_AUTONOMY } from '../domain/autonomy.ts';
+import { DEFAULT_AUTONOMY, type QuietHours } from '../domain/autonomy.ts';
 import { evaluateBudget, type BudgetSummary, type TabaneStatusOutput, type TabaneWindow } from '../domain/budget.ts';
 import { WorkDb, type CreateTaskInput } from '../store/work-db.ts';
 import { expireStaleLaunches, planDispatch, syncRunningTasks } from './dispatcher.ts';
@@ -58,10 +58,10 @@ describe('site API over HTTP', () => {
   let windows: TabaneWindow[];
   let minimum: number;
 
-  function project(id: string, options: { enabled?: boolean; concurrency?: number } = {}): void {
+  function project(id: string, options: { enabled?: boolean; concurrency?: number; quietHours?: QuietHours } = {}): void {
     db.upsertProject({
       id, repoPath: join(dir, id), defaultBranch: 'main', priority: 50, concurrency: options.concurrency ?? 1,
-      testCommand: null, lintCommand: null, slackChannel: null, quietHours: null,
+      testCommand: null, lintCommand: null, slackChannel: null, quietHours: options.quietHours ?? null,
       autonomy: DEFAULT_AUTONOMY, enabled: options.enabled ?? true, sourceManifest: null,
     }, NOW);
   }
@@ -173,6 +173,7 @@ describe('site API over HTTP', () => {
       openDb: () => new WorkDb(path), now: () => clock(),
       readStatus: (): TabaneStatusOutput => ({ windows, failures: [], warning: false }),
       get minFreeDiskGB() { return minimum; },
+      timeZone: 'Asia/Tokyo',
     });
     server.listen(0, '127.0.0.1');
     await once(server, 'listening');
@@ -407,6 +408,7 @@ describe('site API over HTTP', () => {
     const first = task();
     task(100, 'demo', { preferredWorker: 'claude' });
     const original = await claim(remote, { worker: 'codex', baseRef: 'tw/original' });
+    expect((await post('/v1/claim', { worker: 'claude' }, remote)).status).toBe(204);
     windows = [];
     minimum = 100;
     now = leaseEnd(3);
@@ -415,6 +417,43 @@ describe('site API over HTTP', () => {
     expect(await claim(remote, { worker: 'codex', baseRef: 'tw/retry' })).toEqual(original);
     expect(db.siteAttempts.list()).toMatchObject([{ id: original.attempt.id, baseRef: 'tw/original' }]);
     expect(audit().at(-1)).toMatchObject({ action: 'claim_resume' });
+  });
+
+  // 22:00-07:00 in Asia/Tokyo is 13:00-22:00 UTC, so these instants only match in the configured zone.
+  it.each([
+    ['one minute before the start', '2026-12-11T12:59:00.000Z', false],
+    ['the start', '2026-12-11T13:00:00.000Z', true],
+    ['one minute before the end', '2026-12-11T21:59:00.000Z', true],
+    ['the end', '2026-12-11T22:00:00.000Z', false],
+  ] as const)('applies overnight quiet hours in the configured time zone at %s', async (_label, at, quiet) => {
+    project('night', { quietHours: { start: '22:00', end: '07:00' } });
+    const remote = site('site-night', ['night', 'demo']);
+    const resting = task(100, 'night');
+    const other = task(50);
+    now = new Date(at);
+    await heartbeat(remote);
+
+    expect((await claim(remote)).task.id).toBe(quiet ? other.id : resting.id);
+    expect(db.getTask(resting.id)?.status).toBe(quiet ? 'ready' : 'running');
+  });
+
+  it('returns nothing when every project is quiet and still resumes an attempt claimed before the start', async () => {
+    project('demo', { concurrency: 2, quietHours: { start: '22:00', end: '07:00' } });
+    const first = task();
+    const waiting = task();
+    now = new Date('2026-12-11T12:59:00.000Z');
+    await heartbeat(a);
+    await heartbeat(b);
+    const original = await claim();
+    now = new Date('2026-12-11T13:00:00.000Z');
+    await heartbeat(b);
+
+    expect(original.task.id).toBe(first.id);
+    expect(await claim()).toEqual(original);
+    expect(audit().at(-1)).toMatchObject({ action: 'claim_resume' });
+    expect((await post('/v1/claim', {}, b)).status).toBe(204);
+    expect(audit().at(-1)).toMatchObject({ site_id: b.id, action: 'claim_empty' });
+    expect(db.getTask(waiting.id)?.status).toBe('ready');
   });
 
   it('skips non-implementation, rework and tasks incompatible with the site or requesting worker', async () => {
