@@ -126,6 +126,7 @@ export function startSiteServe(args: readonly string[], rt: CliRuntime): Server 
     now: () => rt.now?.() ?? new Date(),
     log: (line) => rt.stderr.write(`${line}\n`),
     minFreeDiskGB: cfg.limits.minFreeDiskGB,
+    timeZone: cfg.timeZone,
     pace: cfg.pace,
     quotaSource: cfg.quotaSource,
     ...(rt.readStatus ? { readStatus: rt.readStatus } : {}),

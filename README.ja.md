@@ -131,7 +131,7 @@ tabane-work board
 | POST エンドポイント | JSON 本文と成功時の応答 |
 | --- | --- |
 | `/v1/heartbeat` | 任意の `freeDiskGb`。拠点の最終通信時刻を更新し、実行中の試行の期限を受信時刻から10分後に設定します。`204` を返します。 |
-| `/v1/claim` | 任意の `baseRef`。省略時は `tw/base/<project>` を記録します。タスクと試行の ID・世代・期限を含む `200` を返します。取得できるタスクがなければ `204` を返します。 |
+| `/v1/claim` | 任意の `worker` と `baseRef` を指定できます。`baseRef` の既定値は `tw/base/<project>` です。休止時間中も実行中の試行は再取得できます。担当と異なる `worker` を指定すると `204` を返します。タスクと試行の ID・世代・期限を含む `200` を返します。取得できるタスクがなければ `204` を返します。 |
 | `/v1/attempts/<id>/progress` | `generation` と `note`。報告時刻を更新し、監査ログにメモを記録します。`204` を返します。 |
 | `/v1/attempts/<id>/result` | `generation`、`status`（`succeeded` または `failed`）、`branch`、`commit`、`summary`（最大2,000字）。結果を保存し、`204` を返します。 |
 
