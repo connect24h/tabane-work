@@ -127,6 +127,23 @@ it('applies --days to outcomes and failed inbox counts and prints a text table',
   expect(table.out).toMatch(/demo\s+0\s+1\s+0\s+0\s+1\s+1/);
 });
 
+it('keeps closed tasks outside the window out of the results when task link changes their goal', () => {
+  project('demo');
+  const goal = db.goals.add('demo', { title: 'Faster reviews', metric: 'hours' }, OLD);
+  const recent = task('demo', { status: 'done', updatedAt: NOW.toISOString() });
+  const closed = [task('demo', { status: 'done' }), task('demo', { status: 'rejected' })];
+  const before = exec('results', '--json').out;
+  expect(JSON.parse(before)).toMatchObject({ projects: [{ done: 1, rejected: 0, recent: [{ id: recent }] }] });
+
+  for (const [target, goalId] of [[String(goal.id), goal.id], ['none', null]] as const) {
+    for (const id of closed) {
+      expect(exec('task', 'link', String(id), target)).toMatchObject({ code: 0, err: '' });
+      expect(db.getTask(id)).toMatchObject({ goalId, updatedAt: OLD.toISOString() });
+    }
+    expect(exec('results', '--json').out).toBe(before);
+  }
+});
+
 it('strips title controls and keeps only the newest 20 items per project', () => {
   project('demo');
   project('other');
