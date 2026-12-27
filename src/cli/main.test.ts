@@ -256,6 +256,30 @@ describe('tabane-work CLI', () => {
     expect(JSON.parse(exec(['dispatch', '--dry-run', '--json'], { readStatus, now }).out).budget.workers.codex.blocked).toBe(true);
   });
 
+  it('shows a multi-account worker on the board only after workerAccounts binds it', () => {
+    const windows = ['first', 'second'].map((accountLabel, index) => ({
+      ...MOCK_STATUS.windows[1]!, accountLabel, accounts: 2, account: index + 1, usedPercent: index ? 99 : 10,
+    }));
+    const readStatus = () => ({ ...MOCK_STATUS, windows });
+    const path = join(dir, 'board.html');
+    const board = () => {
+      expect(exec(['board', '-o', path], { readStatus }).code).toBe(0);
+      return readFileSync(path, 'utf-8');
+    };
+    const codex = () => JSON.parse(exec(['dispatch', '--dry-run', '--json'], { readStatus }).out).budget.workers.codex;
+
+    const unbound = board();
+    expect(unbound).toMatch(/codex<\/h3><span class="badge off">Not observed<\/span>/);
+    expect(unbound).not.toMatch(/Used (10|99)%/);
+    expect(codex()).toMatchObject({ available: false, blocked: true, usedPercent: null });
+
+    writeFileSync(join(dir, 'config.json'), JSON.stringify({ workerAccounts: { codex: 'first' } }));
+    const bound = board();
+    expect(bound).toContain('Used 10%');
+    expect(bound).not.toContain('Used 99%');
+    expect(codex()).toMatchObject({ available: true, blocked: false, usedPercent: 10 });
+  });
+
   it('reports the configured cap and skips dispatch for a worker at the cap', () => {
     const file = join(dir, 'config.json');
     const status: TabaneStatusOutput = {
