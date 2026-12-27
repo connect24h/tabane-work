@@ -110,6 +110,23 @@ it('refuses linked children and copies over the size or depth limit', () => {
   expect(existsSync(copy)).toBe(false);
 });
 
+it('leaves out the launcher links npm keeps in node_modules/.bin and still refuses links elsewhere', () => {
+  const modules = join(lib, 'node_modules');
+  mkdirSync(join(modules, '.bin'));
+  mkdirSync(join(modules, 'tool'));
+  writeFileSync(join(modules, 'tool', 'cli.js'), 'tool');
+  symlinkSync('../tool/cli.js', join(modules, '.bin', 'tool'));
+  expect(prepareSiblingFileDeps(repo, checkout)).toEqual([]);
+  expect(readFileSync(join(copy, 'node_modules', 'tool', 'cli.js'), 'utf-8')).toBe('tool');
+  expect(existsSync(join(copy, 'node_modules', '.bin'))).toBe(false);
+
+  // Only the directory directly under node_modules is left out.
+  mkdirSync(join(lib, 'nested', '.bin'));
+  symlinkSync('../index.js', join(lib, 'nested', '.bin', 'index'));
+  expect(prepareSiblingFileDeps(repo, checkout)).toEqual([expect.stringContaining('symlink')]);
+  expect(existsSync(copy)).toBe(false);
+});
+
 it('uses the registered project manifest instead of following requests from the checkout', () => {
   mkdirSync(join(repo, '..', 'private-fixture'));
   writeFileSync(join(checkout, 'package.json'), JSON.stringify({ dependencies: { extra: 'file:../private-fixture' } }));

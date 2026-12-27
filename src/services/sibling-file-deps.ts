@@ -184,6 +184,8 @@ function copyDirectory(
     for (let entry = entries.readSync(); entry; entry = entries.readSync()) {
       // The library's own node_modules resolves its imports from the copy; .git is history only.
       if (entry.name === '.git') continue;
+      // npm keeps links to package executables there. Imports never resolve through them, and a link is not copied.
+      if (entry.name === '.bin' && basename(source) === 'node_modules') continue;
       if (++budget.entries > MAX_ENTRIES) throw new Error(`source exceeds ${MAX_ENTRIES} entries`);
       const path = join(source, entry.name);
       const dest = join(target, entry.name);
