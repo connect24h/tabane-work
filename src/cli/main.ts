@@ -154,7 +154,18 @@ function writeOut(rt: CliRuntime, data: unknown, json: boolean, text: string): v
 }
 
 function evaluatePacedBudget(status: Parameters<typeof evaluateBudget>[0], now: Date, cfg: LocalConfig): BudgetSummary {
-  return evaluateBudget(status, now, budgetPolicyForPace(cfg.pace, cfg.weeklyUsageCapPercent));
+  const policy = budgetPolicyForPace(cfg.pace, cfg.weeklyUsageCapPercent, cfg.weeklyUsageCapPercentByWorker);
+  return evaluateBudget(status, now, policy);
+}
+
+function weeklyCapLines(cfg: LocalConfig): string[] {
+  const global = cfg.weeklyUsageCapPercent === null ? [] : [`${cfg.weeklyUsageCapPercent}% (config)`];
+  const overrides = WORKER_NAMES.flatMap((name) => {
+    const cap = cfg.weeklyUsageCapPercentByWorker?.[name];
+    return cap === undefined ? [] : [`${name} ${cap}%`];
+  });
+  const caps = [...global, overrides.join(', ')].filter(Boolean);
+  return caps.length ? [`weekly cap: ${caps.join(' | ')}`] : [];
 }
 
 function readQuotaStatus(cfg: LocalConfig, rt: CliRuntime): ReturnType<typeof readTabaneStatus> {
@@ -201,12 +212,13 @@ function handleBudget(args: readonly string[], { cfg, rt }: ProjectCliContext): 
   const recommended = selectWorker(budget, kind, asOptWorker(values.preferred));
   const payload = {
     ...budget, pace: cfg.pace, paceSource: cfg.paceSource, weeklyUsageCapPercent: cfg.weeklyUsageCapPercent,
+    weeklyUsageCapPercentByWorker: cfg.weeklyUsageCapPercentByWorker,
     taskKind: kind, recommended, failures: status.failures,
   };
 
   const lines = [
     `pace: ${cfg.pace} (${cfg.paceSource})${cfg.pace === 'conserve' ? ': dispatch starts no new tasks' : ''}`,
-    ...(cfg.weeklyUsageCapPercent === null ? [] : [`weekly cap: ${cfg.weeklyUsageCapPercent}% (config)`]),
+    ...weeklyCapLines(cfg),
     `mode: ${budget.mode} | totalSlack: ${budget.totalSlack}% | totalConcurrency: ${budget.totalConcurrency}`,
     ...WORKER_NAMES.map((name) => {
       const w = budget.workers[name];

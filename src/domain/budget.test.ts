@@ -454,6 +454,29 @@ describe('budgetPolicyForPace', () => {
     });
   });
 
+  it('uses worker caps before the global cap and preserves the pace target and ceiling', () => {
+    const windows = ['claude', 'codex', 'agy'].map((source) => claudeWindow({
+      source, usedPercent: source === 'agy' ? 90 : 50, resetsAt: '2026-12-05T20:00:00.000Z',
+    }));
+    const status = sampleStatus({ windows });
+    const global = evaluateBudget(status, NOW, budgetPolicyForPace('turbo', 50)).workers;
+    expect(global.claude).toMatchObject({ blocked: true, targetPercent: 90 });
+
+    const policy = budgetPolicyForPace('turbo', 50, { claude: 85, agy: 95 });
+    const workers = evaluateBudget(status, NOW, policy).workers;
+    expect(workers.claude).toMatchObject({ blocked: false, targetPercent: 90, slack: 40 });
+    expect(workers.codex).toEqual(global.codex);
+    expect(workers.agy).toMatchObject({ blocked: true, reason: 'weekly usage 90% reached hard stop (90%)' });
+  });
+
+  it('falls back to the pace for unlisted workers without a global cap', () => {
+    const policy = budgetPolicyForPace('normal', null, { agy: 10 });
+    const status = sampleStatus();
+    const workers = evaluateBudget(status, NOW, policy).workers;
+    expect(workers.agy.reason).toBe('weekly usage 18.2% reached hard stop (10%)');
+    expect(workers.codex).toEqual(evaluateBudget(status, NOW).workers.codex);
+  });
+
   it('stops a worker at 90% weekly usage only under turbo', () => {
     // Within the final day the target equals weeklyTargetPercent.
     const status = sampleStatus({ windows: [claudeWindow({ usedPercent: 92, resetsAt: '2026-12-05T20:00:00.000Z' })] });

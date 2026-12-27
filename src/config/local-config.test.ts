@@ -27,6 +27,7 @@ describe('loadLocalConfig', () => {
     expect(cfg.boardMode).toBe('actions');
     expect(cfg.quotaSource).toBe('local');
     expect(cfg.weeklyUsageCapPercent).toBeNull();
+    expect(cfg.weeklyUsageCapPercentByWorker).toBeNull();
   });
 
   it('accepts results board mode and rejects unknown values', () => {
@@ -194,6 +195,21 @@ describe('loadLocalConfig', () => {
     writeFileSync(file, JSON.stringify({ weeklyUsageCapPercent }));
     expect(() => loadLocalConfig(file, {})).toThrow(/weeklyUsageCapPercent/);
   });
+
+  it('accepts partial weekly caps alongside a global cap', () => {
+    const file = join(dir, 'config.json');
+    const config = { weeklyUsageCapPercent: 50, weeklyUsageCapPercentByWorker: { claude: 10, codex: 95 } };
+    writeFileSync(file, JSON.stringify(config));
+    expect(loadLocalConfig(file, {})).toMatchObject(config);
+  });
+
+  it.each([{ agy: 9 }, { codex: 96 }, { claude: 50.5 }, { other: 50 }, { agy: '50' }, null])(
+    'rejects invalid worker caps %j', (weeklyUsageCapPercentByWorker) => {
+      const file = join(dir, 'config.json');
+      writeFileSync(file, JSON.stringify({ weeklyUsageCapPercentByWorker }));
+      expect(() => loadLocalConfig(file, {})).toThrow(/weeklyUsageCapPercentByWorker/);
+    },
+  );
 
   it('reads the dispatch worker policy with safe defaults', () => {
     const file = join(dir, 'config.json');

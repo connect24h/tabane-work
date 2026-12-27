@@ -2,6 +2,7 @@ import { z } from 'zod';
 
 export const WORKER_NAMES = ['claude', 'codex', 'agy'] as const;
 export type WorkerName = (typeof WORKER_NAMES)[number];
+export type WorkerCaps = Readonly<Partial<Record<WorkerName, number>>>;
 
 export const TASK_KINDS = ['implement', 'research', 'verify', 'audit', 'design', 'review', 'propose'] as const;
 export type TaskKind = (typeof TASK_KINDS)[number];
@@ -43,6 +44,7 @@ export type TabaneStatusOutput = z.infer<typeof tabaneStatusSchema>;
 export interface BudgetPolicy {
   readonly weeklyTargetPercent: number;
   readonly weeklyHardStop: number;
+  readonly weeklyHardStopByWorker?: WorkerCaps;
   readonly fiveHourTargetPercent: number;
   readonly fiveHourHardStop: number;
   readonly baseBufferPercent: number;
@@ -77,14 +79,24 @@ export const TURBO_BUDGET_POLICY: BudgetPolicy = {
   weeklyHardStop: 90,
 };
 
-export function budgetPolicyForPace(pace: Pace, weeklyUsageCapPercent: number | null = null): BudgetPolicy {
+export function budgetPolicyForPace(
+  pace: Pace,
+  weeklyUsageCapPercent: number | null = null,
+  weeklyUsageCapPercentByWorker: WorkerCaps | null = null,
+): BudgetPolicy {
   const policy = pace === 'turbo' ? TURBO_BUDGET_POLICY : DEFAULT_BUDGET_POLICY;
-  if (weeklyUsageCapPercent === null) return policy;
-  return {
-    ...policy,
-    // The cap only stops new work; pacing toward the pace's target is unchanged until then.
-    weeklyHardStop: Math.min(policy.weeklyHardStop, weeklyUsageCapPercent),
+  // Caps only stop new work; the pacing target stays the same.
+  const fallback = weeklyUsageCapPercent === null ? policy : {
+    ...policy, weeklyHardStop: Math.min(policy.weeklyHardStop, weeklyUsageCapPercent),
   };
+  if (weeklyUsageCapPercentByWorker === null) return fallback;
+
+  const weeklyHardStopByWorker: Partial<Record<WorkerName, number>> = {};
+  for (const worker of WORKER_NAMES) {
+    const cap = weeklyUsageCapPercentByWorker[worker];
+    if (cap !== undefined) weeklyHardStopByWorker[worker] = Math.min(policy.weeklyHardStop, cap);
+  }
+  return { ...fallback, weeklyHardStopByWorker };
 }
 
 export interface WorkerBudget {
@@ -266,11 +278,12 @@ function describeWorkerQuota(windows: readonly TabaneWindow[], now: Date, policy
   };
 }
 
-function blockedReason(quota: ReturnType<typeof describeWorkerQuota>, policy: BudgetPolicy): string | null {
+function blockedReason(worker: WorkerName, quota: ReturnType<typeof describeWorkerQuota>, policy: BudgetPolicy): string | null {
   if (!quota.available) return 'no active rate-limit observation in tabane status';
   const { usedPercent, fiveHourUsedPercent } = quota;
-  if (usedPercent !== null && usedPercent >= policy.weeklyHardStop) {
-    return `weekly usage ${usedPercent}% reached hard stop (${policy.weeklyHardStop}%)`;
+  const hardStop = policy.weeklyHardStopByWorker?.[worker] ?? policy.weeklyHardStop;
+  if (usedPercent !== null && usedPercent >= hardStop) {
+    return `weekly usage ${usedPercent}% reached hard stop (${hardStop}%)`;
   }
   if (fiveHourUsedPercent !== null && fiveHourUsedPercent >= policy.fiveHourHardStop) {
     return `5h usage ${fiveHourUsedPercent}% reached hard stop (${policy.fiveHourHardStop}%)`;
@@ -284,7 +297,7 @@ function evaluateWorker(
   { now, policy }: { readonly now: Date; readonly policy: BudgetPolicy },
 ): WorkerBudget {
   const quota = describeWorkerQuota(windows.filter((w) => w.source === worker), now, policy);
-  const reason = blockedReason(quota, policy);
+  const reason = blockedReason(worker, quota, policy);
 
   if (reason !== null) {
     return {

@@ -268,7 +268,9 @@ describe('tabane-work CLI', () => {
     const dispatch = () => JSON.parse(exec(['dispatch', '--dry-run', '--json'], overrides).out).plan;
     exec(['project', 'add', '--id', 'demo', '--repo', gitRepo()]);
     exec(['task', 'add', '--project', 'demo', '--title', 'Wait for weekly quota']);
-    expect(budget()).toMatchObject({ weeklyUsageCapPercent: null, recommended: { worker: 'codex' } });
+    expect(budget()).toMatchObject({
+      weeklyUsageCapPercent: null, weeklyUsageCapPercentByWorker: null, recommended: { worker: 'codex' },
+    });
     expect(dispatch().assignments).toMatchObject([{ worker: 'codex' }]);
 
     writeFileSync(file, JSON.stringify({ pace: 'turbo', weeklyUsageCapPercent: 50 }));
@@ -278,6 +280,16 @@ describe('tabane-work CLI', () => {
       workers: { codex: { blocked: true, recommendedConcurrency: 0 }, claude: { blocked: false } },
     });
     expect(dispatch().assignments).toMatchObject([{ worker: 'claude' }]);
+
+    const weeklyUsageCapPercentByWorker = { codex: 85, claude: 85 };
+    writeFileSync(file, JSON.stringify({ weeklyUsageCapPercent: 50, weeklyUsageCapPercentByWorker }));
+    expect(exec(['budget'], overrides).out.split('\n')).toContain('weekly cap: 50% (config) | claude 85%, codex 85%');
+    expect(budget()).toMatchObject({ weeklyUsageCapPercentByWorker, workers: { codex: { blocked: false } } });
+    expect(dispatch().assignments).toMatchObject([{ worker: 'codex' }]);
+
+    writeFileSync(file, JSON.stringify({ weeklyUsageCapPercentByWorker: { codex: 50 } }));
+    expect(exec(['budget'], overrides).out.split('\n')).toContain('weekly cap: codex 50%');
+    expect(budget()).toMatchObject({ weeklyUsageCapPercent: null, workers: { codex: { blocked: true } } });
   });
 
   it('stops new work at the weekly cap reported by the ledger', () => {

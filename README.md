@@ -208,7 +208,8 @@ Use the [example config](examples/config.example.json) in `~/.config/tabane-work
   `"conserve"` keeps `dispatch` from starting new tasks and automatic scans. Cross-reviews of finished
   implementations still run, and `sync` and `board` work as usual.
 - `weeklyUsageCapPercent` sets an optional weekly cap for local dispatch. It accepts an integer from 10 to 95.
-  The weekly hard stop uses the lower of this cap and the selected pace's value; pacing toward the pace's target is unchanged.
+  `weeklyUsageCapPercentByWorker` overrides this cap for individual workers (`claude`, `codex` or `agy`) using the same range.
+  Each worker stops at the lower of its configured cap and the selected pace's value, without changing the pacing target.
   A worker at the hard stop waits for its quota to reset before starting more work.
 - `boardOutputPath` and `boardLinks`: where `board` writes the HTML, and up to six relative or HTTPS links in its header.
 - `limits`: when the backlog or the disk reaches a limit, dispatch stops starting new work. Omitted keys use the defaults, and `0` or a negative value turns a limit off.
@@ -248,7 +249,8 @@ Environment variables override these defaults:
 
 `budget` prints the active pace and its source (`default`, `config` or `env`), and `budget --json` and
 `dispatch --json` include them as `pace` and `paceSource`.
-`budget` also prints the weekly cap when configured. `budget --json` includes `weeklyUsageCapPercent`, which is `null` when omitted from the config.
+`budget` also prints the weekly cap and any worker overrides when configured. `budget --json` includes
+`weeklyUsageCapPercent` and `weeklyUsageCapPercentByWorker`, each set to `null` when omitted from the config.
 The state directory holds the database, the default board and the prompts sent to workers.
 The built-in runner, like an external `pardev`, keeps run metadata, worker output and worktree checkouts under `PARDEV_HOME`.
 tabane-work creates both directories with mode 0700, and refuses either one if another user owns it or it is group- or world-writable without the sticky bit.
