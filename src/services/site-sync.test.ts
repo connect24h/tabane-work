@@ -9,6 +9,7 @@ import { WorkDb } from '../store/work-db.ts';
 import { handleSiteSync } from '../cli/site-sync-cli.ts';
 import { SAFE_GIT_ARGS } from './git-safety.ts';
 import { createSiteApiServer } from './site-api.ts';
+import { withSiteCheckout } from './site-git.ts';
 import { runSite } from './site-runner.ts';
 import { openTrustedWorktree, readWorktreeDiffStat } from './pardev-worktree.ts';
 import { syncSites } from './site-sync.ts';
@@ -211,6 +212,25 @@ describe('site sync', () => {
     expect(sync().deleted).toEqual([claim.branch]);
     expect(remoteRef(`refs/heads/${claim.branch}`)).toBe('');
     expect(sync().deleted).toEqual([]);
+  });
+
+  it('restores reviewed work without running filters selected by its .gitattributes', async () => {
+    const { task, attempt, branch } = claimTask();
+    const commit = sitePush(branch, 1, (site) => {
+      writeFileSync(join(site, '.gitattributes'), 'added filter=fixture\n');
+      writeFileSync(join(site, 'added'), 'first\n');
+    });
+    const marker = join(dir, 'filter-ran');
+    git(repo, 'config', 'filter.fixture.smudge', `touch "${marker}" && cat`);
+    await withSiteCheckout({
+      repoPath: repo, projectId: 'demo', taskId: task.id, siteId: 'lab', attemptId: attempt.id,
+      reviewedWork: { siteId: 'lab', attemptId: attempt.id, commit },
+      workDir: dir, signal: new AbortController().signal, onCleanupFailure: vi.fn(),
+    }, ({ path }) => {
+      expect(readFileSync(join(path, 'added'), 'utf8')).toBe('first\n');
+      expect(existsSync(marker)).toBe(false);
+      return Promise.resolve();
+    });
   });
 
   it('reviews the original addition and the site-only fix together in one commit', async () => {

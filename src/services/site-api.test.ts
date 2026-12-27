@@ -479,7 +479,7 @@ describe('site API over HTTP', () => {
     expect(audit().map(({ action }) => action)).toContain('quota_unknown');
   });
 
-  it('claims and resumes approved site-only rework with its review notes', async () => {
+  async function approveSiteRework() {
     db.setProjectSiteOnly('demo', true, NOW);
     const candidate = task();
     const first = (await claim()).attempt;
@@ -494,6 +494,11 @@ describe('site API over HTTP', () => {
 
     expect((await post('/v1/claim', {})).status).toBe(204);
     db.approveTask(candidate.id, NOW);
+    return { candidate, first, reviewNotes };
+  }
+
+  it('claims and resumes approved site-only rework with its review notes', async () => {
+    const { candidate, first, reviewNotes } = await approveSiteRework();
     const rework = await claim();
     expect(rework.task).toMatchObject({
       id: candidate.id, reviewNotes, reviewedWork: { siteId: a.id, attemptId: first.id, commit: result.commit },
@@ -504,6 +509,14 @@ describe('site API over HTTP', () => {
     expect((await post(`/v1/attempts/${rework.attempt.id}/result`, later)).status).toBe(204);
     db.siteAttempts.release(rework.attempt.id, NOW);
     expect((await claim()).task.reviewedWork).toEqual(rework.task.reviewedWork);
+  });
+
+  it('claims and resumes rework at another site from the published base without reviewed work', async () => {
+    const { candidate, reviewNotes } = await approveSiteRework();
+    const rework = await claim(b);
+    expect(rework.task).toMatchObject({ id: candidate.id, reviewNotes });
+    expect(rework.task.reviewedWork).toBeUndefined();
+    expect(await claim(b)).toEqual(rework);
   });
 
   it.each(['verify', 'design'] as const)('claims site-only %s and leaves read-only work ready', async (kind) => {

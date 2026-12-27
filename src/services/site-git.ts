@@ -88,7 +88,10 @@ async function addCheckout(request: CheckoutRequest, path: string): Promise<Chec
     const checkout = { ...openTrustedWorktree(repoPath, path), repoPath, base };
     // Keep HEAD on the original parent so the runner publishes both rounds as one commit.
     if (reviewedWork) {
-      await git({ cwd: path, signal, tree: checkout }, ['restore', `--source=${tip}`, '--staged', '--worktree', '--', '.']);
+      if (!checkout.attrSource) throw new Error('Restoring reviewed site work requires Git 2.41 or later.');
+      await git({ cwd: path, signal, tree: checkout }, [
+        `--attr-source=${checkout.attrSource}`, 'restore', `--source=${tip}`, '--staged', '--worktree', '--', '.',
+      ]);
     }
     return checkout;
   } finally {

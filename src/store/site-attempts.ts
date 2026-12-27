@@ -236,10 +236,10 @@ export class SiteAttemptStore {
     if (site.accounts[worker] === undefined) {
       this.audit({ siteId, action: 'quota_unknown', detail: { attemptId: attempt.id, generation: attempt.generation } }, now);
     }
-    return { kind: 'claimed', claim: { task: this.claimTask(task, worker), attempt } };
+    return { kind: 'claimed', claim: { task: this.claimTask(task, siteId, worker), attempt } };
   }
 
-  private claimTask(task: TaskRecord | null, assignedWorker = task?.assignedWorker) {
+  private claimTask(task: TaskRecord | null, siteId: string, assignedWorker = task?.assignedWorker) {
     if (!task) throw new Error('The claimed task is missing.');
     // Released attempts and unharvested reports were never presented to the reviewer.
     const reviewedWork = task.reviewRounds > 0 ? this.db.prepare(`
@@ -249,7 +249,7 @@ export class SiteAttemptStore {
       ORDER BY attempt.generation DESC LIMIT 1
     `).get(task.id) : undefined;
     return claimedTaskSchema.parse({
-      ...task, assignedWorker, reviewedWork,
+      ...task, assignedWorker, reviewedWork: reviewedWork?.siteId === siteId ? reviewedWork : undefined,
       reviewNotes: task.reviewRounds > 0 ? task.reviewNotes ?? undefined : undefined,
     });
   }
@@ -261,7 +261,7 @@ export class SiteAttemptStore {
     `).get(siteId);
     if (!row) return null;
     const { id, taskId, generation, expiresAt } = mapAttempt(row);
-    const task = this.claimTask(this.work.getTask(taskId));
+    const task = this.claimTask(this.work.getTask(taskId), siteId);
     if (worker !== undefined && worker !== task.assignedWorker) return { kind: 'empty' };
     this.audit({ siteId, action: 'claim_resume', detail: { attemptId: id, generation } }, now);
     return { kind: 'claimed', claim: { task, attempt: { id, generation, expiresAt } } };
