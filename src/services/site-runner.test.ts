@@ -292,6 +292,48 @@ describe('site runner with the central API', () => {
     ]);
   });
 
+  async function prepareRework() {
+    const base = makeRepository();
+    db.setProjectSiteOnly('demo', true, now);
+    const id = createTask();
+    const worker = async ({ cwd }: { cwd: string }) => writeFileSync(join(cwd, 'added'), 'first\n');
+    expect(await runSite(loadConfig(), { once: true, worker, tests: async () => {} })).toBe(0);
+    const first = db.siteResults.pending()[0]!;
+    db.siteResults.apply(first, {
+      outcome: 'review', resultSummary: 'First change', verificationSummary: 'Passed', worktreePath: null, baseCommit: base,
+    }, now);
+    db.markReviewRunning(id, { worker: 'claude', pardevRun: 'review', pardevTask: 'r1' }, now);
+    db.proposeTaskRework(id, { reviewNotes: 'Extend the new file' }, now);
+    db.approveTask(id, now);
+    return { base, first };
+  }
+
+  it('restores the reviewed change on its original base even after the published base advances', async () => {
+    const { base } = await prepareRework();
+    git(repo, '-c', 'remote.origin.mirror=false', 'push', 'origin', 'HEAD:refs/heads/tw/base/demo');
+    const worker = vi.fn(async ({ cwd }: { cwd: string }) => {
+      expect(git(cwd, 'rev-parse', 'HEAD')).toBe(base);
+      expect(readFileSync(join(cwd, 'added'), 'utf8')).toBe('first\n');
+      writeFileSync(join(cwd, 'added'), 'first\nsecond\n');
+    });
+    expect(await runSite(loadConfig(), { once: true, worker, tests: async () => {} })).toBe(0);
+    expect(worker).toHaveBeenCalledOnce();
+    const { commit } = db.siteResults.pending()[0]!.result;
+    expect(git(remote, 'rev-list', '--parents', '-n', '1', commit)).toBe(`${commit} ${base}`);
+    expect(git(remote, 'show', `${commit}:added`)).toBe('first\nsecond');
+    expect(git(repo, 'for-each-ref', 'refs/tabane-work')).toBe('');
+  });
+
+  it('stops before running the worker if the reviewed branch has moved', async () => {
+    const { first, base } = await prepareRework();
+    git(remote, 'update-ref', `refs/heads/${first.result.branch}`, base);
+    const worker = vi.fn(editTracked);
+    expect(await runSite(loadConfig(), { once: true, worker, tests: async () => {} })).toBe(1);
+    expect(worker).not.toHaveBeenCalled();
+    expect(db.siteResults.pending()[0]!.result).toMatchObject({ status: 'failed', branch: '', commit: '' });
+    expect(git(repo, 'for-each-ref', 'refs/tabane-work')).toBe('');
+  });
+
   it('reports a test failure without pushing or disclosing command errors', async () => {
     makeRepository();
     createTask();

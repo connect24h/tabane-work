@@ -107,6 +107,7 @@ export class SiteResultStore {
   /**
    * Attempts whose work branch may still be on the remote and is no longer needed: the task finished, or a
    * person released the attempt. Built from the attempt, so failed and never-harvested attempts are included.
+   * A failed rework can be approved again and then restores the last reviewed change, so that branch is kept.
    */
   branchesToDelete(): readonly SiteBranchToDelete[] {
     return this.db.prepare(`
@@ -114,6 +115,11 @@ export class SiteResultStore {
       FROM site_attempts AS attempt JOIN tasks AS task ON task.id = attempt.task_id
       WHERE (task.status IN ('done', 'failed', 'rejected') OR attempt.status = 'released')
         AND attempt.status <> 'running'
+        AND NOT (task.status = 'failed' AND task.review_rounds > 0 AND attempt.id IS (
+          SELECT reviewed.id
+          FROM site_attempts AS reviewed JOIN site_harvests AS harvest ON harvest.attempt_id = reviewed.id
+          WHERE reviewed.task_id = task.id AND harvest.outcome = 'review'
+          ORDER BY reviewed.generation DESC LIMIT 1))
         AND NOT EXISTS (SELECT 1 FROM site_branch_deletions WHERE attempt_id = attempt.id)
       ORDER BY attempt.task_id, attempt.generation
     `).all().map((row) => branchRowSchema.parse(row));

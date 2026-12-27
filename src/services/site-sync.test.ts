@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { once } from 'node:events';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -7,6 +8,8 @@ import { DEFAULT_AUTONOMY } from '../domain/autonomy.ts';
 import { WorkDb } from '../store/work-db.ts';
 import { handleSiteSync } from '../cli/site-sync-cli.ts';
 import { SAFE_GIT_ARGS } from './git-safety.ts';
+import { createSiteApiServer } from './site-api.ts';
+import { runSite } from './site-runner.ts';
 import { openTrustedWorktree, readWorktreeDiffStat } from './pardev-worktree.ts';
 import { syncSites } from './site-sync.ts';
 
@@ -27,7 +30,7 @@ function remoteRef(ref: string): string {
 }
 
 beforeEach(() => {
-  dir = mkdtempSync(join(tmpdir(), 'tabane-work-site-sync-'));
+  dir = realpathSync(mkdtempSync(join(tmpdir(), 'tabane-work-site-sync-')));
   origin = join(dir, 'origin.git');
   repo = join(dir, 'repo');
   execFileSync('git', ['init', '-q', '--bare', '-b', 'main', origin]);
@@ -84,6 +87,35 @@ function report(claim: ReturnType<typeof claimTask>, result: { status: 'succeede
 }
 
 const sync = (connection = db) => syncSites(connection, { checkoutRoot: join(dir, 'checkouts'), now: NOW });
+
+/** Runs one site pass through the API; the worker appends a line to the file the first attempt added. */
+async function runSiteRework(): Promise<void> {
+  const site = join(dir, 'rework');
+  git(dir, 'clone', '-q', '--single-branch', origin, site);
+  git(site, 'config', 'user.name', 'Fixture');
+  git(site, 'config', 'user.email', 'fixture@example.invalid');
+  const server = createSiteApiServer({ openDb: () => new WorkDb(join(dir, 'work.db')), now: () => NOW, minFreeDiskGB: 0 });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  try {
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('Missing API port');
+    const code = await runSite({
+      baseUrl: `http://127.0.0.1:${address.port}`, siteId: 'lab', token, worker: 'codex', workDir: dir,
+      projects: new Map([['demo', { repoPath: site, testCommand: ['fixture-test'] }]]),
+    }, {
+      once: true, tests: async () => {},
+      worker: async ({ cwd }) => {
+        const file = join(cwd, 'added');
+        writeFileSync(file, readFileSync(file, 'utf8') + 'second\n');
+      },
+    });
+    expect(code).toBe(0);
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+}
 
 function reportedChange() {
   const claim = claimTask();
@@ -179,6 +211,66 @@ describe('site sync', () => {
     expect(sync().deleted).toEqual([claim.branch]);
     expect(remoteRef(`refs/heads/${claim.branch}`)).toBe('');
     expect(sync().deleted).toEqual([]);
+  });
+
+  it('reviews the original addition and the site-only fix together in one commit', async () => {
+    db.setProjectSiteOnly('demo', true, NOW);
+    const claim = claimTask();
+    const id = claim.task.id;
+    const commit = sitePush(claim.branch, 1, (site) => writeFileSync(join(site, 'added'), 'first\n'));
+    report(claim, { status: 'succeeded', branch: claim.branch, commit });
+    expect(sync().harvested).toEqual([{ taskId: id, outcome: 'review' }]);
+    const base = db.getTask(id)!.baseCommit!;
+    db.markReviewRunning(id, { worker: 'claude', pardevRun: 'review', pardevTask: 'r1' }, NOW);
+    db.proposeTaskRework(id, { reviewNotes: 'Extend the new file' }, NOW);
+    db.approveTask(id, NOW);
+
+    await runSiteRework();
+
+    expect(sync()).toMatchObject({ harvested: [{ taskId: id, outcome: 'review' }], errors: [] });
+    const task = db.getTask(id)!;
+    expect(task).toMatchObject({ status: 'review', reviewStatus: 'pending', baseCommit: base });
+    expect(git(task.worktreePath!, 'rev-parse', 'HEAD^@')).toBe(base);
+    expect(readFileSync(join(task.worktreePath!, 'added'), 'utf8')).toBe('first\nsecond\n');
+  });
+
+  it('keeps the reviewed branch when a site-only rework fails so an approved retry restores the change', async () => {
+    db.setProjectSiteOnly('demo', true, NOW);
+    const claim = claimTask();
+    const id = claim.task.id;
+    const commit = sitePush(claim.branch, 1, (site) => writeFileSync(join(site, 'added'), 'first\n'));
+    report(claim, { status: 'succeeded', branch: claim.branch, commit });
+    expect(sync().harvested).toEqual([{ taskId: id, outcome: 'review' }]);
+    const base = db.getTask(id)!.baseCommit!;
+    db.markReviewRunning(id, { worker: 'claude', pardevRun: 'review', pardevTask: 'r1' }, NOW);
+    db.proposeTaskRework(id, { reviewNotes: 'Extend the new file' }, NOW);
+    db.approveTask(id, NOW);
+
+    const failed = db.siteAttempts.operate({ id: 'lab', token }, { action: 'claim' }, NOW);
+    if (failed.kind !== 'claimed') throw new Error(`claim failed: ${failed.kind}`);
+    expect(failed.claim.task.id).toBe(id);
+    report({ ...claim, attempt: failed.claim.attempt }, { status: 'failed', branch: '', commit: '' });
+    const failedSync = sync();
+    expect(failedSync).toMatchObject({ harvested: [{ taskId: id, outcome: 'failed' }], errors: [] });
+    expect(failedSync.deleted).toEqual([`tw/lab/${id}-${failed.claim.attempt.id}`]);
+    expect(db.getTask(id)).toMatchObject({ status: 'failed', reviewRounds: 1 });
+    expect(remoteRef(`refs/heads/${claim.branch}`)).toBe(commit);
+    expect(sync().deleted).toEqual([]);
+
+    db.approveTask(id, NOW);
+    await runSiteRework();
+    expect(sync()).toMatchObject({ harvested: [{ taskId: id, outcome: 'review' }], errors: [], deleted: [] });
+    const task = db.getTask(id)!;
+    expect(task).toMatchObject({ status: 'review', baseCommit: base });
+    expect(git(task.worktreePath!, 'rev-parse', 'HEAD^@')).toBe(base);
+    expect(readFileSync(join(task.worktreePath!, 'added'), 'utf8')).toBe('first\nsecond\n');
+
+    // Once the task is finished, the reviewed branch and the retry's branch are both deleted.
+    db.rejectTask(id, 'Not needed', NOW);
+    const deleted = sync().deleted;
+    expect(deleted).toHaveLength(2);
+    expect(deleted).toContain(claim.branch);
+    expect(remoteRef(`refs/heads/${claim.branch}`)).toBe('');
   });
 
   it('fails the task for a failed result without fetching anything', () => {

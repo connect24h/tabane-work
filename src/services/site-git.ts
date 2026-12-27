@@ -1,7 +1,6 @@
 import { existsSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
-import { z } from 'zod';
-import { siteAttemptIdSchema } from '../store/site-attempts.ts';
+import { objectIdSchema, siteAttemptIdSchema, type SiteClaim } from '../store/site-attempts.ts';
 import { siteIdSchema } from '../store/sites.ts';
 import { resolveExecutable } from './executable.ts';
 import { SAFE_GIT_ARGS } from './git-safety.ts';
@@ -9,7 +8,7 @@ import { openTrustedWorktree, type TrustedWorktree } from './pardev-worktree.ts'
 import { runSiteProcess } from './site-process.ts';
 
 const GIT_TIMEOUT_MS = 120_000;
-export const objectIdSchema = z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/);
+export { objectIdSchema };
 
 interface PushIdentity {
   readonly siteId: string;
@@ -46,6 +45,7 @@ interface Checkout extends TrustedWorktree {
 interface CheckoutRequest extends PushIdentity {
   readonly repoPath: string;
   readonly projectId: string;
+  readonly reviewedWork?: SiteClaim['task']['reviewedWork'];
   readonly workDir: string;
   readonly signal: AbortSignal;
   readonly onCleanupFailure: () => void;
@@ -61,21 +61,36 @@ async function git(location: GitLocation, args: readonly string[], expected = 0)
   return result.stdout.replace(/\r?\n$/, '');
 }
 
+async function reviewedBase(location: GitLocation, tip: string, expected: string): Promise<string> {
+  if (tip !== expected) throw new Error('Site work no longer matches the reviewed commit.');
+  const [, parent, extra] = (await git(location, ['rev-list', '--parents', '-n', '1', tip])).split(' ');
+  if (extra !== undefined) throw new Error('Reviewed site work must have one parent.');
+  return objectIdSchema.parse(parent);
+}
+
 async function addCheckout(request: CheckoutRequest, path: string): Promise<Checkout> {
-  const { repoPath, projectId, attemptId, signal } = request;
+  const { repoPath, projectId, attemptId, signal, reviewedWork } = request;
   const location = { cwd: repoPath, signal };
   if (await git(location, ['rev-parse', '--show-toplevel']) !== repoPath) {
     throw new Error('Site project must map to the repository root.');
   }
-  const source = `refs/heads/tw/base/${projectId}`;
+  const source = reviewedWork
+    ? `refs/heads/${siteBranch({ ...reviewedWork, taskId: request.taskId })}`
+    : `refs/heads/tw/base/${projectId}`;
   const scratchRef = `refs/tabane-work/site-attempts/${attemptId}`;
   await git(location, ['check-ref-format', source]);
   try {
     await git(location, ['fetch', '--no-tags', '--no-prune', '--no-auto-maintenance', '--no-recurse-submodules',
       '--no-write-fetch-head', '--refmap=', 'origin', `${source}:${scratchRef}`]);
-    const base = objectIdSchema.parse(await git(location, ['rev-parse', '--verify', `${scratchRef}^{commit}`]));
+    const tip = objectIdSchema.parse(await git(location, ['rev-parse', '--verify', `${scratchRef}^{commit}`]));
+    const base = reviewedWork ? await reviewedBase(location, tip, reviewedWork.commit) : tip;
     await git(location, ['worktree', 'add', '--detach', '--', path, base]);
-    return { ...openTrustedWorktree(repoPath, path), repoPath, base };
+    const checkout = { ...openTrustedWorktree(repoPath, path), repoPath, base };
+    // Keep HEAD on the original parent so the runner publishes both rounds as one commit.
+    if (reviewedWork) {
+      await git({ cwd: path, signal, tree: checkout }, ['restore', `--source=${tip}`, '--staged', '--worktree', '--', '.']);
+    }
+    return checkout;
   } finally {
     try {
       await git({ cwd: repoPath, signal: new AbortController().signal }, ['update-ref', '-d', scratchRef]);

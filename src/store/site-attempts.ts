@@ -5,7 +5,7 @@ import { DEFAULT_WORK_LIMITS } from '../config/local-config.ts';
 import { isInQuietHours, TASK_CATEGORIES, TASK_RISKS } from '../domain/autonomy.ts';
 import { TASK_KINDS, WORKER_NAMES, WRITING_TASK_KINDS, type WorkerName } from '../domain/budget.ts';
 import { orderReadyTasks } from '../services/allocation.ts';
-import type { SiteRecord } from './sites.ts';
+import { siteIdSchema, type SiteRecord } from './sites.ts';
 import type { TaskRecord, WorkDb } from './work-db.ts';
 
 export const SITE_ATTEMPTS_SCHEMA_SQL = `
@@ -46,6 +46,7 @@ export const PROJECT_SLOT_COUNT_SQL = `
 const LEASE_MS = 10 * 60_000;
 const HEARTBEAT_MAX_AGE_MS = 2 * 60_000;
 export const siteAttemptIdSchema = z.uuidv4();
+export const objectIdSchema = z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/);
 export const siteClaimSchema = z.strictObject({
   baseRef: z.string().min(1).optional(),
   worker: z.enum(WORKER_NAMES).optional(),
@@ -66,14 +67,10 @@ const claimedTaskSchema = z.object({
   kind: z.enum(TASK_KINDS), category: z.enum(TASK_CATEGORIES), risk: z.enum(TASK_RISKS),
   assignedWorker: z.enum(WORKER_NAMES).nullish(),
   reviewNotes: z.string().optional(),
+  reviewedWork: z.strictObject({
+    siteId: siteIdSchema, attemptId: siteAttemptIdSchema, commit: objectIdSchema,
+  }).optional(),
 });
-function claimTask(task: TaskRecord | null, assignedWorker = task?.assignedWorker) {
-  if (!task) throw new Error('The claimed task is missing.');
-  return claimedTaskSchema.parse({
-    ...task, assignedWorker,
-    reviewNotes: task.reviewRounds > 0 ? task.reviewNotes ?? undefined : undefined,
-  });
-}
 
 const attemptRowSchema = z.object({
   id: siteAttemptIdSchema, task_id: z.number().int(), site_id: z.string(), generation,
@@ -239,7 +236,22 @@ export class SiteAttemptStore {
     if (site.accounts[worker] === undefined) {
       this.audit({ siteId, action: 'quota_unknown', detail: { attemptId: attempt.id, generation: attempt.generation } }, now);
     }
-    return { kind: 'claimed', claim: { task: claimTask(task, worker), attempt } };
+    return { kind: 'claimed', claim: { task: this.claimTask(task, worker), attempt } };
+  }
+
+  private claimTask(task: TaskRecord | null, assignedWorker = task?.assignedWorker) {
+    if (!task) throw new Error('The claimed task is missing.');
+    // Released attempts and unharvested reports were never presented to the reviewer.
+    const reviewedWork = task.reviewRounds > 0 ? this.db.prepare(`
+      SELECT attempt.site_id AS siteId, attempt.id AS attemptId, json_extract(attempt.result_json, '$.commit') AS "commit"
+      FROM site_attempts AS attempt JOIN site_harvests AS harvest ON harvest.attempt_id = attempt.id
+      WHERE attempt.task_id = ? AND harvest.outcome = 'review'
+      ORDER BY attempt.generation DESC LIMIT 1
+    `).get(task.id) : undefined;
+    return claimedTaskSchema.parse({
+      ...task, assignedWorker, reviewedWork,
+      reviewNotes: task.reviewRounds > 0 ? task.reviewNotes ?? undefined : undefined,
+    });
   }
 
   private resumeClaim(siteId: string, now: Date, worker?: WorkerName): SiteOperationReply | null {
@@ -249,7 +261,7 @@ export class SiteAttemptStore {
     `).get(siteId);
     if (!row) return null;
     const { id, taskId, generation, expiresAt } = mapAttempt(row);
-    const task = claimTask(this.work.getTask(taskId));
+    const task = this.claimTask(this.work.getTask(taskId));
     if (worker !== undefined && worker !== task.assignedWorker) return { kind: 'empty' };
     this.audit({ siteId, action: 'claim_resume', detail: { attemptId: id, generation } }, now);
     return { kind: 'claimed', claim: { task, attempt: { id, generation, expiresAt } } };

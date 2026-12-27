@@ -123,6 +123,7 @@ async function performAttempt(context: RunContext, claim: SiteClaim): Promise<At
   try {
     return await withSiteCheckout({
       ...identity, repoPath: project.repoPath, projectId: claim.task.projectId, workDir: config.workDir, signal,
+      reviewedWork: claim.task.reviewedWork,
       onCleanupFailure: () => options.log?.('Could not clean up a site checkout or temporary ref.'),
     }, async (checkout) => {
       const job: SiteJob = {

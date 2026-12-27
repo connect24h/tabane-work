@@ -21,6 +21,7 @@ const claimSchema = z.object({
     id: z.number(), projectId: z.string(), title: z.string(), description: z.string(),
     kind: z.string(), category: z.string(), risk: z.string(), assignedWorker: z.string(),
     reviewNotes: z.string().optional(),
+    reviewedWork: z.strictObject({ siteId: z.string(), attemptId: z.string(), commit: z.string() }).optional(),
   }),
   attempt: z.strictObject({ id: z.string(), generation: z.number(), expiresAt: z.string() }),
 });
@@ -494,9 +495,15 @@ describe('site API over HTTP', () => {
     expect((await post('/v1/claim', {})).status).toBe(204);
     db.approveTask(candidate.id, NOW);
     const rework = await claim();
-    expect(rework.task).toMatchObject({ id: candidate.id, reviewNotes });
+    expect(rework.task).toMatchObject({
+      id: candidate.id, reviewNotes, reviewedWork: { siteId: a.id, attemptId: first.id, commit: result.commit },
+    });
     expect(rework.attempt.generation).toBe(2);
     expect(await claim()).toEqual(rework);
+    const later = { ...result, generation: rework.attempt.generation, commit: 'b'.repeat(40) };
+    expect((await post(`/v1/attempts/${rework.attempt.id}/result`, later)).status).toBe(204);
+    db.siteAttempts.release(rework.attempt.id, NOW);
+    expect((await claim()).task.reviewedWork).toEqual(rework.task.reviewedWork);
   });
 
   it.each(['verify', 'design'] as const)('claims site-only %s and leaves read-only work ready', async (kind) => {
