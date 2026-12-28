@@ -1,11 +1,15 @@
+import type * as ChildProcess from 'node:child_process';
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { devNull, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
+import type { ProjectRecord } from '../store/work-db.ts';
 import { resolveExecutable } from './executable.ts';
 import { gitLfsFilterArgs } from './git-safety.ts';
-import { attrSourceSupported, readWorktreeDiffStat, readWorktreePatch, rebaseIgnorePattern } from './pardev-worktree.ts';
+import {
+  attrSourceSupported, latestReviewBase, readWorktreeDiffStat, readWorktreePatch, rebaseIgnorePattern,
+} from './pardev-worktree.ts';
 
 vi.mock('node:child_process', () => ({ spawnSync: vi.fn() }));
 vi.mock('./git-safety.ts', { spy: true });
@@ -111,4 +115,108 @@ it.each([
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+type UpstreamRelation = 'none' | 'equal' | 'behind' | 'ahead' | 'diverged';
+type RealSpawnSync = typeof ChildProcess.spawnSync;
+
+const LOCAL = 'refs/heads/main';
+const UPSTREAM = 'refs/remotes/origin/main';
+
+/** Fixture commands run real git without inherited GIT_* values or the user's own configuration. */
+function fixtureGit(real: RealSpawnSync, repo: string): (...args: string[]) => void {
+  return (...args) => {
+    const inherited = Object.entries(process.env).filter(([name]) => !name.toUpperCase().startsWith('GIT_'));
+    const env = { ...Object.fromEntries(inherited), GIT_CONFIG_GLOBAL: devNull, GIT_CONFIG_NOSYSTEM: '1' };
+    const identity = ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid'];
+    const result = real('git', [...identity, '-c', `core.hooksPath=${devNull}`, '-C', repo, ...args], { env, encoding: 'utf-8' });
+    if (result.status !== 0) throw new Error(`fixture git ${args[0]} failed (${result.status}): ${result.stderr}`);
+  };
+}
+
+/** Creates a repository whose `main` is in the given relation to its remote-tracking branch. */
+function reviewBaseRepo(real: RealSpawnSync, repo: string, relation: UpstreamRelation): string {
+  mkdirSync(repo);
+  const git = fixtureGit(real, repo);
+  const commit = (message: string) => git('commit', '-q', '--allow-empty', '-m', message);
+  git('init', '-q', '-b', 'main');
+  commit('Shared');
+  if (relation === 'none') return repo;
+  git('config', 'remote.origin.url', join(repo, 'origin.git'));
+  git('config', 'remote.origin.fetch', '+refs/heads/*:refs/remotes/origin/*');
+  git('config', 'branch.main.remote', 'origin');
+  git('config', 'branch.main.merge', LOCAL);
+  // The upstream gains a commit that the local branch lacks.
+  if (relation === 'behind' || relation === 'diverged') commit('Upstream only');
+  git('update-ref', UPSTREAM, 'HEAD');
+  if (relation === 'behind' || relation === 'diverged') git('reset', '-q', '--soft', 'HEAD~1');
+  if (relation === 'ahead' || relation === 'diverged') commit('Local only');
+  return repo;
+}
+
+/** Lets the code under test reach real git through the mocked module and removes the fixture afterwards. */
+async function withRealGit(run: (real: RealSpawnSync, root: string) => void): Promise<void> {
+  const { spawnSync: real } = await vi.importActual<typeof ChildProcess>('node:child_process');
+  const git = vi.mocked(spawnSync);
+  git.mockReset();
+  git.mockImplementation(real as typeof spawnSync);
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'tabane-work-review-base-')));
+  try {
+    run(real, root);
+  } finally {
+    vi.unstubAllEnvs();
+    git.mockReset();
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+const reviewProject = (repoPath: string, defaultBranch = 'main') => ({ repoPath, defaultBranch }) as ProjectRecord;
+
+it.each<[UpstreamRelation, string]>([
+  ['none', LOCAL],
+  ['equal', UPSTREAM],
+  ['behind', UPSTREAM],
+  ['ahead', LOCAL],
+  ['diverged', LOCAL],
+])('reviews against the newer of the default branch and its upstream: %s', async (relation, expected) => {
+  await withRealGit((real, root) => {
+    const repo = reviewBaseRepo(real, join(root, 'repo'), relation);
+    expect(latestReviewBase(reviewProject(repo))).toBe(expected);
+  });
+});
+
+it('keeps a default branch that is not a local branch as configured', async () => {
+  await withRealGit((real, root) => {
+    const repo = reviewBaseRepo(real, join(root, 'repo'), 'behind');
+    const git = fixtureGit(real, repo);
+    git('tag', 'v1');
+    git('checkout', '-q', '--detach');
+    for (const ref of ['v1', 'HEAD', UPSTREAM, 'origin/main']) {
+      expect(latestReviewBase(reviewProject(repo, ref))).toBe(ref);
+    }
+    // Nothing after the ref lookup runs, so no ancestor check is made for these refs.
+    const calls = vi.mocked(spawnSync).mock.calls;
+    expect(calls.some(([, args]) => args?.includes('merge-base'))).toBe(false);
+    expect(() => latestReviewBase(reviewProject(repo, 'missing'))).toThrow('git rev-parse failed');
+  });
+});
+
+it('ignores an inherited GIT_DIR when comparing the default branch with its upstream', async () => {
+  await withRealGit((real, root) => {
+    const repo = reviewBaseRepo(real, join(root, 'repo'), 'behind');
+    // The other repository has the same refs in the opposite order, so reading it would flip the answer.
+    const decoy = reviewBaseRepo(real, join(root, 'decoy'), 'ahead');
+    vi.stubEnv('GIT_DIR', join(decoy, '.git'));
+    vi.stubEnv('GIT_WORK_TREE', decoy);
+    expect(latestReviewBase(reviewProject(repo))).toBe(UPSTREAM);
+
+    const calls = vi.mocked(spawnSync).mock.calls;
+    expect(calls).toHaveLength(3);
+    for (const [, args, options] of calls) {
+      expect(args).toEqual(expect.arrayContaining(['-C', repo]));
+      expect(Object.keys(options?.env ?? {}).filter((name) => name.toUpperCase().startsWith('GIT_'))).toEqual([]);
+    }
+    const ancestry = calls.find(([, args]) => args?.includes('merge-base'))?.[1];
+    expect(ancestry?.slice(-5)).toEqual(['merge-base', '--is-ancestor', '--end-of-options', LOCAL, UPSTREAM]);
+  });
 });

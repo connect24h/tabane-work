@@ -290,9 +290,9 @@ export function latestReviewBase(project: ProjectRecord): string {
   const upstream = git(path, ['for-each-ref', '--format=%(upstream)', '--', ref]).trim();
   if (!upstream) return ref;
 
-  const newer = spawnSync('git', [...SAFE_GIT_ARGS, '-C', path, 'merge-base', '--is-ancestor', ref, upstream], {
-    maxBuffer: MAX_GIT_OUTPUT_BYTES, timeout: 30_000,
-  });
+  const newer = spawnSync('git', [
+    ...SAFE_GIT_ARGS, '-C', path, 'merge-base', '--is-ancestor', '--end-of-options', ref, upstream,
+  ], { env: gitEnvironment(), maxBuffer: MAX_GIT_OUTPUT_BYTES, timeout: 30_000 });
   return newer.status === 0 ? upstream : ref;
 }
 
