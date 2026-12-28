@@ -178,7 +178,19 @@ function computeConcurrency(slack: number, urgent: boolean, policy: BudgetPolicy
   const effective = slack + (urgent ? 20 : 0);
   if (effective >= 40) return Math.min(3, policy.maxConcurrencyPerWorker);
   if (effective >= 18) return Math.min(2, policy.maxConcurrencyPerWorker);
-  return 1;
+  return Math.min(1, policy.maxConcurrencyPerWorker);
+}
+
+const LOW_USAGE_CONCURRENCY_FLOOR = 2;
+
+/**
+ * Early in a period the paced target is low, so slack alone would run one task at a time.
+ * A worker whose known weekly usage is under half of its hard stop gets at least two slots.
+ */
+function lowUsageConcurrencyFloor(worker: WorkerName, usedPercent: number | null, policy: BudgetPolicy): number {
+  const hardStop = policy.weeklyHardStopByWorker?.[worker] ?? policy.weeklyHardStop;
+  if (usedPercent === null || usedPercent >= hardStop / 2) return 0;
+  return Math.min(LOW_USAGE_CONCURRENCY_FLOOR, policy.maxConcurrencyPerWorker);
 }
 
 const QUOTA_FRESHNESS_MS = 6 * 60 * 60 * 1_000;
@@ -320,20 +332,24 @@ function evaluateWorker(
     fiveHourMinutesLeft <= policy.fiveHourUrgencyMinutes &&
     (fiveHourRoom ?? 0) >= 15;
   const effectiveSlack = fiveHourRoom === null ? weeklySlack : Math.max(weeklySlack, round1(fiveHourRoom * 0.6));
-  const concurrency = computeConcurrency(effectiveSlack, fiveHourUrgency, policy);
+  const paced = computeConcurrency(effectiveSlack, fiveHourUrgency, policy);
+  const floor = lowUsageConcurrencyFloor(worker, usedPercent, policy);
+  const pacingReason = fiveHourUrgency
+    ? `5h window resets in ${fiveHourMinutesLeft}m with ${fiveHourRoom}% room`
+    : usedPercent === null
+      ? `slack ${effectiveSlack}% from 5h window`
+      : `slack ${effectiveSlack}% toward ${targetPercent}% target`;
 
   return {
     worker,
     ...quota,
     blocked: false,
-    reason: fiveHourUrgency
-      ? `5h window resets in ${fiveHourMinutesLeft}m with ${fiveHourRoom}% room`
-      : usedPercent === null
-        ? `slack ${effectiveSlack}% from 5h window`
-        : `slack ${effectiveSlack}% toward ${targetPercent}% target`,
+    reason: floor > paced
+      ? `${pacingReason}; weekly usage under half of the hard stop keeps concurrency at ${floor}`
+      : pacingReason,
     slack: effectiveSlack,
     fiveHourUrgency,
-    recommendedConcurrency: concurrency,
+    recommendedConcurrency: Math.max(paced, floor),
   };
 }
 

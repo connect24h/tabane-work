@@ -213,6 +213,12 @@ Use the [example config](examples/config.example.json) in `~/.config/tabane-work
   `weeklyUsageCapPercentByWorker` overrides this cap for individual workers (`claude`, `codex` or `agy`) using the same range.
   Each worker stops at the lower of its configured cap and the selected pace's value, without changing the pacing target.
   A worker at the hard stop waits for its quota to reset before starting more work.
+- Concurrency: each worker runs up to three tasks at once, by its room: how far its usage is behind the paced weekly target,
+  or 60% of what is left below the 5-hour target (85%), whichever is larger. A 5-hour window that resets within 60 minutes
+  with at least 15 points left adds 20 points. Three tasks run from 40 points, two from 18 and one below that.
+  None run with no room, unless the 5-hour window is about to reset.
+  A worker that is not stopped and whose known weekly usage is under half of its weekly stop value runs at least two,
+  even with no room, so that reviews keep moving early in a period. `budget` notes this in the worker's reason.
 - `boardOutputPath` and `boardLinks`: where `board` writes the HTML, and up to six relative or HTTPS links in its header.
 - `limits`: when the backlog or the disk reaches a limit, dispatch stops starting new work. Omitted keys use the defaults, and `0` or a negative value turns a limit off.
   - `maxProposedPerProject` (default `5`): no auto-scan of a project with this many proposals awaiting approval.

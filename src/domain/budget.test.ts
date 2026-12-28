@@ -433,6 +433,83 @@ it('should choose a cross-reviewer outside the author and unavailable workers', 
   expect(selectWorker(budget, 'review', null, new Set(['claude', 'codex', 'agy']))).toBeNull();
 });
 
+describe('low weekly usage concurrency floor', () => {
+  const FLOOR_NOTE = 'weekly usage under half of the hard stop keeps concurrency at 2';
+  const capped = budgetPolicyForPace('normal', 85);
+  const evaluate = (windows: TabaneWindow[], policy = capped) =>
+    evaluateBudget(sampleStatus({ windows }), NOW, policy).workers;
+
+  it('runs two tasks early in the period when usage is far below the cap', () => {
+    const { claude } = evaluate([claudeWindow({ usedPercent: 3, elapsed: 0.02 })]);
+
+    expect(claude).toMatchObject({ blocked: false, targetPercent: 9.9, slack: 6.9, recommendedConcurrency: 2 });
+    expect(claude.reason).toBe(`slack 6.9% toward 9.9% target; ${FLOOR_NOTE}`);
+  });
+
+  it('applies the floor with no slack', () => {
+    const { claude } = evaluate([claudeWindow({ usedPercent: 20, elapsed: 0.02 })]);
+
+    expect(claude).toMatchObject({ blocked: false, slack: 0, recommendedConcurrency: 2 });
+    expect(claude.reason).toContain(FLOOR_NOTE);
+  });
+
+  it.each([
+    { scenario: 'usage is at least half of the global cap', usedPercent: 45, elapsed: 0.5, slack: 10.5, expected: 1 },
+    { scenario: 'usage is exactly half of the global cap', usedPercent: 42.5, elapsed: 0.02, slack: 0, expected: 0 },
+    { scenario: 'slack already allows more', usedPercent: 3, elapsed: 0.5, slack: 52.5, expected: 3 },
+  ])('keeps the paced concurrency when $scenario', ({ usedPercent, elapsed, slack, expected }) => {
+    const { claude } = evaluate([claudeWindow({ usedPercent, elapsed })]);
+
+    expect(claude).toMatchObject({ blocked: false, slack, recommendedConcurrency: expected });
+    expect(claude.reason).not.toContain(FLOOR_NOTE);
+  });
+
+  it('measures the floor against the cap of the worker', () => {
+    const windows = [
+      claudeWindow({ source: 'agy', usedPercent: 30, elapsed: 0.4 }),
+      claudeWindow({ source: 'codex', usedPercent: 30, elapsed: 0.4 }),
+    ];
+    const { agy, codex } = evaluate(windows, budgetPolicyForPace('normal', 85, { agy: 50 }));
+
+    expect(agy).toMatchObject({ blocked: false, slack: 16, recommendedConcurrency: 1 });
+    expect(agy.reason).not.toContain(FLOOR_NOTE);
+    expect(codex).toMatchObject({ blocked: false, slack: 16, recommendedConcurrency: 2 });
+    expect(codex.reason).toContain(FLOOR_NOTE);
+  });
+
+  it('keeps the paced concurrency when weekly usage is unknown', () => {
+    const { claude } = evaluate([claudeWindow({ window: '5h', usedPercent: 84 })]);
+
+    expect(claude).toMatchObject({ blocked: false, usedPercent: null, slack: 0.6, recommendedConcurrency: 1 });
+    expect(claude.reason).toBe('slack 0.6% from 5h window');
+  });
+
+  it('gives a stopped worker no slots', () => {
+    const windows = [claudeWindow({ usedPercent: 3, elapsed: 0.02 }), claudeWindow({ window: '5h', usedPercent: 90 })];
+
+    expect(evaluate(windows).claude).toMatchObject({ blocked: true, recommendedConcurrency: 0 });
+  });
+
+  it('stays within maxConcurrencyPerWorker', () => {
+    const { claude } = evaluate(
+      [claudeWindow({ usedPercent: 3, elapsed: 0.02 })], { ...capped, maxConcurrencyPerWorker: 1 },
+    );
+
+    expect(claude).toMatchObject({ blocked: false, recommendedConcurrency: 1 });
+    expect(claude.reason).not.toContain(FLOOR_NOTE);
+  });
+
+  it.each([
+    { scenario: 'below the floor threshold', usedPercent: 3, elapsed: 0.02, slack: 6.9 },
+    { scenario: 'above the floor threshold', usedPercent: 45, elapsed: 0.5, slack: 10.5 },
+  ])('recommends no slots with small slack $scenario when maxConcurrencyPerWorker is 0', ({ usedPercent, elapsed, slack }) => {
+    const { claude } = evaluate([claudeWindow({ usedPercent, elapsed })], { ...capped, maxConcurrencyPerWorker: 0 });
+
+    expect(claude).toMatchObject({ blocked: false, slack, recommendedConcurrency: 0 });
+    expect(claude.reason).not.toContain(FLOOR_NOTE);
+  });
+});
+
 describe('budgetPolicyForPace', () => {
   it('keeps the default policy for normal and conserve', () => {
     expect(PACES).toEqual(['normal', 'turbo', 'conserve']);
