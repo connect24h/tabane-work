@@ -702,6 +702,54 @@ describe('tabane-work CLI', () => {
       exec(['project', 'add', '--id', 'demo', '--paused']);
       expect(readRow()).toEqual({ ...before, enabled: 0, updated_at: expect.any(String) });
     });
+
+    it.each([
+      ['--concurrency', '0'],
+      ['--concurrency', '6'],
+      ['--concurrency', 'abc'],
+      ['--concurrency', '1.5'],
+      ['--concurrency', ''],
+      ['--priority', 'abc'],
+      ['--priority', '1.5'],
+      ['--priority', ''],
+    ])('rejects %s "%s" and leaves the registered project unchanged', (flag, value) => {
+      const before = customProject();
+      expect(() => exec(['project', 'add', '--id', 'demo', flag, value, '--test', 'new test']))
+        .toThrow(`Usage: project add ${flag}`);
+      expect(readRow()).toEqual(before);
+    });
+  });
+
+  it.each([
+    ['--concurrency', '0'],
+    ['--concurrency', 'abc'],
+    ['--priority', 'abc'],
+    ['--priority', '1.5'],
+  ])('does not register a new project when %s is "%s"', (flag, value) => {
+    expect(() => exec(['project', 'add', '--id', 'demo', '--repo', gitRepo(), flag, value]))
+      .toThrow(`Usage: project add ${flag}`);
+    expect(exec(['project', 'list']).out).toBe('No projects registered.\n');
+  });
+
+  it('accepts the concurrency bounds and an integer priority for project add', () => {
+    const repo = gitRepo();
+    const low = exec(['project', 'add', '--id', 'demo', '--repo', repo, '--priority', '70', '--concurrency', '1', '--json']);
+    expect(JSON.parse(low.out)).toMatchObject({ priority: 70, concurrency: 1 });
+    const high = exec(['project', 'add', '--id', 'demo', '--concurrency', '5', '--json']);
+    expect(JSON.parse(high.out)).toMatchObject({ priority: 70, concurrency: 5 });
+  });
+
+  it.each([
+    ['add', 'abc'],
+    ['add', '1.5'],
+    ['propose', 'abc'],
+  ])('rejects task %s --priority "%s" without creating a task', (sub, value) => {
+    exec(['project', 'add', '--id', 'demo', '--repo', gitRepo()]);
+    expect(() => exec(['task', sub, '--project', 'demo', '--title', 'Bad priority', '--priority', value]))
+      .toThrow(`Usage: task ${sub} --priority`);
+    expect(JSON.parse(exec(['task', 'list', '--json']).out)).toEqual([]);
+    const ok = exec(['task', 'add', '--project', 'demo', '--title', 'Good priority', '--priority', '70', '--json']);
+    expect(JSON.parse(ok.out)).toMatchObject({ priority: 70 });
   });
 
   it('registers a new project with the defaults and still requires --repo', () => {

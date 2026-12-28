@@ -335,8 +335,8 @@ function handleProjectAdd(rest: readonly string[], db: WorkDb, rt: CliRuntime): 
   const changes: ProjectChanges = {
     repoPath: repo === undefined ? undefined : assertGitWorkTree(db.validateRepoPath(repo)),
     defaultBranch: values.branch,
-    priority: values.priority === undefined ? undefined : Number(values.priority),
-    concurrency: values.concurrency === undefined ? undefined : Number(values.concurrency),
+    priority: values.priority === undefined ? undefined : parsePriority(values.priority, 'project add'),
+    concurrency: values.concurrency === undefined ? undefined : parseConcurrency(values.concurrency),
     testCommand: values.test,
     lintCommand: values.lint,
     enabled: values.paused ? false : undefined,
@@ -345,6 +345,28 @@ function handleProjectAdd(rest: readonly string[], db: WorkDb, rt: CliRuntime): 
   const record = exists ? db.updateProject(id, changes) : db.upsertProject(newProject(id, changes));
   writeOut(rt, record, Boolean(values.json), `Saved project ${record.id} (${record.repoPath})`);
   return 0;
+}
+
+/** Number() alone would let "abc" through as NaN and "" as 0. */
+function parseIntegerOption(raw: string): number | null {
+  if (!/^-?\d+$/.test(raw)) return null;
+  const parsed = Number(raw);
+  return Number.isSafeInteger(parsed) ? parsed : null;
+}
+
+function parsePriority(raw: string, command: string): number {
+  const parsed = parseIntegerOption(raw);
+  if (parsed === null) throw new Error(`Usage: ${command} --priority <integer> (got ${JSON.stringify(raw)})`);
+  return parsed;
+}
+
+/** A concurrency below 1 would leave the project without a slot, so it would never dispatch. */
+function parseConcurrency(raw: string): number {
+  const parsed = parseIntegerOption(raw);
+  if (parsed === null || parsed < 1 || parsed > 5) {
+    throw new Error(`Usage: project add --concurrency <integer from 1 to 5> (got ${JSON.stringify(raw)})`);
+  }
+  return parsed;
 }
 
 /** Fills in the defaults that apply only when a project is registered for the first time. */
@@ -584,7 +606,7 @@ function handleTask(args: readonly string[], db: WorkDb, { cfg, rt }: ProjectCli
       kind: asEnum<TaskKind>(values.kind, TASK_KINDS, 'implement'),
       category: asEnum<TaskCategory>(values.category, TASK_CATEGORIES, 'feature'),
       risk: asEnum<TaskRisk>(values.risk, TASK_RISKS, 'medium'),
-      priority: Number(values.priority),
+      priority: parsePriority(values.priority, `task ${sub}`),
       proposed: sub === 'propose',
       preferredWorker: asOptWorker(values.worker),
       createdBy: values.by,
