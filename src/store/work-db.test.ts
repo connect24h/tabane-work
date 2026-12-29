@@ -84,6 +84,16 @@ describe('WorkDb', () => {
     ).toThrow(/protected/i);
   });
 
+  it('should list projects with invalid quiet hours stored by older imports', () => {
+    const quietHours = { start: '25:00', end: '26:00' };
+    db.upsertProject({
+      id: 'demo', repoPath: '/tmp/demo', defaultBranch: 'main', priority: 50, concurrency: 1,
+      testCommand: null, lintCommand: null, slackChannel: null, quietHours,
+      autonomy: DEFAULT_AUTONOMY, enabled: true, sourceManifest: null,
+    });
+    expect(db.listProjects()).toMatchObject([{ id: 'demo', quietHours }]);
+  });
+
   it('stores site-only settings and defaults new projects to off', () => {
     const project = {
       id: 'demo', repoPath: '/tmp/demo', defaultBranch: 'main', priority: 50, concurrency: 1,

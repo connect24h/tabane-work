@@ -54,12 +54,18 @@ export type ProjectAutonomy = z.infer<typeof autonomySchema>;
 
 export const DEFAULT_AUTONOMY: ProjectAutonomy = autonomySchema.parse({});
 
+// Stored projects may contain out-of-range times accepted by older imports.
 export const quietHoursSchema = z.object({
   start: z.string().regex(/^\d{2}:\d{2}$/),
   end: z.string().regex(/^\d{2}:\d{2}$/),
 });
 
 export type QuietHours = z.infer<typeof quietHoursSchema>;
+
+const manifestTimeSchema = z.string().regex(
+  /^(?:(?:[01]\d|2[0-3]):[0-5]\d|24:00)$/,
+  'Expected HH:MM from 00:00 through 23:59 or 24:00',
+);
 
 const manifestSchema = z.object({
   id: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,62}$/),
@@ -70,7 +76,7 @@ const manifestSchema = z.object({
   slack_channel: z.string().optional(),
   test_command: z.string().optional(),
   lint_command: z.string().optional(),
-  quiet_hours: quietHoursSchema.optional(),
+  quiet_hours: z.object({ start: manifestTimeSchema, end: manifestTimeSchema }).optional(),
   autonomy: autonomySchema.partial().optional(),
 });
 
@@ -141,7 +147,11 @@ export function isInQuietHours(
   quietHours: QuietHours | null,
   timeZone: string = 'UTC',
 ): boolean {
-  if (!quietHours) return false;
+  if (!quietHours || quietHours.start === quietHours.end) return false;
+  const start = toMinutes(quietHours.start);
+  const end = quietHours.end === '24:00' ? 1440 : toMinutes(quietHours.end);
+  if (start === end) return false;
+
   const parts = new Intl.DateTimeFormat('en-GB', {
     timeZone,
     hour: '2-digit',
@@ -151,9 +161,6 @@ export function isInQuietHours(
   const hour = Number(parts.find((p) => p.type === 'hour')?.value ?? '0');
   const minute = Number(parts.find((p) => p.type === 'minute')?.value ?? '0');
   const current = hour * 60 + minute;
-  const start = toMinutes(quietHours.start);
-  const end = toMinutes(quietHours.end);
-  if (start === end) return false;
   if (start < end) return current >= start && current < end;
   return current >= start || current < end;
 }
