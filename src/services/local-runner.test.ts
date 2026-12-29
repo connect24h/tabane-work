@@ -44,7 +44,7 @@ it('removes the new worktree and branch when a prepared patch cannot be used', (
   }
 });
 
-it('provides the sibling copy before launching the local worker', async () => {
+it.each([true, false])('prepares sibling copies and limits npm sharing to writers (readOnly=%s)', async (readOnly) => {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'tabane-work-runner-')));
   const repo = join(dir, 'repo');
   const metadata = join(dir, 'runs', 'task');
@@ -59,7 +59,13 @@ it('provides the sibling copy before launching the local worker', async () => {
     writeFileSync(join(repo, 'package.json'), JSON.stringify({ dependencies: { lib: 'file:../lib' } }));
     writeFileSync(join(join(dir, 'lib'), 'package.json'), JSON.stringify({ name: 'lib' }));
     git('init', '-q', '-b', 'main');
-    git('add', 'package.json');
+    mkdirSync(join(repo, 'app'));
+    writeFileSync(join(repo, 'app', 'package.json'), '{}');
+    writeFileSync(join(repo, 'app', 'package-lock.json'), '{}');
+    writeFileSync(join(dir, 'npm'), '#!/bin/sh\nmkdir node_modules\n', { mode: 0o700 });
+    vi.stubEnv('PATH', `${dir}:${process.env.PATH}`);
+    vi.stubEnv('TABANE_WORK_SHARED_DEPS_DIR', join(dir, 'cache'));
+    git('add', 'package.json', 'app');
     git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'Fixture');
     writeFileSync(runner, [
       "import { readFileSync, writeFileSync } from 'node:fs';",
@@ -71,10 +77,12 @@ it('provides the sibling copy before launching the local worker', async () => {
 
     startLocalWorker(runner, {
       repo, metadata, branch: 'fixture/run', base: 'main', worker: 'codex',
-      promptPath: runner, worktree, readOnly: false,
+      promptPath: runner, worktree, readOnly,
     });
     await vi.waitFor(() => expect(readFileSync(join(metadata, 'observed'), 'utf-8')).toBe('fixture library'));
+    expect(existsSync(join(worktree, 'app', 'node_modules'))).toBe(!readOnly);
   } finally {
+    vi.unstubAllEnvs();
     if (existsSync(copy)) chmodSync(copy, 0o700);
     rmSync(dir, { recursive: true, force: true });
   }

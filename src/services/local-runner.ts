@@ -6,6 +6,7 @@ import { WORKER_NAMES, type WorkerName } from '../domain/budget.ts';
 import { ExecutableNotFoundError, resolveExecutable } from './executable.ts';
 import { assertPrivateDirectory, ensurePrivateDirectory } from '../store/private-state.ts';
 import { MAX_GIT_OUTPUT_BYTES, SAFE_GIT_ARGS } from './git-safety.ts';
+import { prepareSharedDependencies } from './shared-deps.ts';
 import { prepareSiblingFileDeps, removeSiblingFileDeps } from './sibling-file-deps.ts';
 
 const START_TIMEOUT_MS = 30_000;
@@ -63,6 +64,9 @@ export function startLocalWorker(script: string, launch: LocalLaunch): void {
     if (patchPath !== undefined) git(worktree, ['apply', '--whitespace=nowarn', '--', patchPath]);
     if (reviewPatch !== undefined) copyFileSync(reviewPatch, join(worktree, LOCAL_REVIEW_PATCH), constants.COPYFILE_EXCL);
     for (const warning of prepareSiblingFileDeps(repo, worktree)) process.stderr.write(`tabane-work: ${warning}\n`);
+    if (!readOnly) {
+      for (const warning of prepareSharedDependencies(worktree)) process.stderr.write(`tabane-work: ${warning}\n`);
+    }
     record(metadata, 'worktree', worktree);
     record(metadata, 'branch', branch);
     record(metadata, 'base', base);

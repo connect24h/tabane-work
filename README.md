@@ -67,6 +67,10 @@ Dependency preparation and the check each have a 300-second timeout. A failed in
 The run history in SQLite keeps up to 4,000 characters of combined standard output and standard error per command, with terminal controls escaped and known credential values masked.
 The board shows the failure reason and the last few lines.
 
+Before writable implementation runs and verification, tabane-work runs `npm ci` once per matching `package.json`, `package-lock.json`, Node.js major version, platform and architecture. It hardlinks the cached `node_modules` into the checkout root and eligible immediate subdirectories.
+It skips workspaces, local dependencies and projects with pnpm or Yarn lockfiles. Set `TABANE_WORK_SHARED_DEPS_DIR` to move the cache from `shared-deps` in the state directory, or `TABANE_WORK_SHARED_DEPS=0` to disable sharing.
+Use sharing only for trusted projects. Install scripts run outside the worker sandbox, and in-place edits to hardlinked files affect the cache and other checkouts.
+
 Both commands can execute code the worker modified, outside the worker sandbox and with your user's privileges. Enable verification only for trusted repositories.
 Both commands receive only `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `LANG`, `LC_*`, `TZ`, `TERM`, `TMPDIR` and `CI` from the environment by default. List further names in `TABANE_WORK_VERIFY_ENV_PASSTHROUGH` (comma-separated) only if the commands need them.
 On upgrade, previously imported standard test commands are cleared because they may have been inferred. Reimport a manifest with an explicit `test_command` to restore verification.

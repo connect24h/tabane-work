@@ -4,7 +4,7 @@ import { devNull, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { DEFAULT_AUTONOMY } from '../domain/autonomy.ts';
 import {
   budgetPolicyForPace, evaluateBudget, WORKER_NAMES, type TabaneStatusOutput, type TaskKind, type WorkerName,
@@ -854,6 +854,7 @@ describe('central verification dependency preparation and diagnostics', () => {
   afterEach(() => vi.unstubAllEnvs());
 
   function fakeInstaller(manager: string, script: string): void {
+    vi.stubEnv('TABANE_WORK_SHARED_DEPS_DIR', join(dir, 'cache'));
     const bin = join(dir, 'bin');
     mkdirSync(bin, { recursive: true });
     writeFileSync(join(bin, manager), `#!/bin/sh\nset -eu\n${script}\n`, { mode: 0o755 });
@@ -874,6 +875,7 @@ describe('central verification dependency preparation and diagnostics', () => {
     ['package-lock.json', 'npm', 'ci'],
     ['yarn.lock', 'yarn', 'install --frozen-lockfile'],
   ])('installs from %s in the checkout before running verification', (lockfile, manager, args) => {
+    vi.stubEnv('TABANE_WORK_SHARED_DEPS', '0');
     fakeInstaller(manager, `test "$*" = '${args}'\ntest -f package.json\nmkdir node_modules\nprintf 'installer output\\n'\nprintf 'installer diagnostic\\n' >&2`);
     const { task, worktree } = finishedImplementationWithVerification(
       'test -d node_modules && printf "verification ran\\n"', (checkout) => {
@@ -887,6 +889,28 @@ describe('central verification dependency preparation and diagnostics', () => {
     expect(db.getTask(task.id)).toMatchObject({ status: 'review', verificationSummary: 'configured verification passed' });
     expect(readFileSync(join(worktree, lockfile), 'utf-8')).toBe('fixture lockfile');
     expect(runNotes(task.id)).toMatch(/installer output[\s\S]*installer diagnostic[\s\S]*verification ran/);
+  });
+
+  it('uses shared npm dependencies before the checkout installer', () => {
+    fakeInstaller('npm', 'test ! -f tracked\nmkdir node_modules');
+    const { task } = finishedImplementationWithVerification('test -d node_modules', (checkout) => {
+      writeFileSync(join(checkout, 'package.json'), '{}');
+      writeFileSync(join(checkout, 'package-lock.json'), '{}');
+    });
+    syncRunningTasks(db, { pardevHome: dir, now: NOW });
+    expect(db.getTask(task.id)?.status).toBe('review');
+    expect(readdirSync(join(dir, 'cache'))).toHaveLength(1);
+  });
+
+  it('falls back to the checkout installer when shared npm ci fails', () => {
+    fakeInstaller('npm', 'test -f tracked || exit 1\nmkdir node_modules');
+    const { task } = finishedImplementationWithVerification('test -d node_modules', (checkout) => {
+      writeFileSync(join(checkout, 'package.json'), '{}');
+      writeFileSync(join(checkout, 'package-lock.json'), '{}');
+    });
+    syncRunningTasks(db, { pardevHome: dir, now: NOW });
+    expect(db.getTask(task.id)?.status).toBe('review');
+    expect(runNotes(task.id)).toContain('npm ci failed');
   });
 
   it.each(['no lockfile', 'no manifest', 'existing node_modules'])(
@@ -1014,6 +1038,9 @@ function prepareReviewFixture(author: WorkerName) {
 }
 
 function fakePardev() {
+  const originalEntry = process.argv[1];
+  process.argv[1] = fileURLToPath(new URL('../cli/bin.ts', import.meta.url));
+  onTestFinished(() => { process.argv[1] = originalEntry!; });
   const cli = join(dir, 'agy');
   writeFileSync(cli, '#!/usr/bin/env bash\nprintf "%s\\n" "$@" > "$TEST_WORKER_ARGS"\n', { mode: 0o700 });
   const fake = join(dir, 'pardev-fake');
@@ -1037,6 +1064,29 @@ function fakePardev() {
   ].join('\n'), { mode: 0o700 });
   return { cli, fake };
 }
+
+it('prepares shared npm dependencies before external implementation setup', () => {
+  prepareRepo();
+  writeFileSync(join(dir, 'package.json'), '{}');
+  writeFileSync(join(dir, 'package-lock.json'), '{}');
+  fixtureGit('add', 'package.json', 'package-lock.json');
+  fixtureGit('commit', '-qm', 'Add npm fixture');
+  addTask('demo');
+  const { fake } = fakePardev();
+  try {
+    writeFileSync(join(dir, 'npm'), '#!/bin/sh\nmkdir node_modules\n', { mode: 0o700 });
+    vi.stubEnv('PATH', `${dir}:${process.env.PATH}`);
+    vi.stubEnv('TABANE_WORK_SHARED_DEPS_DIR', join(dir, 'cache'));
+    vi.stubEnv('PARDEV_SETUP', 'test -d node_modules');
+    const started = executeDispatchPlan(db, planDispatch(db, roomyBudget(), { now: NOW }), {
+      orchestrator: 'test', pardevBin: fake, pardevHome: dir, stateDir: dir, now: NOW,
+    });
+    expect(started).toHaveLength(1);
+    expect(readdirSync(join(dir, 'cache'))).toHaveLength(1);
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
 
 it('starts an external Claude implementation inside the Bash sandbox', () => {
   prepareRepo();

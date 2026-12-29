@@ -19,6 +19,8 @@ import {
 import { ExecutableNotFoundError, resolveExecutable } from './executable.ts';
 import { SAFE_GIT_ARGS } from './git-safety.ts';
 import { checkoutRoot, externalCheckoutRoot } from './limits.ts';
+import { prepareSharedDependencies } from './shared-deps.ts';
+import { COMMAND_TIMEOUT_MS } from './verification-environment.ts';
 import { declaresSiblingFileDeps, prepareSiblingFileDeps } from './sibling-file-deps.ts';
 
 export interface ExecutedTask {
@@ -219,10 +221,14 @@ const PREPARE_SIBLINGS_COMMAND = '__tabane-work-prepare-siblings';
 
 export function handlePardevSiblingFileDeps(args: readonly string[]): boolean {
   if (args[0] !== PREPARE_SIBLINGS_COMMAND) return false;
-  const [, repo, home] = args;
-  if (args.length !== 3 || repo === undefined || home === undefined) throw new Error('Invalid sibling dependency job.');
+  const [, repo, home, mode = 'siblings'] = args;
+  if (args.length > 4 || repo === undefined || home === undefined || !['siblings', 'shared', 'both'].includes(mode)) {
+    throw new Error('Invalid dependency job.');
+  }
   const checkout = openExternalCheckout(repo, process.cwd(), home);
-  for (const warning of prepareSiblingFileDeps(repo, checkout)) process.stderr.write(`tabane-work: ${warning}\n`);
+  const warnings = mode === 'shared' ? [] : prepareSiblingFileDeps(repo, checkout);
+  if (mode !== 'siblings') warnings.push(...prepareSharedDependencies(checkout));
+  for (const warning of warnings) process.stderr.write(`tabane-work: ${warning}\n`);
   return true;
 }
 
@@ -313,10 +319,12 @@ function startPardev(item: LauncherInput, ctx: LaunchContext, start: PardevStart
       ...(start.reviewPatch === undefined ? {} : { reviewPatch: start.reviewPatch }),
     });
   } else {
-    const setup = externalSetup(project.repoPath, ctx, start);
+    const shared = !start.readOnly && process.env.TABANE_WORK_SHARED_DEPS !== '0';
+    const mode = ctx.prepareSiblings ? (shared ? 'both' : 'siblings') : shared ? 'shared' : undefined;
+    const setup = externalSetup(project.repoPath, ctx, start, mode);
     execFileSync(resolveExecutable(ctx.pardevBin), ['add', project.repoPath, ctx.runId, slug, worker, promptPath, base], {
-      env: { ...env, PARDEV_SETUP: setup }, encoding: 'utf-8', stdio: ['ignore', 'pipe', ctx.prepareSiblings ? 'inherit' : 'pipe'],
-      timeout: 30_000,
+      env: { ...env, PARDEV_SETUP: setup }, encoding: 'utf-8', stdio: ['ignore', 'pipe', mode ? 'inherit' : 'pipe'],
+      timeout: shared ? COMMAND_TIMEOUT_MS + 30_000 : 30_000,
     });
   }
   return {
@@ -325,16 +333,16 @@ function startPardev(item: LauncherInput, ctx: LaunchContext, start: PardevStart
   };
 }
 
-function externalSetup(repo: string, ctx: LaunchContext, start: PardevStart): string | undefined {
+function externalSetup(repo: string, ctx: LaunchContext, start: PardevStart, mode?: string): string | undefined {
   const commands: string[] = [];
   if (start.patchPath !== undefined) {
     const args = ['git', ...SAFE_GIT_ARGS, 'apply', '--whitespace=nowarn', '--', start.patchPath];
     commands.push(`${args.map(shellQuote).join(' ')} || exit $?`);
   }
-  if (ctx.prepareSiblings) {
+  if (mode) {
     const entry = process.argv[1];
-    if (entry === undefined) throw new Error('Run tabane-work from its installed CLI to prepare sibling dependencies.');
-    const args = [process.execPath, realpathSync(entry), PREPARE_SIBLINGS_COMMAND, repo, ctx.pardevHome];
+    if (entry === undefined) throw new Error('Run tabane-work from its installed CLI to prepare dependencies.');
+    const args = [process.execPath, realpathSync(entry), PREPARE_SIBLINGS_COMMAND, repo, ctx.pardevHome, mode];
     commands.push(`${args.map(shellQuote).join(' ')} || exit $?`);
   }
   if (commands.length === 0) return start.env.PARDEV_SETUP;

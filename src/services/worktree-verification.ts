@@ -6,18 +6,19 @@ import { terminalSafe } from '../render/terminal-text.ts';
 import type { ProjectRecord } from '../store/work-db.ts';
 import type { TrustedWorktree } from './pardev-worktree.ts';
 import { prepareSiblingFileDeps } from './sibling-file-deps.ts';
+import { prepareSharedDependencies } from './shared-deps.ts';
+import { COMMAND_TIMEOUT_MS, isBasicEnvironmentName, verificationEnvironment } from './verification-environment.ts';
+
+export { verificationEnvironment } from './verification-environment.ts';
 
 const INSTALLERS = [
   ['pnpm-lock.yaml', 'pnpm', 'install', '--frozen-lockfile'],
   ['package-lock.json', 'npm', 'ci'],
   ['yarn.lock', 'yarn', 'install', '--frozen-lockfile'],
 ] as const;
-const COMMAND_TIMEOUT_MS = 300_000;
 const OUTPUT_TAIL_CHARS = 4000;
 const SUMMARY_CHARS = 600;
 const FAILURE_LINE = /fail|✗|×|not ok|error TS/i;
-const VERIFY_ENV_NAMES = new Set(['PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'LANG', 'TZ', 'TERM', 'TMPDIR', 'CI']);
-const envName = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 interface VerificationResult {
   readonly passed: boolean;
@@ -30,18 +31,6 @@ interface CommandResult {
   readonly output: string;
 }
 
-function isBasicEnvironmentName(name: string): boolean {
-  return VERIFY_ENV_NAMES.has(name) || name.startsWith('LC_');
-}
-
-/** Verification and dependency preparation get only basic locale and path variables, plus explicit pass-through names. */
-export function verificationEnvironment(source: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
-  const extra = new Set((source.TABANE_WORK_VERIFY_ENV_PASSTHROUGH ?? '').split(',').map((name) => name.trim())
-    .filter((name) => envName.test(name)));
-  return Object.fromEntries(Object.entries(source).filter(([name, value]) => value !== undefined
-    && (isBasicEnvironmentName(name) || extra.has(name))));
-}
-
 export function verifyWorktree(project: ProjectRecord, tree: TrustedWorktree): VerificationResult {
   if (project.autonomy.run_tests !== 'auto') {
     return { passed: true, summary: `verification skipped: run_tests is ${project.autonomy.run_tests}` };
@@ -51,6 +40,7 @@ export function verifyWorktree(project: ProjectRecord, tree: TrustedWorktree): V
   const cwd = tree.path;
   const options = { cwd, env: verificationEnvironment() };
   const output = prepareSiblingFileDeps(project.repoPath, cwd);
+  output.push(...prepareSharedDependencies(cwd));
   if (existsSync(join(cwd, 'package.json')) && !existsSync(join(cwd, 'node_modules'))) {
     const installer = INSTALLERS.find(([lockfile]) => existsSync(join(cwd, lockfile)));
     if (installer) {
