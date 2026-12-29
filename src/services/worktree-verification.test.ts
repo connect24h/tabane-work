@@ -48,7 +48,7 @@ describe('verificationEnvironment', () => {
   });
 });
 
-describe('redactOutput through verifyWorktree', () => {
+describe('verifyWorktree', () => {
   let dir: string;
 
   beforeEach(() => {
@@ -64,8 +64,8 @@ describe('redactOutput through verifyWorktree', () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
-  function expectOutput(testCommand: string, expected: string): void {
-    const result = verifyWorktree({
+  function verify(testCommand: string) {
+    return verifyWorktree({
       id: 'fixture',
       repoPath: dir,
       defaultBranch: 'main',
@@ -85,10 +85,54 @@ describe('redactOutput through verifyWorktree', () => {
       createdAt: '2026-01-01T00:00:00Z',
       updatedAt: '2026-01-01T00:00:00Z',
     }, { path: dir, gitDir: dir, commonDir: dir });
+  }
 
+  function expectOutput(testCommand: string, expected: string): void {
+    const result = verify(testCommand);
     expect(result.passed).toBe(true);
     expect(result.output).toBe(`Configured verification\n${expected}`);
   }
+
+  function failedSummary(lines: string[]): string {
+    const result = verify(`cat <<'FIXTURE_OUTPUT'\n${lines.join('\n')}\nFIXTURE_OUTPUT\nexit 1`);
+    expect(result.passed).toBe(false);
+    return result.summary;
+  }
+
+  const prefix = 'configured verification failed (exit 1): ';
+  const tail = ['done', '173 files', '❌ 1 / 173 テストファイルが失敗'];
+
+  it('includes sanitized failure lines before the final three nonempty lines', () => {
+    expect(failedSummary(['start', '✗ FAILED: sample\tBearer fixture', ...tail])).toBe(
+      `${prefix}✗ FAILED: sample\\tBearer [redacted] | ${tail.join(' | ')}`,
+    );
+  });
+
+  it('keeps the original excerpt when no failure lines match', () => {
+    expect(failedSummary(['start', 'done', '  ', '173 files', '', 'end'])).toBe(prefix + 'done | 173 files | end');
+  });
+
+  it('takes the first five matching lines in output order and caps each at 160 characters', () => {
+    const failures = ['fail ' + 'x'.repeat(180), '✗ second', '× third', 'Not Ok fourth', 'Error ts1234', 'FAILED sixth'];
+    expect(failedSummary([...failures, ...tail])).toBe(
+      prefix + ['fail ' + 'x'.repeat(155), ...failures.slice(1, 5), ...tail].join(' | '),
+    );
+  });
+
+  it('skips repeated failure lines and lines already present in the tail', () => {
+    expect(failedSummary(['FAIL a', 'FAIL b', 'FAIL a', 'done', 'FAIL b', 'end'])).toBe(
+      prefix + 'FAIL a | done | FAIL b | end',
+    );
+  });
+
+  it('limits the whole summary to 600 characters and preserves the tail first', () => {
+    const ending = ['x'.repeat(500), 'done', 'end'];
+    const summary = failedSummary(['FAILED ' + 'a'.repeat(160), ...ending]);
+    expect(summary).toHaveLength(600);
+    expect(summary.startsWith(prefix + 'FAILED ')).toBe(true);
+    expect(summary.endsWith(' | ' + ending.join(' | '))).toBe(true);
+    expect(failedSummary(['FAIL', 'x'.repeat(700)])).toBe(prefix + 'x'.repeat(600 - prefix.length));
+  });
 
   it('redacts overlapping environment values longest first and preserves basic values', () => {
     vi.stubEnv('FIXTURE_SHORT', 'fixture-value');

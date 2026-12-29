@@ -14,6 +14,8 @@ const INSTALLERS = [
 ] as const;
 const COMMAND_TIMEOUT_MS = 300_000;
 const OUTPUT_TAIL_CHARS = 4000;
+const SUMMARY_CHARS = 600;
+const FAILURE_LINE = /fail|✗|×|not ok|error TS/i;
 const VERIFY_ENV_NAMES = new Set(['PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'LANG', 'TZ', 'TERM', 'TMPDIR', 'CI']);
 const envName = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
@@ -71,8 +73,27 @@ export function verifyWorktree(project: ProjectRecord, tree: TrustedWorktree): V
 }
 
 function failureSummary(stage: string, result: CommandResult): string {
-  const excerpt = result.output.split('\n').filter((line) => line.trim()).slice(-3).join(' | ').slice(-600);
-  return `${stage} failed (${result.failure})${excerpt ? `: ${excerpt}` : ''}`;
+  const heading = `${stage} failed (${result.failure})`;
+  const lines = result.output.split('\n').filter((line) => line.trim());
+  if (!lines.length) return heading;
+
+  const separator = ' | ';
+  const tail = lines.slice(-3);
+  const prefix = `${heading}: `;
+  const budget = SUMMARY_CHARS - prefix.length;
+  const ending = tail.join(separator).slice(-budget);
+  let remaining = budget - ending.length;
+  const failures: string[] = [];
+  const seen = new Set(tail);
+  for (const line of lines.slice(0, -3)) {
+    if (failures.length === 5 || remaining <= separator.length) break;
+    if (seen.has(line) || !FAILURE_LINE.test(line)) continue;
+    seen.add(line);
+    const excerpt = line.slice(0, Math.min(160, remaining - separator.length));
+    failures.push(excerpt);
+    remaining -= excerpt.length + separator.length;
+  }
+  return prefix + [...failures, ending].join(separator);
 }
 
 function runCommand(
