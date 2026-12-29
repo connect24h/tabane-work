@@ -30,7 +30,8 @@ function inboxItem(task: TaskRecord, now: Date) {
   const action = group === 'merge' ? 'done' : status === 'review' ? 'reject' : 'approve';
   return {
     id, projectId, title, group, status, reviewStatus, risk, category, priority, goalId, waitingSince, ageMinutes, reason,
-    command: `tabane-work task ${action} ${id}`,
+    // `task reject` fails without a reason, so the command shows where to put it.
+    command: `tabane-work task ${action} ${id}${action === 'reject' ? ' -- <reason>' : ''}`,
   };
 }
 

@@ -581,15 +581,34 @@ describe('tabane-work CLI', () => {
     expect(out).toContain(`goal:#${goal.id}`);
     expect(out).toMatch(/bugfix\/medium.*prio:40.*4d/);
     const lines = out.trimEnd().split('\n').filter((line) => line.includes('tabane-work task'));
-    expect(lines.map((line) => line.slice(line.indexOf('tabane-work task')))).toEqual([
+    const commands = [
       `tabane-work task done ${passed}`, `tabane-work task approve ${older}`, `tabane-work task approve ${newer}`,
-      `tabane-work task approve ${failed}`, `tabane-work task reject ${error}`, `tabane-work task reject ${fix}`,
-    ]);
+      `tabane-work task approve ${failed}`, `tabane-work task reject ${error} -- <reason>`,
+      `tabane-work task reject ${fix} -- <reason>`,
+    ];
+    expect(lines.map((line) => line.slice(line.indexOf('tabane-work task')))).toEqual(commands);
     expect(lines.slice(3)).toEqual([
       expect.stringContaining('test failed'), expect.stringContaining('review error'), expect.stringContaining('review needs a fix'),
     ]);
-    expect(JSON.parse(exec(['inbox', '--json']).out).map((item: { id: number }) => item.id))
-      .toEqual([passed, older, newer, failed, error, fix]);
+    const items = JSON.parse(exec(['inbox', '--json']).out) as { id: number; command: string }[];
+    expect(items.map((item) => item.id)).toEqual([passed, older, newer, failed, error, fix]);
+    expect(items.map((item) => item.command)).toEqual(commands);
+  });
+
+  it('emits inbox reject commands that task reject accepts once the reason is filled in', () => {
+    const { error, fix } = decisionTasks();
+    const items = JSON.parse(exec(['inbox', '--json']).out) as { id: number; command: string }[];
+    const reason = '--force is not needed';
+    for (const id of [error, fix]) {
+      const command = items.find((item) => item.id === id)?.command ?? '';
+      const args = command.split(' ').slice(1).map((arg) => (arg === '<reason>' ? reason : arg));
+      expect(args).toContain(reason);
+      expect(exec(args)).toMatchObject({ code: 0, out: `Rejected task #${id}\n` });
+    }
+    const tasks = JSON.parse(exec(['task', 'list', '--json']).out) as { id: number }[];
+    for (const id of [error, fix]) {
+      expect(tasks.find((task) => task.id === id)).toMatchObject({ status: 'rejected', resultSummary: reason });
+    }
   });
 
   it('renders a results-only board from local config with per-project counts and the latest start', () => {
