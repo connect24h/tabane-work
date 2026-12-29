@@ -67,7 +67,8 @@ Dependency preparation and the check each have a 300-second timeout. A failed in
 The run history in SQLite keeps up to 4,000 characters of combined standard output and standard error per command, with terminal controls escaped and known credential values masked.
 The board shows the failure reason and the last few lines.
 
-Before writable implementation runs and verification, tabane-work runs `npm ci` once per matching `package.json`, `package-lock.json`, Node.js major version, platform and architecture. It hardlinks the cached `node_modules` into the checkout root and eligible immediate subdirectories.
+Only projects with `run_tests: auto` share dependencies before writable implementation runs and verification. The cache key includes `package.json`, `package-lock.json`, the Node.js major version, platform and architecture. If present, a regular `.npmrc` also contributes its exact bytes to the key and is copied into the temporary directory for `npm ci`. A symlink or other non-regular `.npmrc` skips sharing for that directory.
+Before hardlinking cached `node_modules` into the checkout root or an eligible immediate subdirectory, tabane-work checks the tree against its stored SHA-256 digest. If the digest is missing, invalid or mismatched, it rebuilds the entry once with `npm ci`. If verification still fails, it warns and leaves installation to the checkout.
 It skips workspaces, local dependencies and projects with pnpm or Yarn lockfiles. Set `TABANE_WORK_SHARED_DEPS_DIR` to move the cache from `shared-deps` in the state directory, or `TABANE_WORK_SHARED_DEPS=0` to disable sharing.
 Use sharing only for trusted projects. Install scripts run outside the worker sandbox, and in-place edits to hardlinked files affect the cache and other checkouts.
 

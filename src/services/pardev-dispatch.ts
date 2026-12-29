@@ -307,19 +307,20 @@ function startPardev(item: LauncherInput, ctx: LaunchContext, start: PardevStart
   const { slug, base, prompt, env } = start;
   const promptPath = writeArtifact(ctx, `${slug}.md`, prompt);
   const metadata = join(ctx.pardevHome, ctx.runId, slug);
+  const shareDeps = project.autonomy.run_tests === 'auto';
   if (ctx.pardevBin === undefined) {
     const script = process.argv[1];
     if (script === undefined) throw new Error('Run tabane-work from its installed CLI to launch local workers.');
     startLocalWorker(script, {
       repo: project.repoPath, base, branch: `pardev/${ctx.runId}/${slug}`, worker, promptPath, metadata,
       worktree: join(metadata, 'worktree-checkout'),
-      readOnly: start.readOnly,
+      readOnly: start.readOnly, shareDeps,
       ...(ctx.agyModel === undefined ? {} : { agyModel: ctx.agyModel }),
       ...(start.patchPath === undefined ? {} : { patchPath: start.patchPath }),
       ...(start.reviewPatch === undefined ? {} : { reviewPatch: start.reviewPatch }),
     });
   } else {
-    const shared = !start.readOnly && process.env.TABANE_WORK_SHARED_DEPS !== '0';
+    const shared = !start.readOnly && shareDeps && process.env.TABANE_WORK_SHARED_DEPS !== '0';
     const mode = ctx.prepareSiblings ? (shared ? 'both' : 'siblings') : shared ? 'shared' : undefined;
     const setup = externalSetup(project.repoPath, ctx, start, mode);
     execFileSync(resolveExecutable(ctx.pardevBin), ['add', project.repoPath, ctx.runId, slug, worker, promptPath, base], {

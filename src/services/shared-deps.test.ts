@@ -1,5 +1,5 @@
 import {
-  existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync,
+  chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -32,6 +32,7 @@ set -eu
 test "$*" = ci
 test -f package.json
 test -f package-lock.json
+if test -f .npmrc; then cp .npmrc ../../observed; fi
 echo ci >> "${dir}/calls"
 mkdir -p node_modules/pkg
 echo fixture > node_modules/pkg/index.js
@@ -57,6 +58,85 @@ it('fills once and hardlinks the cache into both checkouts, refreshing used', ()
   expect(statSync(used).mtimeMs).toBeGreaterThan(yesterday.getTime());
   expect(inode(second)).toBe(inode(checkout));
   expect(readFileSync(join(dir, 'calls'), 'utf8')).toBe('ci\n');
+});
+
+it('rebuilds after an in-place edit through a checkout hardlink', () => {
+  prepareSharedDependencies(checkout);
+  const file = 'node_modules/pkg/index.js';
+  writeFileSync(join(checkout, file), 'changed\n');
+  const second = project(join(dir, 'second'));
+  expect(prepareSharedDependencies(second)).toEqual([]);
+  expect(readFileSync(join(second, file), 'utf8')).toBe('fixture\n');
+  expect(readFileSync(join(checkout, file), 'utf8')).toBe('changed\n');
+  expect(readFileSync(join(dir, 'calls'), 'utf8')).toBe('ci\nci\n');
+});
+
+it.each(['missing', 'garbage'])('rebuilds an entry with a %s digest', (state) => {
+  prepareSharedDependencies(checkout);
+  const digest = join(cache, readdirSync(cache)[0]!, 'digest');
+  expect(readFileSync(digest, 'utf8')).toMatch(/^[a-f0-9]{64}$/);
+  if (state === 'missing') rmSync(digest);
+  else writeFileSync(digest, 'garbage');
+  expect(prepareSharedDependencies(project(join(dir, 'second')))).toEqual([]);
+  expect(readFileSync(join(dir, 'calls'), 'utf8')).toBe('ci\nci\n');
+});
+
+it('checks the winning entry again after a rebuild and stops on a second mismatch', () => {
+  prepareSharedDependencies(checkout);
+  const entry = join(cache, readdirSync(cache)[0]!);
+  writeFileSync(join(checkout, 'node_modules/pkg/index.js'), 'changed');
+  // Simulate a concurrent publisher winning the rename with a mismatched digest.
+  vi.stubEnv('TABANE_WORK_VERIFY_ENV_PASSTHROUGH', 'FIXTURE_ENTRY');
+  vi.stubEnv('FIXTURE_ENTRY', entry);
+  writeFileSync(join(dir, 'npm'), `#!/bin/sh
+set -eu
+echo ci >> ../../calls
+mkdir node_modules
+mkdir -p "$FIXTURE_ENTRY/node_modules"
+touch "$FIXTURE_ENTRY/used"
+printf '%064d' 0 > "$FIXTURE_ENTRY/digest"
+`);
+  const second = project(join(dir, 'second'));
+  expect(prepareSharedDependencies(second).join()).toMatch(/warning.*integrity/i);
+  expect(readFileSync(join(dir, 'calls'), 'utf8')).toBe('ci\nci\n');
+  expect(existsSync(join(second, 'node_modules'))).toBe(false);
+});
+
+it('refuses special files before publishing a fill', () => {
+  writeFileSync(join(dir, 'npm'), '#!/bin/sh\nmkdir node_modules\nmkfifo node_modules/pipe\n');
+  expect(prepareSharedDependencies(checkout).join()).toMatch(/Warning:.*unsupported/);
+  expect(readdirSync(cache)).toEqual([]);
+  expect(existsSync(join(checkout, 'node_modules'))).toBe(false);
+});
+
+it('checks permissions and symlink targets without following links', () => {
+  writeFileSync(join(dir, 'npm'), '#!/bin/sh\nmkdir node_modules\nln -s missing node_modules/link\necho ci >> ../../calls\n');
+  expect(prepareSharedDependencies(checkout)).toEqual([]);
+  const modules = join(cache, readdirSync(cache)[0]!, 'node_modules');
+  chmodSync(modules, statSync(modules).mode ^ 0o010);
+  expect(prepareSharedDependencies(project(join(dir, 'second')))).toEqual([]);
+  rmSync(join(modules, 'link'));
+  symlinkSync('other', join(modules, 'link'));
+  expect(prepareSharedDependencies(project(join(dir, 'third')))).toEqual([]);
+  expect(readFileSync(join(dir, 'calls'), 'utf8')).toBe('ci\nci\nci\n');
+});
+
+it('copies the exact .npmrc bytes into npm ci and keys the cache by them', () => {
+  expect(prepareSharedDependencies(checkout)).toEqual([]);
+  for (const config of ['', 'fund=false', 'fund=false\n']) {
+    const path = project(join(dir, `other-${config.length}`));
+    writeFileSync(join(path, '.npmrc'), config);
+    expect(prepareSharedDependencies(path)).toEqual([]);
+    expect(readFileSync(join(dir, 'observed'), 'utf8')).toBe(config);
+  }
+  expect(readdirSync(cache)).toHaveLength(4);
+  for (const key of readdirSync(cache)) expect(existsSync(join(cache, key, '.npmrc'))).toBe(false);
+});
+
+it('skips a symlinked .npmrc with an info line', () => {
+  symlinkSync('package.json', join(checkout, '.npmrc'));
+  expect(prepareSharedDependencies(checkout).join()).toMatch(/^Shared dependencies skipped .*\.npmrc/);
+  expect(existsSync(join(dir, 'calls'))).toBe(false);
 });
 
 it.each(['package-lock.json', 'package.json'])('keys entries by the exact bytes of %s', (file) => {

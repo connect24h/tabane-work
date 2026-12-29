@@ -35,7 +35,7 @@ it('removes the new worktree and branch when a prepared patch cannot be used', (
     writeFileSync(patchPath, 'invalid patch fixture');
     expect(() => startLocalWorker(runner, {
       repo, metadata, patchPath, branch, base: 'main', worker: 'codex', promptPath: runner,
-      worktree: join(metadata, 'worktree-checkout'), readOnly: false,
+      worktree: join(metadata, 'worktree-checkout'), readOnly: false, shareDeps: false,
     })).toThrow();
     expect(git('worktree', 'list', '--porcelain').match(/^worktree /gm)).toHaveLength(1);
     expect(git('branch', '--list', branch)).toBe('');
@@ -44,7 +44,11 @@ it('removes the new worktree and branch when a prepared patch cannot be used', (
   }
 });
 
-it.each([true, false])('prepares sibling copies and limits npm sharing to writers (readOnly=%s)', async (readOnly) => {
+it.each([
+  { readOnly: true, shareDeps: true },
+  { readOnly: false, shareDeps: true },
+  { readOnly: false, shareDeps: false },
+])('prepares sibling copies and gates npm sharing for %j', async ({ readOnly, shareDeps }) => {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'tabane-work-runner-')));
   const repo = join(dir, 'repo');
   const metadata = join(dir, 'runs', 'task');
@@ -77,10 +81,10 @@ it.each([true, false])('prepares sibling copies and limits npm sharing to writer
 
     startLocalWorker(runner, {
       repo, metadata, branch: 'fixture/run', base: 'main', worker: 'codex',
-      promptPath: runner, worktree, readOnly,
+      promptPath: runner, worktree, readOnly, shareDeps,
     });
     await vi.waitFor(() => expect(readFileSync(join(metadata, 'observed'), 'utf-8')).toBe('fixture library'));
-    expect(existsSync(join(worktree, 'app', 'node_modules'))).toBe(!readOnly);
+    expect(existsSync(join(worktree, 'app', 'node_modules'))).toBe(!readOnly && shareDeps);
   } finally {
     vi.unstubAllEnvs();
     if (existsSync(copy)) chmodSync(copy, 0o700);

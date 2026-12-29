@@ -1065,8 +1065,10 @@ function fakePardev() {
   return { cli, fake };
 }
 
-it('prepares shared npm dependencies before external implementation setup', () => {
+it.each(['auto', 'deny', 'approval'] as const)('gates external npm preparation on run_tests=%s', (runTests) => {
   prepareRepo();
+  const project = db.getProject('demo')!;
+  db.upsertProject({ ...project, autonomy: { ...project.autonomy, run_tests: runTests } });
   writeFileSync(join(dir, 'package.json'), '{}');
   writeFileSync(join(dir, 'package-lock.json'), '{}');
   fixtureGit('add', 'package.json', 'package-lock.json');
@@ -1077,12 +1079,12 @@ it('prepares shared npm dependencies before external implementation setup', () =
     writeFileSync(join(dir, 'npm'), '#!/bin/sh\nmkdir node_modules\n', { mode: 0o700 });
     vi.stubEnv('PATH', `${dir}:${process.env.PATH}`);
     vi.stubEnv('TABANE_WORK_SHARED_DEPS_DIR', join(dir, 'cache'));
-    vi.stubEnv('PARDEV_SETUP', 'test -d node_modules');
+    vi.stubEnv('PARDEV_SETUP', runTests === 'auto' ? 'test -d node_modules' : 'test ! -d node_modules');
     const started = executeDispatchPlan(db, planDispatch(db, roomyBudget(), { now: NOW }), {
       orchestrator: 'test', pardevBin: fake, pardevHome: dir, stateDir: dir, now: NOW,
     });
     expect(started).toHaveLength(1);
-    expect(readdirSync(join(dir, 'cache'))).toHaveLength(1);
+    expect(existsSync(join(dir, 'cache'))).toBe(runTests === 'auto');
   } finally {
     vi.unstubAllEnvs();
   }
@@ -1221,6 +1223,22 @@ it.each([
     }
   } finally {
     vi.unstubAllEnvs();
+  }
+});
+
+it.each(['auto', 'deny', 'approval'] as const)('passes run_tests=%s to the local dependency gate', (runTests) => {
+  prepareRepo();
+  const project = db.getProject('demo')!;
+  db.upsertProject({ ...project, autonomy: { ...project.autonomy, run_tests: runTests } });
+  addTask('demo');
+  const runner = vi.spyOn(localRunner, 'startLocalWorker').mockImplementation(() => {});
+  try {
+    executeDispatchPlan(db, planDispatch(db, roomyBudget(), { now: NOW }), {
+      orchestrator: 'test', pardevHome: dir, stateDir: dir, now: NOW,
+    });
+    expect(runner.mock.calls[0]?.[1]).toMatchObject({ readOnly: false, shareDeps: runTests === 'auto' });
+  } finally {
+    runner.mockRestore();
   }
 });
 

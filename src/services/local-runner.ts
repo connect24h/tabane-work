@@ -21,6 +21,7 @@ const workerJobSchema = z.strictObject({
 });
 
 interface LocalLaunch extends z.infer<typeof workerJobSchema> {
+  readonly shareDeps: boolean;
   readonly repo: string;
   readonly base: string;
   readonly branch: string;
@@ -64,7 +65,7 @@ export function startLocalWorker(script: string, launch: LocalLaunch): void {
     if (patchPath !== undefined) git(worktree, ['apply', '--whitespace=nowarn', '--', patchPath]);
     if (reviewPatch !== undefined) copyFileSync(reviewPatch, join(worktree, LOCAL_REVIEW_PATCH), constants.COPYFILE_EXCL);
     for (const warning of prepareSiblingFileDeps(repo, worktree)) process.stderr.write(`tabane-work: ${warning}\n`);
-    if (!readOnly) {
+    if (!readOnly && launch.shareDeps) {
       for (const warning of prepareSharedDependencies(worktree)) process.stderr.write(`tabane-work: ${warning}\n`);
     }
     record(metadata, 'worktree', worktree);

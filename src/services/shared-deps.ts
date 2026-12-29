@@ -1,7 +1,8 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
-  lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync,
+  closeSync, constants, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync,
+  readSync, renameSync, rmSync, utimesSync, writeFileSync,
 } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
 import { z } from 'zod';
@@ -53,12 +54,58 @@ function skipReason(json: Buffer): string | undefined {
   return undefined;
 }
 
-function fill(entry: string, json: Buffer, lock: Buffer) {
+function fileDigest(path: string, buffer: Buffer) {
+  const hash = createHash('sha256');
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+  try {
+    for (;;) {
+      const count = readSync(fd, buffer);
+      if (!count) return hash.digest('hex');
+      hash.update(buffer.subarray(0, count));
+    }
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function treeDigest(root: string) {
+  const buffer = Buffer.allocUnsafe(64 * 1024);
+  const entries = new Map<string, string>();
+  function visit(relative: string) {
+    const path = join(root, relative);
+    const stat = lstatSync(path);
+    const mode = stat.mode & 0o7777;
+    if (stat.isDirectory()) {
+      entries.set(relative, JSON.stringify([relative, 'dir', mode]));
+      for (const name of readdirSync(path)) visit(join(relative, name));
+    } else if (stat.isFile()) {
+      entries.set(relative, JSON.stringify([relative, 'file', mode, fileDigest(path, buffer)]));
+    } else if (stat.isSymbolicLink()) {
+      const target = readlinkSync(path, { encoding: 'buffer' });
+      entries.set(relative, JSON.stringify([relative, 'symlink', mode, target.toString('hex')]));
+    } else {
+      throw new Error('unsupported cache file type');
+    }
+  }
+  visit('');
+  const hash = createHash('sha256');
+  for (const relative of [...entries.keys()].sort()) hash.update(entries.get(relative)!);
+  return hash.digest('hex');
+}
+
+interface InstallInputs {
+  json: Buffer;
+  lock: Buffer;
+  npmrc: Buffer | undefined;
+}
+
+function fill(entry: string, { json, lock, npmrc }: InstallInputs) {
   const root = join(entry, '..');
   const temp = mkdtempSync(join(root, 'tmp-'));
   try {
     writeFileSync(join(temp, 'package.json'), json);
     writeFileSync(join(temp, 'package-lock.json'), lock);
+    if (npmrc) writeFileSync(join(temp, '.npmrc'), npmrc, { mode: 0o600 });
     const result = spawnSync('npm', ['ci'], {
       cwd: temp, env: verificationEnvironment(), timeout: COMMAND_TIMEOUT_MS, killSignal: 'SIGKILL', stdio: 'ignore',
     });
@@ -66,6 +113,8 @@ function fill(entry: string, json: Buffer, lock: Buffer) {
     if (!directory(root) || !directory(temp) || result.error || result.status !== 0 || !directory(join(temp, 'node_modules'))) {
       throw new Error('npm ci failed');
     }
+    if (npmrc) rmSync(join(temp, '.npmrc'), { force: true });
+    writeFileSync(join(temp, 'digest'), treeDigest(join(temp, 'node_modules')), { flag: 'wx' });
     writeFileSync(join(temp, 'used'), '', { flag: 'wx' });
     try {
       renameSync(temp, entry);
@@ -77,7 +126,7 @@ function fill(entry: string, json: Buffer, lock: Buffer) {
   }
 }
 
-function linkModules(entry: string, target: string) {
+function verified(entry: string) {
   const source = join(entry, 'node_modules');
   const used = join(entry, 'used');
   if (!directory(entry) || !directory(source)) throw new Error('missing cache directory');
@@ -85,8 +134,16 @@ function linkModules(entry: string, target: string) {
   if (!marker?.isFile() || marker.nlink !== 1) {
     throw new Error('invalid cache entry');
   }
+  const digest = join(entry, 'digest');
+  const stat = inspect(digest);
+  return stat?.isFile() && stat.nlink === 1 && stat.size === 64
+    && readFileSync(digest, 'utf8') === treeDigest(source);
+}
+
+function linkModules(entry: string, target: string) {
+  const source = join(entry, 'node_modules');
   const now = new Date();
-  utimesSync(used, now, now);
+  utimesSync(join(entry, 'used'), now, now);
   if (inspect(target)) return;
   const result = spawnSync('cp', ['-al', source, target], {
     env: verificationEnvironment(), stdio: 'ignore', timeout: COMMAND_TIMEOUT_MS, killSignal: 'SIGKILL',
@@ -106,13 +163,25 @@ function prepare(dir: string, root: string): string[] {
   const json = readFileSync(manifest);
   const reason = skipReason(json);
   if (reason) return [`Shared dependencies skipped (${reason})`];
+  const config = join(dir, '.npmrc');
+  const stat = inspect(config);
+  if (stat && !stat.isFile()) return ['Shared dependencies skipped (non-regular .npmrc)'];
+  const npmrc = stat ? readFileSync(config) : undefined;
   const lock = readFileSync(lockfile);
-  const key = createHash('sha256').update(lock).update(json)
+  const hash = createHash('sha256');
+  if (npmrc) hash.update('.npmrc\0').update(createHash('sha256').update(npmrc).digest());
+  const key = hash.update(lock).update(json)
     .update(process.versions.node.split('.')[0]!).update(process.platform).update(process.arch).digest('hex');
   const entry = join(root, key);
+  const inputs = { json, lock, npmrc };
   if (!directory(entry)) {
     mkdirSync(root, { recursive: true, mode: 0o700 });
-    fill(entry, json, lock);
+    fill(entry, inputs);
+  }
+  if (!verified(entry)) {
+    rmSync(entry, { recursive: true, force: true });
+    fill(entry, inputs);
+    if (!verified(entry)) throw new Error('cache integrity check failed');
   }
   linkModules(entry, target);
   return [];
