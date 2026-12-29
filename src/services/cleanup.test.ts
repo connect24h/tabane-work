@@ -41,8 +41,16 @@ afterEach(() => {
 });
 
 function task(status: 'done' | 'failed' | 'rejected' | 'running', branch: string, change?: 'commit' | 'dirty') {
+  return projectTask('demo', { status, branch, change });
+}
+
+function projectTask(projectId: string, { status, branch, change }: {
+  status: 'done' | 'failed' | 'rejected' | 'running';
+  branch: string;
+  change?: 'commit' | 'dirty' | undefined;
+}) {
   const { id } = db.createTask({
-    projectId: 'demo', title: `Task ${branch}`, description: '', kind: 'implement', category: 'test', risk: 'low',
+    projectId, title: `Task ${branch}`, description: '', kind: 'implement', category: 'test', risk: 'low',
     priority: 50, proposed: false, createdBy: 'user',
   });
   const worktree = join(dir, 'runs', `t${id}`, 'worktree-checkout');
@@ -79,6 +87,52 @@ it('skips a plan when a retry has replaced the checkout', () => {
 });
 
 const branches = () => git('branch', '--format=%(refname:short)').split('\n').sort();
+
+it.each(['before', 'after'])('keeps the branch when the default branch disappears %s planning', (when) => {
+  git('branch', 'old-default');
+  db.upsertProject({ ...db.getProject('demo')!, id: 'other', defaultBranch: 'old-default' });
+  const first = projectTask('other', { status: 'done', branch: 'pardev/run/t1' });
+  const second = task('done', 'pardev/run/t2');
+  if (when === 'before') git('branch', '-d', 'old-default');
+  const plan = planCleanup(db, { pardevHome: join(dir, 'runs') });
+  expect(plan[0]?.deleteBranch).toBe(when === 'after');
+  if (when === 'after') git('branch', '-d', 'old-default');
+
+  expect(runCleanup(db, plan)).toMatchObject([
+    { taskId: first.id, result: 'removed', removeWorktree: true, deleteBranch: false, reason: expect.stringMatching(/merge/) },
+    { taskId: second.id, result: 'removed', deleteBranch: true },
+  ]);
+  expect(branches()).toEqual(['main', 'pardev/run/t1']);
+});
+
+it('continues when a checkout disappears after planning', () => {
+  const missing = task('done', 'pardev/run/t1');
+  const healthy = task('done', 'pardev/run/t2');
+  const plan = planCleanup(db, { pardevHome: join(dir, 'runs') });
+  git('worktree', 'remove', missing.worktree);
+
+  expect(runCleanup(db, plan)).toMatchObject([
+    { taskId: missing.id, result: 'failed', removeWorktree: false, deleteBranch: false, reason: expect.any(String) },
+    { taskId: healthy.id, result: 'removed', deleteBranch: true },
+  ]);
+  expect(existsSync(healthy.worktree)).toBe(false);
+  expect(branches()).toEqual(['main', 'pardev/run/t1']);
+});
+
+it('reports the removed checkout and continues when branch deletion fails', () => {
+  const first = task('done', 'pardev/run/t1');
+  const second = task('done', 'pardev/run/t2');
+  const plan = planCleanup(db, { pardevHome: join(dir, 'runs') });
+  writeFileSync(join(repo, '.git', 'refs', 'heads', 'pardev', 'run', 't1.lock'), '');
+
+  expect(runCleanup(db, plan)).toMatchObject([
+    { taskId: first.id, result: 'removed', removeWorktree: true, deleteBranch: false,
+      planned: { deleteBranch: true }, reason: expect.stringMatching(/delete/) },
+    { taskId: second.id, result: 'removed', deleteBranch: true },
+  ]);
+  expect(existsSync(first.worktree)).toBe(false);
+  expect(branches()).toEqual(['main', 'pardev/run/t1']);
+});
 
 it.each([false, true])('removes verified sibling copies with archiveDirty=%s', (archiveDirty) => {
   const source = join(dir, 'shared', 'lib');

@@ -1166,6 +1166,39 @@ describe('tabane-work CLI', () => {
     expect(exec(['cleanup']).out).toContain('Nothing to clean up.');
   });
 
+  it('prints the kept branch and the reason when branch deletion fails after removal', () => {
+    const { id, worktree } = implementationInReview();
+    writeFileSync(join(worktree, 'tracked'), 'original\n');
+    exec(['task', 'done', String(id)]);
+    const repo = join(dir, 'repo');
+    execFileSync('git', [...SAFE_GIT_ARGS, '-C', repo, 'branch', 'pardev/run/t1']);
+    writeFileSync(join(repo, '.git', 'refs', 'heads', 'pardev', 'run', 't1.lock'), '');
+
+    const { out } = exec(['cleanup', '--yes']);
+    expect(out).toContain('  delete branch pardev/run/t1\n');
+    expect(out).toContain(`\nremoved checkout of task #${id}: `);
+    expect(out).toContain('  kept branch pardev/run/t1\n  (could not delete the branch: ');
+    expect(out).toContain('Result: 1 removed,');
+    expect(existsSync(worktree)).toBe(false);
+  });
+
+  it('prints the reason when a removed checkout cannot be cleared from its task', () => {
+    const { id, worktree } = implementationInReview();
+    writeFileSync(join(worktree, 'tracked'), 'original\n');
+    exec(['task', 'done', String(id)]);
+    const clear = vi.spyOn(WorkDb.prototype, 'clearTaskWorktree').mockImplementation(() => {
+      throw new Error('database is locked');
+    });
+    try {
+      const { out } = exec(['cleanup', '--yes']);
+      expect(out).toContain(`\nremoved checkout of task #${id}: `);
+      expect(out).toContain('(could not clear the recorded checkout: database is locked)');
+    } finally {
+      clear.mockRestore();
+    }
+    expect(existsSync(worktree)).toBe(false);
+  });
+
   it('plans dirty archives, reports archive failure, and uses the configured archive directory', () => {
     const { id, worktree } = implementationInReview();
     exec(['task', 'done', String(id)]);

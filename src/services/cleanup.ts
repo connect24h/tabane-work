@@ -179,20 +179,32 @@ function planItem(db: WorkDb, candidate: Candidate, archiveDir?: string): Cleanu
     dirty = checkoutHasChanges(tree, kind);
     if (dirty && archiveDir === undefined) return keep('the checkout has uncommitted changes or untracked files');
   } catch (error) {
-    return keep(`not a trusted checkout: ${error instanceof Error ? error.message : String(error)}`);
+    return keep(`not a trusted checkout: ${errorMessage(error)}`);
   }
   const item = {
     taskId: task.id, kind, worktree: tree.path, branch, ...origin, removeWorktree: true,
     ...(dirty && archiveDir !== undefined ? { archiveDir } : {}),
   };
-  if (!branch || !branchExists(project.repoPath, branch)) return { ...item, deleteBranch: false };
-  if (!branch.startsWith(RUNNER_BRANCH_PREFIX)) {
-    return { ...item, deleteBranch: false, reason: 'the branch was not created by tabane-work' };
+  return { ...item, ...planBranch(project, branch) };
+}
+
+function planBranch(project: ProjectRecord, branch: string | null): Pick<CleanupItem, 'deleteBranch' | 'reason'> {
+  try {
+    if (!branch || !branchExists(project.repoPath, branch)) return { deleteBranch: false };
+    if (!branch.startsWith(RUNNER_BRANCH_PREFIX)) {
+      return { deleteBranch: false, reason: 'the branch was not created by tabane-work' };
+    }
+    if (!branchMergedInto(project.repoPath, branch, project.defaultBranch)) {
+      return { deleteBranch: false, reason: `the branch is not merged into ${project.defaultBranch}` };
+    }
+    return { deleteBranch: true };
+  } catch (error) {
+    return { deleteBranch: false, reason: `could not verify branch merge: ${errorMessage(error)}` };
   }
-  if (!branchMergedInto(project.repoPath, branch, project.defaultBranch)) {
-    return { ...item, deleteBranch: false, reason: `the branch is not merged into ${project.defaultBranch}` };
-  }
-  return { ...item, deleteBranch: true };
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }
 
 function archiveName(task: TaskRecord, { kind, superseded }: CleanupItem): string {
@@ -211,52 +223,67 @@ export function runCleanup(db: WorkDb, items: readonly CleanupItem[]): readonly 
       ...item, planned, result, reason, removeWorktree: false, deleteBranch: false,
     });
     if (!item.removeWorktree) return { ...item, planned, result: 'kept' };
-    const task = db.getTask(item.taskId);
-    const project = task && db.getProject(task.projectId);
-    if (!task || !project) return notDone('skipped', 'the task or its project no longer exists');
-    if (item.superseded) {
-      if (!isSuperseded(task, item.superseded, item.worktree)) return notDone('skipped', 'the checkout is in use again');
-    } else {
-      if (!FINISHED_STATUSES.has(task.status) || (item.kind === 'review' && task.reviewStatus === 'running')) {
-        return notDone('skipped', 'the task is no longer finished or its review is running');
+    let action = 'recheck the checkout';
+    try {
+      const task = db.getTask(item.taskId);
+      const project = task && db.getProject(task.projectId);
+      if (!task || !project) return notDone('skipped', 'the task or its project no longer exists');
+      if (item.superseded) {
+        if (!isSuperseded(task, item.superseded, item.worktree)) return notDone('skipped', 'the checkout is in use again');
+      } else {
+        if (!FINISHED_STATUSES.has(task.status) || (item.kind === 'review' && task.reviewStatus === 'running')) {
+          return notDone('skipped', 'the task is no longer finished or its review is running');
+        }
+        const replaced = item.kind === 'review'
+          ? task.reviewPardevRun !== item.runId
+          : task.pardevRun !== item.runId || !task.worktreePath || realpathSync(task.worktreePath) !== item.worktree;
+        if (replaced) return notDone('skipped', 'a newer run has replaced the checkout');
+        if (item.kind === 'implementation' && task.status === 'failed' && task.reviewRounds > 0) {
+          return notDone('skipped', 'a failed rework still needs the checkout');
+        }
       }
-      const replaced = item.kind === 'review'
-        ? task.reviewPardevRun !== item.runId
-        : task.pardevRun !== item.runId || !task.worktreePath || realpathSync(task.worktreePath) !== item.worktree;
-      if (replaced) return notDone('skipped', 'a newer run has replaced the checkout');
-      if (item.kind === 'implementation' && task.status === 'failed' && task.reviewRounds > 0) {
-        return notDone('skipped', 'a failed rework still needs the checkout');
-      }
-    }
-    const repo = db.validateRepoPath(project.repoPath);
-    const tree = openTrustedWorktree(repo, db.validateRepoPath(item.worktree));
-    const dirty = checkoutHasChanges(tree, item.kind);
-    if (dirty) {
-      if (item.archiveDir === undefined) return notDone('skipped', 'the checkout changed after the plan');
-      try {
+      const repo = db.validateRepoPath(project.repoPath);
+      const tree = openTrustedWorktree(repo, db.validateRepoPath(item.worktree));
+      const dirty = checkoutHasChanges(tree, item.kind);
+      if (dirty) {
+        if (item.archiveDir === undefined) return notDone('skipped', 'the checkout changed after the plan');
+        action = 'archive the checkout';
         archiveCheckout(tree, { taskId: task.id, projectId: project.id, branch: item.branch }, {
           dir: item.archiveDir, name: archiveName(task, item),
           removalPaths: [...removalPaths, ...siblingFileDepCopies(repo, tree.path)],
         });
-      } catch (error) {
-        return notDone('failed', `could not archive the checkout: ${error instanceof Error ? error.message : String(error)}`);
       }
-    }
-    try {
+      action = 'remove the checkout';
       removeSiblingFileDeps(repo, tree.path);
       removeWorktree(repo, tree);
+      return finishCleanup(db, { ...item, planned, result: dirty ? 'archived' : 'removed' }, { task, project, repo });
     } catch (error) {
-      return notDone('failed', `could not remove the checkout: ${error instanceof Error ? error.message : String(error)}`);
+      return notDone('failed', `could not ${action}: ${errorMessage(error)}`);
     }
-    if (item.kind === 'implementation' && !item.superseded && task.worktreePath) db.clearTaskWorktree(task.id, task.worktreePath);
-    const result = dirty ? 'archived' : 'removed';
-    if (!item.deleteBranch || !item.branch) return { ...item, planned, result };
-    if (!branchMergedInto(repo, item.branch, project.defaultBranch)) {
-      return { ...item, planned, result, deleteBranch: false, reason: `the branch is no longer merged into ${project.defaultBranch}` };
-    }
-    deleteBranch(repo, item.branch);
-    return { ...item, planned, result };
   });
+}
+
+function finishCleanup(db: WorkDb, outcome: CleanupOutcome, { task, project, repo }: {
+  task: TaskRecord;
+  project: ProjectRecord;
+  repo: string;
+}): CleanupOutcome {
+  let action = 'clear the recorded checkout';
+  try {
+    if (outcome.kind === 'implementation' && !outcome.superseded && task.worktreePath) {
+      db.clearTaskWorktree(task.id, task.worktreePath);
+    }
+    if (!outcome.deleteBranch || !outcome.branch) return outcome;
+    action = 'verify branch merge';
+    if (!branchMergedInto(repo, outcome.branch, project.defaultBranch)) {
+      return { ...outcome, deleteBranch: false, reason: `the branch is no longer merged into ${project.defaultBranch}` };
+    }
+    action = 'delete the branch';
+    deleteBranch(repo, outcome.branch);
+    return outcome;
+  } catch (error) {
+    return { ...outcome, deleteBranch: false, reason: `could not ${action}: ${errorMessage(error)}` };
+  }
 }
 
 /** Applies a plan and returns only the entries that failed, in the shape of a kept plan entry. */

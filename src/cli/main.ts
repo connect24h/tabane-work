@@ -516,8 +516,12 @@ function handleCleanup(args: readonly string[], db: WorkDb, rt: CliRuntime): num
   const counts = summarizeCleanup(outcomes);
   if (values.json) writeOut(rt, outcomes, true, '');
   else {
-    for (const outcome of outcomes) {
-      if (outcome.result === 'skipped' || outcome.result === 'failed') rt.stdout.write(`${describeCleanupItem(outcome)}\n`);
+    for (const [index, outcome] of outcomes.entries()) {
+      // A new reason on a removed checkout means that a later step did not go as planned, such as deleting its branch.
+      const deviates = outcome.deleteBranch !== outcome.planned.deleteBranch || outcome.reason !== plan[index]?.reason;
+      if (outcome.result === 'skipped' || outcome.result === 'failed' || deviates) {
+        rt.stdout.write(`${describeCleanupItem(outcome)}\n`);
+      }
     }
     rt.stdout.write(`Result: ${counts.removed} removed, ${counts.archived} archived and removed, ${counts.kept} kept, ${counts.skipped} skipped, ${counts.failed} failed (of ${counts.planned} listed).\n`);
     rt.stdout.write(counts.failed ? 'Cleanup finished with archive failures.\n' : 'Cleanup finished.\n');
