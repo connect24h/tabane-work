@@ -1,10 +1,11 @@
 import { terminalSafe } from '../render/terminal-text.ts';
 import type { WorkReport } from './report.ts';
+import type { TraceSummary } from './trace.ts';
 
 const NONE = '該当なし';
 const UNKNOWN = '不明';
 
-export function formatReport(report: WorkReport): string {
+export function formatReport(report: WorkReport & { trace?: TraceSummary }): string {
   return [
     '# 運用レポート',
     '',
@@ -23,7 +24,25 @@ export function formatReport(report: WorkReport): string {
       ? report.staleProposals.map(({ projectId, taskId, pendingSince }) =>
         `- #${taskId}（${markdownText(projectId)}） ${pendingSince}`)
       : [NONE]),
+    ...(report.trace ? formatTrace(report.trace) : []),
   ].join('\n');
+}
+
+function formatTrace({ byHarness, anomalyRuns, topTasks, truncated, timedOut, notes }: TraceSummary): string[] {
+  return [
+    '', '## Trace（直近7日）', '',
+    ...Object.entries(byHarness).map(([harness, data]) =>
+      `- ${harness} 実行 ${data.runs}件、ツールエラー ${data.toolErrors}件、トークン ${data.tokens}`),
+    ...notes.map(note => `- ${note}`),
+    '- 異常を検出した実行数',
+    ...Object.entries(anomalyRuns).map(([kind, n]) => `  - ${kind} ${n}件`),
+    ...(Object.keys(anomalyRuns).length ? [] : [`  - ${NONE}`]),
+    '- ツールエラーの多いタスク（上位5件）',
+    ...topTasks.map(({ id, title, toolErrors }) => `  - #${id} ${markdownText(title)}（${toolErrors}件）`),
+    ...(topTasks.length ? [] : [`  - ${NONE}`]),
+    ...(truncated.length ? [`- 新しいログ50件に制限したタスク ${truncated.map(id => '#' + id).join('、')}`] : []),
+    ...(timedOut ? ['- 30秒で集計を打ち切りました。'] : []),
+  ];
 }
 
 function formatMetrics(metrics: WorkReport['overall']): string[] {

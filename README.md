@@ -199,6 +199,19 @@ Markdown shows `該当なし` for empty counts and samples and `不明` when dis
 In JSON, durations are in milliseconds, storage sizes are in bytes and rates are fractions from 0 to 1.
 Counts with no matches are zero and missing measurements or rates are `null`.
 
+### Optional session traces
+
+Set `TABANE_WORK_STRATUM_TRACE` to the absolute path of a separately installed `stratum-trace` executable.
+Run `tabane-work trace 12` or `tabane-work trace 12 --json` for per-session metrics and totals.
+The command reads the 50 most recently modified matching logs per task across Claude and Codex.
+Override `~/.claude/projects` with `TABANE_WORK_CLAUDE_PROJECTS_DIR` and `~/.codex/sessions` with `TABANE_WORK_CODEX_SESSIONS_DIR`.
+
+With the executable configured, `report` adds a Trace section (`trace` in JSON) for tasks updated in the last seven days, independent of the report period.
+It stops collecting after 30 seconds and marks partial results.
+The summaries show `repeated_shell_failure`, `edit_test_loop` and `error_burst`, plus `unverified_edit` only for implementation runs of `implement` tasks.
+They omit `exploration_stall` and flag Codex's lack of anomaly detection.
+Trace data is for display only. It is never stored or used for dispatch, review, integration or budget decisions.
+
 ## Configuration and state
 
 Use the [example config](examples/config.example.json) in `~/.config/tabane-work/config.json`. All keys are optional.

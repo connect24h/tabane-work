@@ -30,6 +30,7 @@ import { handleProjectAllocate } from './allocation-cli.ts';
 import { handleGoal, handleTaskLink, parseGoalId } from './goal-cli.ts';
 import { handleInbox } from './inbox-cli.ts';
 import { handleResults } from './results-cli.ts';
+import { handleTrace, weeklyTrace } from './trace-cli.ts';
 import { terminalSafe } from '../render/terminal-text.ts';
 import {
   autoApproveProposals,
@@ -137,6 +138,7 @@ Workspace commands (tabane-work):
   goal list|add|update|close            Manage project goals: metric, baseline, target, current value, due date
   dispatch [--dry-run] [--allow-auto-scan] [--max N] [--orchestrator <cli>] [--json]
   sync [--json]                         Harvest finished pardev runs and run verification
+  trace <id> [--json]                   Summarize a task's local Claude and Codex sessions
   report [--since <ISO date>] [--days 7] [--stale-days 30] [--json]  Show weekly operating metrics
   board [-o <path>]                     Render HTML project & task board
   serve [--port N]                      Serve the board's approve/reject buttons on 127.0.0.1 (needs boardActions)
@@ -737,7 +739,7 @@ function handleSync(args: readonly string[], db: WorkDb, rt: CliRuntime): number
   return 0;
 }
 
-function handleReport(args: readonly string[], rt: CliRuntime): number {
+function readReport(args: readonly string[], rt: CliRuntime) {
   const { values } = parseArgs({
     args: [...args],
     options: {
@@ -752,11 +754,17 @@ function handleReport(args: readonly string[], rt: CliRuntime): number {
     ...(values.days === undefined ? {} : { days: values.days }),
     ...(values['stale-days'] === undefined ? {} : { staleDays: values['stale-days'] }),
   }, (rt.now ?? (() => new Date()))());
-  const report = collectReport(rt.dbPath ?? defaultDbPath(), options, {
+  const dbPath = rt.dbPath ?? defaultDbPath();
+  const report = collectReport(dbPath, options, {
     worktreeRoot: process.env.PARDEV_HOME ?? join(homedir(), '.local/state/pardev'),
     protectedPaths: loadLocalConfig().protectedPaths,
   });
-  writeOut(rt, report, values.json, values.json ? '' : formatReport(report));
+  return { report, dbPath, json: values.json };
+}
+
+function handleReport(args: readonly string[], rt: CliRuntime): number {
+  const { report, json } = readReport(args, rt);
+  writeOut(rt, report, json, json ? '' : formatReport(report));
   return 0;
 }
 
@@ -841,7 +849,23 @@ function wantsHelp(argv: readonly string[]): boolean {
 }
 
 export async function runCliCommand(argv: readonly string[], rt: CliRuntime): Promise<number> {
-  if (argv[0] === 'site' && argv[1] === 'run' && !wantsHelp(argv)) return handleSiteRun(argv.slice(2), rt);
+  if (wantsHelp(argv)) return runCli(argv, rt);
+  if (argv[0] === 'site' && argv[1] === 'run') return handleSiteRun(argv.slice(2), rt);
+  const binary = process.env.TABANE_WORK_STRATUM_TRACE;
+  if (argv[0] === 'trace') {
+    const { positionals, values } = parseArgs({
+      args: argv.slice(1), allowPositionals: true, options: { json: { type: 'boolean', default: false } },
+    });
+    const id = parseTaskId(positionals, 'Usage: trace <id> [--json]');
+    return handleTrace(id, values.json, { binary: binary ?? '', dbPath: rt.dbPath ?? defaultDbPath(), rt });
+  }
+  if (argv[0] === 'report' && binary) {
+    const { report, dbPath, json } = readReport(argv.slice(1), rt);
+    const trace = await weeklyTrace({ binary, dbPath, rt }, report.period.until);
+    const data = { ...report, trace };
+    writeOut(rt, data, json, json ? '' : formatReport(data));
+    return 0;
+  }
   return runCli(argv, rt);
 }
 

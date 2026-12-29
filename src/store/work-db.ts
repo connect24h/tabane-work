@@ -410,6 +410,22 @@ export function readReportSnapshot(dbPath: string, until: string): ReportSnapsho
   }
 }
 
+export function readTraceTasks(dbPath: string, filter: { id: number } | { since: string; until: string }) {
+  const db = new (process.getBuiltinModule('node:sqlite').DatabaseSync)(dbPath, { readOnly: true });
+  try {
+    const fields = 'SELECT id, kind, title, created_at, finished_at FROM tasks';
+    const rows = 'id' in filter
+      ? db.prepare(`${fields} WHERE id = ?`).all(filter.id)
+      : db.prepare(`${fields} WHERE updated_at BETWEEN ? AND ? ORDER BY updated_at DESC, id`).all(filter.since, filter.until);
+    return rows.map(row => ({
+      id: num(row.id), kind: str(row.kind), title: str(row.title),
+      createdAt: str(row.created_at), finishedAt: optStr(row.finished_at),
+    }));
+  } finally {
+    db.close();
+  }
+}
+
 function readReportTasks(db: DatabaseSync, until: string): readonly ReportTask[] {
   // Older schemas can be read in place, with absent review data treated as pending.
   const columns = new Set(db.prepare('PRAGMA table_info(tasks)').all().map((row) => row.name));
