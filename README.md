@@ -232,8 +232,11 @@ Use the [example config](examples/config.example.json) in `~/.config/tabane-work
   - `minFreeDiskGB` (default `15`, 1 GB = 1024³ bytes) stops all new work, including auto-scans and cross-reviews, if any checkout location has less free space or cannot be measured with `statfs`.
     Dispatch checks `PARDEV_HOME` (default `~/.local/state/pardev`) and, with `PARDEV_BIN`, each enabled project's sibling `.pardev-wt/<repo-name>` location.
     For a missing directory, it measures the nearest existing parent.
+  - `minFreeMemoryMB` (default `1024`) holds new tasks and auto-scans while `MemAvailable` in `/proc/meminfo` is below this many MB.
+    Running work is not stopped and cross-reviews still start. The limit applies on Linux only, and not when `/proc/meminfo` cannot be read.
 
-  The reasons appear in `dispatch --dry-run` and at the top of the board. `tabane-work limits --json` reports the limits, current counts, stopped items and all disk readings in `current.disks`.
+  The reasons appear in `dispatch --dry-run`, in `tabane-work limits` and at the top of the board. `tabane-work limits --json` reports the limits, current counts, stopped items, all disk readings in `current.disks` and the memory reading in `current.availableMemoryMB` (`null` when unknown).
+  A low-memory stop has `scope: "new-work"` and does not change `acceptingProposals`.
   External importers use `acceptingProposals` to check the global proposal and disk limits and `acceptingProposalsByProject[projectId]` to check a destination project as well.
   When consuming `stopped` directly, check for `scope: "all"` and for `scope: "auto-scan"` entries whose `project` is `null` (all projects) or the destination project ID.
   Limits never reject proposals or change existing tasks.

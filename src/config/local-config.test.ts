@@ -127,6 +127,7 @@ describe('loadLocalConfig', () => {
   it('uses the default work limits when none are configured', () => {
     expect(loadLocalConfig(join(dir, 'missing.json'), {}).limits).toEqual({
       maxProposedPerProject: 5, maxProposedTotal: 20, maxReviewWaitingPerProject: 3, minFreeDiskGB: 15,
+      minFreeMemoryMB: 1024,
     });
   });
 
@@ -135,11 +136,17 @@ describe('loadLocalConfig', () => {
     writeFileSync(file, JSON.stringify({ limits: { maxProposedPerProject: 2, maxProposedTotal: 0, minFreeDiskGB: -1 } }));
     expect(loadLocalConfig(file, {}).limits).toEqual({
       maxProposedPerProject: 2, maxProposedTotal: 0, maxReviewWaitingPerProject: 3, minFreeDiskGB: 0,
+      minFreeMemoryMB: 1024,
     });
+    writeFileSync(file, JSON.stringify({ limits: { minFreeMemoryMB: 2048 } }));
+    expect(loadLocalConfig(file, {}).limits.minFreeMemoryMB).toBe(2048);
+    writeFileSync(file, JSON.stringify({ limits: { minFreeMemoryMB: -1 } }));
+    expect(loadLocalConfig(file, {}).limits.minFreeMemoryMB).toBe(0);
   });
 
   it.each([
-    { maxProposedTotal: 1.5 }, { maxReviewWaitingPerProject: '3' }, { minFreeDiskGB: null }, { unknownLimit: 1 },
+    { maxProposedTotal: 1.5 }, { maxReviewWaitingPerProject: '3' }, { minFreeDiskGB: null }, { minFreeMemoryMB: '1024' },
+    { unknownLimit: 1 },
   ])('rejects invalid limits %j', (limits) => {
     const file = join(dir, 'config.json');
     writeFileSync(file, JSON.stringify({ limits }));

@@ -1,4 +1,4 @@
-import { realpathSync, statfsSync } from 'node:fs';
+import { readFileSync, realpathSync, statfsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import type { WorkLimits } from '../config/local-config.ts';
@@ -89,6 +89,28 @@ export function diskStopReason(limits: WorkLimits, disk: DiskReading | undefined
   return `free disk space under ${disk.path} is ${freeDiskGB(disk)} GB, below the ${limits.minFreeDiskGB} GB minimum`;
 }
 
+const MEMINFO_PATH = '/proc/meminfo';
+
+/** MemAvailable in MB; null off Linux or when /proc/meminfo cannot be read, so the memory limit does not apply. */
+export function readAvailableMemoryMB(
+  platform: string = process.platform, read: () => string = () => readFileSync(MEMINFO_PATH, 'utf8'),
+): number | null {
+  if (platform !== 'linux') return null;
+  try {
+    const match = /^MemAvailable:\s+(\d+)\s+kB\s*$/m.exec(read());
+    return match ? Math.floor(Number(match[1]) / 1024) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Why low memory pauses new tasks and auto-scans, or null; an unknown reading pauses nothing. */
+export function memoryStopReason(limits: WorkLimits, availableMB: number | null | undefined): string | null {
+  if (!(limits.minFreeMemoryMB > 0) || availableMB === null || availableMB === undefined) return null;
+  if (availableMB >= limits.minFreeMemoryMB) return null;
+  return `available memory is ${availableMB} MB, below the ${limits.minFreeMemoryMB} MB minimum; new tasks and auto-scan are paused`;
+}
+
 export interface BacklogCounts {
   readonly proposedTotal: number;
   readonly proposedByProject: ReadonlyMap<string, number>;
@@ -128,10 +150,10 @@ export function reviewWaitingStopReason(limits: WorkLimits, counts: BacklogCount
     : null;
 }
 
-export type LimitScope = 'all' | 'auto-scan' | 'implement';
+export type LimitScope = 'all' | 'new-work' | 'auto-scan' | 'implement';
 
 export interface LimitStop {
-  /** `all` stops implementations, auto-scans and cross-reviews. */
+  /** `all` stops implementations, auto-scans and cross-reviews; `new-work` leaves cross-reviews running. */
   readonly scope: LimitScope;
   readonly project: string | null;
   readonly reason: string;
@@ -145,6 +167,8 @@ export interface LimitsReport {
     readonly freeDiskGB: number | null;
     readonly diskPath: string | null;
     readonly disks: readonly DiskReading[];
+    /** MemAvailable in MB; null when it was not read (not Linux, or /proc/meminfo unreadable). */
+    readonly availableMemoryMB: number | null;
     readonly projects: readonly { readonly id: string; readonly proposed: number; readonly reviewWaiting: number }[];
   };
   readonly stopped: readonly LimitStop[];
@@ -158,16 +182,20 @@ export interface LimitsInput {
   readonly projects: readonly ProjectRecord[];
   readonly tasks: readonly TaskRecord[];
   readonly disks: readonly DiskReading[];
+  /** MemAvailable in MB; the memory limit does not apply when null or omitted. */
+  readonly availableMemoryMB?: number | null;
 }
 
-function collectStops({ limits, projects, tasks }: LimitsInput, counts: BacklogCounts, disk: DiskReading | undefined): LimitStop[] {
+function collectStops(input: LimitsInput, counts: BacklogCounts, disk: DiskReading | undefined): LimitStop[] {
+  const { limits, projects, tasks } = input;
   const stops: LimitStop[] = [];
   const add = (scope: LimitScope, project: string | null, reason: string | null): void => {
     if (!reason) return;
-    const oldestWaitingAt = scope === 'all' ? undefined : oldestWaiting(tasks, scope, project);
+    const oldestWaitingAt = scope === 'all' || scope === 'new-work' ? undefined : oldestWaiting(tasks, scope, project);
     stops.push({ scope, project, reason, ...(oldestWaitingAt === undefined ? {} : { oldestWaitingAt }) });
   };
   add('all', null, diskStopReason(limits, disk));
+  add('new-work', null, memoryStopReason(limits, input.availableMemoryMB));
   add('auto-scan', null, totalProposalStopReason(limits, counts));
   for (const { id } of projects) {
     add('auto-scan', id, projectProposalStopReason(limits, counts, id));
@@ -191,7 +219,9 @@ export function evaluateLimits(input: LimitsInput): LimitsReport {
   const counts = countBacklog(input.tasks);
   const disk = leastFreeDisk(input.disks);
   const stopped = collectStops(input, counts, disk);
-  const proposalStops = new Set(stopped.filter(({ scope }) => scope !== 'implement').map(({ project }) => project));
+  // Low memory pauses local workers only; proposals can still be registered.
+  const proposalStops = new Set(stopped
+    .filter(({ scope }) => scope === 'all' || scope === 'auto-scan').map(({ project }) => project));
   const acceptingProposals = !proposalStops.has(null);
   return {
     limits: input.limits,
@@ -200,6 +230,7 @@ export function evaluateLimits(input: LimitsInput): LimitsReport {
       freeDiskGB: freeDiskGB(disk),
       diskPath: disk?.path ?? null,
       disks: input.disks,
+      availableMemoryMB: input.availableMemoryMB ?? null,
       projects: input.projects.map(({ id }) => ({
         id, proposed: counts.proposedByProject.get(id) ?? 0, reviewWaiting: counts.reviewByProject.get(id) ?? 0,
       })),

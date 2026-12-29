@@ -540,7 +540,9 @@ it('should cap automatic scans at one per interactive worker', () => {
 
 describe('planDispatch limits', () => {
   const GB = 1024 ** 3;
-  const OFF = { maxProposedPerProject: 0, maxProposedTotal: 0, maxReviewWaitingPerProject: 0, minFreeDiskGB: 0 };
+  const OFF = {
+    maxProposedPerProject: 0, maxProposedTotal: 0, maxReviewWaitingPerProject: 0, minFreeDiskGB: 0, minFreeMemoryMB: 0,
+  };
   const roomyDisk = { path: '/tmp/runs', freeBytes: 100 * GB };
 
   function addProposals(projectId: string, count: number) {
@@ -643,6 +645,59 @@ describe('planDispatch limits', () => {
     expect(atMinimum.reviewAssignments).toHaveLength(1);
     expect(plan(limits, { path: '/tmp/runs', freeBytes: 15 * GB - 1 }))
       .toMatchObject({ assignments: [], reviewAssignments: [], autoScanProjects: [] });
+  });
+
+  describe('free memory', () => {
+    const limits = { ...OFF, minFreeMemoryMB: 1024 };
+    const planWithMemory = (memoryLimits: typeof OFF, availableMemoryMB?: number | null) => planDispatch(db, roomyBudget(), {
+      now: NOW, allowAutoScan: true, maxDispatch: 6, limits: memoryLimits, disks: [roomyDisk],
+      ...(availableMemoryMB === undefined ? {} : { availableMemoryMB }),
+    });
+    const reason = 'available memory is 1023 MB, below the 1024 MB minimum; new tasks and auto-scan are paused';
+
+    it('holds implementations below the minimum but still starts cross-reviews', () => {
+      addProject('demo');
+      taskInReview();
+      const ready = addTask('demo');
+      const below = planWithMemory(limits, 1023);
+
+      expect(below.assignments).toEqual([]);
+      expect(below.autoScanProjects).toEqual([]);
+      expect(below.reviewAssignments).toHaveLength(1);
+      expect(below.skippedReasons).toEqual([reason]);
+
+      const atMinimum = planWithMemory(limits, 1024);
+      expect(atMinimum.assignments.map(({ task }) => task.id)).toEqual([ready.id]);
+      expect(atMinimum.reviewAssignments).toHaveLength(1);
+      expect(atMinimum.skippedReasons).not.toContain(reason);
+    });
+
+    it('holds auto-scans below the minimum and resumes them at it', () => {
+      addProject('demo');
+      const below = planWithMemory(limits, 1023);
+      expect(below).toMatchObject({ assignments: [], reviewAssignments: [], autoScanProjects: [] });
+      expect(below.skippedReasons).toEqual([reason]);
+      expect(planWithMemory(limits, 1024).autoScanProjects).toEqual(['demo']);
+    });
+
+    it('ignores memory when the limit is 0', () => {
+      addProject('demo');
+      const ready = addTask('demo');
+      const off = planWithMemory(OFF, 1);
+      expect(off.assignments.map(({ task }) => task.id)).toEqual([ready.id]);
+      expect(off.skippedReasons).toEqual([]);
+    });
+
+    it.each([null, undefined])('ignores memory when the reading is %s', (availableMemoryMB) => {
+      addProject('demo');
+      const ready = addTask('demo');
+      const unknown = planWithMemory(limits, availableMemoryMB);
+      expect(unknown.assignments.map(({ task }) => task.id)).toEqual([ready.id]);
+      expect(unknown.skippedReasons).toEqual([]);
+
+      db.rejectTask(ready.id, 'fixture');
+      expect(planWithMemory(limits, availableMemoryMB).autoScanProjects).toEqual(['demo']);
+    });
   });
 });
 

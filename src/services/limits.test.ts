@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { DEFAULT_WORK_LIMITS } from '../config/local-config.ts';
 import { DEFAULT_AUTONOMY } from '../domain/autonomy.ts';
 import type { ProjectRecord, TaskRecord } from '../store/work-db.ts';
-import { diskStopReason, evaluateLimits, measureFreeDisk } from './limits.ts';
+import { diskStopReason, evaluateLimits, measureFreeDisk, memoryStopReason, readAvailableMemoryMB } from './limits.ts';
 
 const GB = 1024 ** 3;
 
@@ -53,6 +53,39 @@ describe('diskStopReason', () => {
   });
 });
 
+describe('readAvailableMemoryMB', () => {
+  const meminfo = 'MemTotal:        6100000 kB\nMemFree:          200000 kB\nMemAvailable:    1048575 kB\nBuffers:           1000 kB\n';
+
+  it('reads MemAvailable on Linux and rounds down to whole MB', () => {
+    expect(readAvailableMemoryMB('linux', () => meminfo)).toBe(1023);
+  });
+
+  it('returns null off Linux without reading the file', () => {
+    const read = (): string => { throw new Error('must not be read'); };
+    expect(readAvailableMemoryMB('darwin', read)).toBeNull();
+  });
+
+  it('returns null when the file cannot be read or has no MemAvailable line', () => {
+    expect(readAvailableMemoryMB('linux', () => { throw new Error('EACCES: permission denied'); })).toBeNull();
+    expect(readAvailableMemoryMB('linux', () => 'MemTotal: 6100000 kB\n')).toBeNull();
+  });
+});
+
+describe('memoryStopReason', () => {
+  const limits = { ...DEFAULT_WORK_LIMITS, minFreeMemoryMB: 1024 };
+
+  it('runs at exactly the minimum and stops just below it', () => {
+    expect(memoryStopReason(limits, 1024)).toBeNull();
+    expect(memoryStopReason(limits, 1023)).toMatch(/available memory is 1023 MB, below the 1024 MB minimum/);
+  });
+
+  it('applies nothing when the reading is unknown or the limit is 0', () => {
+    expect(memoryStopReason(limits, null)).toBeNull();
+    expect(memoryStopReason(limits, undefined)).toBeNull();
+    expect(memoryStopReason({ ...limits, minFreeMemoryMB: 0 }, 1)).toBeNull();
+  });
+});
+
 const project = (id: string): ProjectRecord => ({
   id, repoPath: `/tmp/${id}`, defaultBranch: 'main', priority: 50, concurrency: 1, testCommand: null,
   lintCommand: null, slackChannel: null, quietHours: null, autonomy: DEFAULT_AUTONOMY, enabled: true,
@@ -71,17 +104,20 @@ describe('evaluateLimits', () => {
       task(4, 'a', 'review'),
       task(5, 'a', 'ready'),
     ];
-    const limits = { maxProposedPerProject: 2, maxProposedTotal: 3, maxReviewWaitingPerProject: 1, minFreeDiskGB: 15 };
+    const limits = {
+      maxProposedPerProject: 2, maxProposedTotal: 3, maxReviewWaitingPerProject: 1, minFreeDiskGB: 15, minFreeMemoryMB: 1024,
+    };
     const disks = [{ path: '/tmp/runs', freeBytes: 10 * GB }];
-    const report = evaluateLimits({ limits, projects: [project('a'), project('b')], tasks, disks });
+    const report = evaluateLimits({ limits, projects: [project('a'), project('b')], tasks, disks, availableMemoryMB: 900 });
 
     expect(report.limits).toEqual(limits);
     expect(report.current).toEqual({
-      proposedTotal: 3, freeDiskGB: 10, diskPath: '/tmp/runs', disks,
+      proposedTotal: 3, freeDiskGB: 10, diskPath: '/tmp/runs', disks, availableMemoryMB: 900,
       projects: [{ id: 'a', proposed: 2, reviewWaiting: 1 }, { id: 'b', proposed: 1, reviewWaiting: 0 }],
     });
     expect(report.stopped).toEqual([
       { scope: 'all', project: null, reason: expect.stringMatching(/below the 15 GB minimum/) },
+      { scope: 'new-work', project: null, reason: expect.stringMatching(/available memory is 900 MB, below the 1024 MB minimum/) },
       { scope: 'auto-scan', project: null, reason: '3 proposals await approval in total (limit 3)', oldestWaitingAt: tasks[2]!.updatedAt },
       { scope: 'auto-scan', project: 'a', reason: 'project a has 2 proposals awaiting approval (limit 2)', oldestWaitingAt: tasks[0]!.updatedAt },
       { scope: 'implement', project: 'a', reason: 'project a has 1 tasks waiting for review (limit 1)', oldestWaitingAt: tasks[3]!.updatedAt },
@@ -92,11 +128,33 @@ describe('evaluateLimits', () => {
 
   it('stops nothing when every limit is 0 and accepts proposals', () => {
     const tasks = [task(1, 'a', 'proposed'), task(2, 'a', 'review')];
-    const limits = { maxProposedPerProject: 0, maxProposedTotal: 0, maxReviewWaitingPerProject: 0, minFreeDiskGB: 0 };
-    const report = evaluateLimits({ limits, projects: [project('a')], tasks, disks: [{ path: '/tmp/runs', error: 'EIO' }] });
+    const limits = {
+      maxProposedPerProject: 0, maxProposedTotal: 0, maxReviewWaitingPerProject: 0, minFreeDiskGB: 0, minFreeMemoryMB: 0,
+    };
+    const report = evaluateLimits({
+      limits, projects: [project('a')], tasks, disks: [{ path: '/tmp/runs', error: 'EIO' }], availableMemoryMB: 1,
+    });
     expect(report.stopped).toEqual([]);
     expect(report.acceptingProposals).toBe(true);
     expect(report.acceptingProposalsByProject).toEqual({ a: true });
     expect(report.current.freeDiskGB).toBeNull();
+  });
+
+  it('reports low memory as a new-work stop that still accepts proposals, and nothing when the reading is unknown', () => {
+    const limits = { ...DEFAULT_WORK_LIMITS, minFreeDiskGB: 0 };
+    const input = { limits, projects: [project('a')], tasks: [task(1, 'a', 'ready')], disks: [] };
+    const low = evaluateLimits({ ...input, availableMemoryMB: 512 });
+    expect(low.stopped).toEqual([{
+      scope: 'new-work', project: null,
+      reason: 'available memory is 512 MB, below the 1024 MB minimum; new tasks and auto-scan are paused',
+    }]);
+    expect(low.acceptingProposals).toBe(true);
+    expect(low.acceptingProposalsByProject).toEqual({ a: true });
+
+    expect(evaluateLimits({ ...input, availableMemoryMB: 1024 }).stopped).toEqual([]);
+    const unknown = evaluateLimits({ ...input, availableMemoryMB: null });
+    expect(unknown.stopped).toEqual([]);
+    expect(unknown.current.availableMemoryMB).toBeNull();
+    expect(evaluateLimits(input).current.availableMemoryMB).toBeNull();
   });
 });

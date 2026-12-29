@@ -45,7 +45,7 @@ import { describeCleanupItem, planCleanup, runCleanup, summarizeCleanup } from '
 import { buildTaskPrompt } from '../services/dispatch-prompts.ts';
 import { MAX_GIT_OUTPUT_BYTES, SAFE_GIT_ARGS } from '../services/git-safety.ts';
 import {
-  evaluateLimits, measureCheckoutDisks, type DiskReading, type LimitsReport,
+  evaluateLimits, measureCheckoutDisks, readAvailableMemoryMB, type DiskReading, type LimitsReport,
 } from '../services/limits.ts';
 import { importPlatformManifests } from '../services/importer.ts';
 import { detectInteractiveWorkers, isRepoRecentlyActive } from '../services/interactive.ts';
@@ -72,12 +72,18 @@ export interface CliRuntime {
   readonly confirm?: (question: string) => boolean;
   /** Measures free space where worker checkouts are created; defaults to statfs. */
   readonly measureDisk?: (path: string) => DiskReading;
+  /** Reads available memory in MB, or null when unknown; defaults to MemAvailable in /proc/meminfo on Linux. */
+  readonly readMemory?: () => number | null;
+}
+
+function readMemory(rt: CliRuntime): number | null {
+  return rt.readMemory ? rt.readMemory() : readAvailableMemoryMB();
 }
 
 function readLimits(db: WorkDb, cfg: LocalConfig, rt: CliRuntime): LimitsReport {
   const projects = db.listProjects();
   const disks = measureCheckoutDisks(projects, rt.measureDisk);
-  return evaluateLimits({ limits: cfg.limits, projects, tasks: db.listTasks(), disks });
+  return evaluateLimits({ limits: cfg.limits, projects, tasks: db.listTasks(), disks, availableMemoryMB: readMemory(rt) });
 }
 
 function describeLimits(report: LimitsReport): string {
@@ -87,6 +93,7 @@ function describeLimits(report: LimitsReport): string {
     `proposed: ${current.proposedTotal} (total limit ${limit(limits.maxProposedTotal)}, per project ${limit(limits.maxProposedPerProject)})`,
     `review waiting per project limit: ${limit(limits.maxReviewWaitingPerProject)}`,
     `free disk: ${current.freeDiskGB ?? 'unknown'} GB (minimum ${limit(limits.minFreeDiskGB)})`,
+    `available memory: ${current.availableMemoryMB ?? 'unknown'} MB (minimum ${limit(limits.minFreeMemoryMB)})`,
     ...current.projects.map((p) => `  ${terminalSafe(p.id).padEnd(16)} proposed:${p.proposed} review:${p.reviewWaiting}`),
     ...(report.stopped.length === 0 ? ['nothing stopped'] : report.stopped.map((s) => `stopped ${s.scope}: ${terminalSafe(s.reason)}`)),
   ].join('\n');
@@ -677,6 +684,7 @@ function handleDispatch(args: readonly string[], db: WorkDb, { cfg, rt }: Projec
       .map((project) => project.id)),
     limits: cfg.limits,
     disks: measureCheckoutDisks(projects, rt.measureDisk),
+    availableMemoryMB: readMemory(rt),
   });
 
   if (values['dry-run']) {

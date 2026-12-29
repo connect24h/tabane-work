@@ -27,7 +27,8 @@ import {
   implementationBase, openTrustedWorktree, readMetadata, readWorktreeDiffStat, type TrustedWorktree,
 } from './pardev-worktree.ts';
 import {
-  checkoutRoot, countBacklog, diskStopReason, leastFreeDisk, projectProposalStopReason, reviewWaitingStopReason, totalProposalStopReason,
+  checkoutRoot, countBacklog, diskStopReason, leastFreeDisk, memoryStopReason, projectProposalStopReason, reviewWaitingStopReason,
+  totalProposalStopReason,
   type BacklogCounts, type DiskReading,
 } from './limits.ts';
 import { canDispatchReview } from './pardev-dispatch.ts';
@@ -59,10 +60,12 @@ export interface PlanDispatchOptions {
   readonly scanCooldownHours?: number;
   readonly interactiveWorkers?: ReadonlySet<WorkerName>;
   readonly activeRepoIds?: ReadonlySet<string>;
-  /** Backlog and disk limits; none apply when omitted. */
+  /** Backlog, disk and memory limits; none apply when omitted. */
   readonly limits?: WorkLimits;
   /** Free space where worker checkouts are created; a missing reading stops work when the disk limit is on. */
   readonly disks?: readonly DiskReading[];
+  /** MemAvailable in MB, read by the caller; the memory limit does not apply when null or omitted. */
+  readonly availableMemoryMB?: number | null;
   /** Workers that may receive tasks, scans and cross-reviews; all workers when unset. */
   readonly allowedWorkers?: ReadonlySet<WorkerName>;
   /** Worker tried first for tasks without their own preferred worker, and for scans. */
@@ -113,11 +116,12 @@ export function planDispatch(db: WorkDb, budget: BudgetSummary, options: PlanDis
 
   const reviewAssignments = assignTasks(db.listTasks({ status: 'review' })
     .filter(canDispatchReview), state, maxDispatch);
-  if (options.pace === 'conserve') {
-    // Reviews finish work that already ran; new tasks and scans wait for another pace.
+  const paused = newWorkPauseReasons(options);
+  if (paused.length > 0) {
+    // Reviews finish work that already ran; new tasks and scans wait for another pace or for memory.
     return {
       assignments: [], reviewAssignments, autoScanProjects: [], autoScanWorkers: {},
-      skippedReasons: [CONSERVE_PACE_REASON, ...state.skippedReasons],
+      skippedReasons: [...paused, ...state.skippedReasons],
     };
   }
   const remaining = maxDispatch - reviewAssignments.length;
@@ -136,6 +140,13 @@ export function planDispatch(db: WorkDb, budget: BudgetSummary, options: PlanDis
     autoScanWorkers: Object.fromEntries(autoScans),
     skippedReasons: state.skippedReasons,
   };
+}
+
+/** Reasons that hold new tasks and auto-scans while cross-reviews continue. */
+function newWorkPauseReasons(options: PlanDispatchOptions): string[] {
+  const memory = options.limits ? memoryStopReason(options.limits, options.availableMemoryMB) : null;
+  return [options.pace === 'conserve' ? CONSERVE_PACE_REASON : null, memory]
+    .filter((reason): reason is string => reason !== null);
 }
 
 function assignTasks(tasks: readonly TaskRecord[], state: PlanningState, limit: number): PlannedAssignment[] {

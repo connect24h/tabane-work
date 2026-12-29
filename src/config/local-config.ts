@@ -50,12 +50,13 @@ const DEFAULT_BOARD_LINK_LABELS: Readonly<Record<Lang, string>> = {
   ja: '← 使用量ダッシュボード (tabane)',
 };
 
-/** Backlog and disk limits that pause new work; 0 or a negative value turns a limit off. */
+/** Backlog, disk and memory limits that pause new work; 0 or a negative value turns a limit off. */
 export interface WorkLimits {
   readonly maxProposedPerProject: number;
   readonly maxProposedTotal: number;
   readonly maxReviewWaitingPerProject: number;
   readonly minFreeDiskGB: number;
+  readonly minFreeMemoryMB: number;
 }
 
 export const DEFAULT_WORK_LIMITS: WorkLimits = {
@@ -63,6 +64,7 @@ export const DEFAULT_WORK_LIMITS: WorkLimits = {
   maxProposedTotal: 20,
   maxReviewWaitingPerProject: 3,
   minFreeDiskGB: 15,
+  minFreeMemoryMB: 1024,
 };
 
 const limitsSchema = z.strictObject({
@@ -70,6 +72,7 @@ const limitsSchema = z.strictObject({
   maxProposedTotal: z.number().int().optional(),
   maxReviewWaitingPerProject: z.number().int().optional(),
   minFreeDiskGB: z.number().finite().optional(),
+  minFreeMemoryMB: z.number().finite().optional(),
 });
 
 function resolveLimits(raw: z.infer<typeof limitsSchema> | undefined): WorkLimits {
@@ -79,6 +82,7 @@ function resolveLimits(raw: z.infer<typeof limitsSchema> | undefined): WorkLimit
     maxProposedTotal: pick('maxProposedTotal'),
     maxReviewWaitingPerProject: pick('maxReviewWaitingPerProject'),
     minFreeDiskGB: pick('minFreeDiskGB'),
+    minFreeMemoryMB: pick('minFreeMemoryMB'),
   };
 }
 

@@ -238,9 +238,12 @@ Markdown では0件や対象データのない指標を「該当なし」、容�
   - `minFreeDiskGB`（既定 `15`、1 GB = 1024³ バイト）は、checkout の作成先の空き容量が一箇所でも下限未満か、`statfs` で測定できなければ、新規着手、自動スキャン、相互レビューをすべて止めます。
     測定先は `PARDEV_HOME`（既定は `~/.local/state/pardev`）と、`PARDEV_BIN` の設定時に各有効プロジェクトのリポジトリと同じ親ディレクトリに置く `.pardev-wt/<リポジトリ名>` です。
     測定先が存在しない場合は、存在する最も近い親を測ります。
+  - `minFreeMemoryMB`（既定 `1024`）は、`/proc/meminfo` の `MemAvailable` がこの値（MB）を下回る間、新しいタスクの着手と自動スキャンを止めます。
+    実行中の作業は止めず、相互レビューは引き続き起動します。Linux 以外と、`/proc/meminfo` を読めない場合は適用しません。
 
-  止めた理由は `dispatch --dry-run` とボードの上部に出ます。
-  `tabane-work limits --json` は上限値、現在の件数、停止項目、`current.disks` に各測定先の容量を返します。
+  止めた理由は `dispatch --dry-run`、`tabane-work limits`、ボードの上部に出ます。
+  `tabane-work limits --json` は上限値、現在の件数、停止項目、`current.disks` に各測定先の容量、`current.availableMemoryMB` に空きメモリ（不明なら `null`）を返します。
+  空きメモリによる停止は `scope: "new-work"` で、`acceptingProposals` は変えません。
   外部の取り込みスクリプトは、`acceptingProposals` で全体の提案件数と空き容量の制限を確認し、`acceptingProposalsByProject[projectId]` で取り込み先の制限も確認します。
   `stopped` を直接読む場合は、`scope: "all"` に加え、`scope: "auto-scan"` かつ `project` が `null`（全体）か取り込み先のプロジェクトIDの項目を確認します。
   上限で提案を却下したり、既存のタスクの状態を変えたりはしません。

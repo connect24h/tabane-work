@@ -99,6 +99,7 @@ describe('tabane-work CLI', () => {
       now: () => new Date('2026-12-05T02:36:00.000Z'),
       isInteractive: false,
       measureDisk: (path) => ({ path, freeBytes: 100 * 1024 ** 3 }),
+      readMemory: () => 4096,
       ...runtime,
     });
     return { code, out, err };
@@ -215,6 +216,44 @@ describe('tabane-work CLI', () => {
     expect(readFileSync(htmlPath, 'utf-8')).toMatch(/Stopped by limits[\s\S]*All new work[\s\S]*could not measure free disk space/);
     exec(['board', '-o', htmlPath]);
     expect(readFileSync(htmlPath, 'utf-8')).not.toContain('Stopped by limits');
+  });
+
+  it('shows the low-memory stop in limits, the dispatch dry-run and the board, and nothing when memory is unknown', () => {
+    writeFileSync(join(dir, 'config.json'), JSON.stringify({ interactiveCap: false }));
+    exec(['project', 'add', '--id', 'demo', '--repo', gitRepo()]);
+    exec(['task', 'add', '--project', 'demo', '--title', 'Waits for memory']);
+    const readMemory = () => 800;
+    const reason = 'available memory is 800 MB, below the 1024 MB minimum; new tasks and auto-scan are paused';
+
+    const dryRun = exec(['dispatch', '--dry-run', '--allow-auto-scan'], { readMemory });
+    expect(dryRun.out).toContain('assignments: none');
+    expect(dryRun.out).toContain('autoScan: none');
+    expect(dryRun.out).toContain(reason);
+    const plan = JSON.parse(exec(['dispatch', '--dry-run', '--json'], { readMemory }).out).plan;
+    expect(plan).toMatchObject({ assignments: [], autoScanProjects: [], skippedReasons: [reason] });
+
+    expect(JSON.parse(exec(['limits', '--json'], { readMemory }).out)).toMatchObject({
+      limits: { minFreeMemoryMB: 1024 },
+      current: { availableMemoryMB: 800 },
+      stopped: [{ scope: 'new-work', project: null, reason }],
+      acceptingProposals: true,
+    });
+    const text = exec(['limits'], { readMemory }).out;
+    expect(text).toContain('available memory: 800 MB (minimum 1024)');
+    expect(text).toContain(`stopped new-work: ${reason}`);
+
+    const htmlPath = join(dir, 'work.html');
+    exec(['board', '-o', htmlPath], { readMemory });
+    expect(readFileSync(htmlPath, 'utf-8')).toMatch(/Stopped by limits[\s\S]*New tasks and auto-scan[\s\S]*available memory is 800 MB/);
+
+    const unknown = { readMemory: () => null };
+    expect(JSON.parse(exec(['dispatch', '--dry-run', '--json'], unknown).out).plan.assignments).toHaveLength(1);
+    expect(exec(['limits'], unknown).out).toContain('available memory: unknown MB (minimum 1024)');
+    expect(JSON.parse(exec(['limits', '--json'], unknown).out)).toMatchObject({ current: { availableMemoryMB: null }, stopped: [] });
+
+    writeFileSync(join(dir, 'config.json'), JSON.stringify({ interactiveCap: false, limits: { minFreeMemoryMB: 0 } }));
+    expect(JSON.parse(exec(['dispatch', '--dry-run', '--json'], { readMemory }).out).plan.assignments).toHaveLength(1);
+    expect(exec(['limits'], { readMemory }).out).toContain('available memory: 800 MB (minimum off)');
   });
 
   it('should output JSON budget with recommended worker', () => {
@@ -595,6 +634,7 @@ describe('tabane-work CLI', () => {
     let err = '';
     const server = startServe(['--port', String(port)], {
       stdout: { write: () => {} }, stderr: { write: (s) => { err += s; } }, dbPath, readStatus: () => MOCK_STATUS,
+      readMemory: () => 4096,
     });
     try {
       await new Promise<void>((resolve) => server.once('listening', resolve));

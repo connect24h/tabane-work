@@ -134,7 +134,9 @@ const MESSAGES: Readonly<Record<Lang, BoardMessages>> = {
     projectHeaders: ['Project', 'Status', 'Priority', 'Concurrency', 'Running', 'Ready', 'Review', 'Proposed'],
     noProjects: 'No projects registered',
     limitsHeading: 'Stopped by limits',
-    limitScopes: { all: 'All new work', 'auto-scan': 'Auto-scan', implement: 'New implementations' },
+    limitScopes: {
+      all: 'All new work', 'new-work': 'New tasks and auto-scan', 'auto-scan': 'Auto-scan', implement: 'New implementations',
+    },
     oldestWaiting: (age) => `oldest ${age}`,
     lastTaskStarted: (time, age) => `Last task started: ${time} (${age} ago)`,
     resultsHeading: 'Results',
@@ -189,7 +191,9 @@ const MESSAGES: Readonly<Record<Lang, BoardMessages>> = {
     projectHeaders: ['プロジェクト', '状態', '優先度', '並列', '実行中', '待機', 'レビュー', '提案'],
     noProjects: 'プロジェクト未登録',
     limitsHeading: '上限で止まっている項目',
-    limitScopes: { all: '新しい作業すべて', 'auto-scan': '自動スキャン', implement: '新しい実装' },
+    limitScopes: {
+      all: '新しい作業すべて', 'new-work': '新しいタスクと自動スキャン', 'auto-scan': '自動スキャン', implement: '新しい実装',
+    },
     oldestWaiting: (age) => `最古 ${age}`,
     lastTaskStarted: (time, age) => `最終着手 ${time} (${age}前)`,
     resultsHeading: '結果',
