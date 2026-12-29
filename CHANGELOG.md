@@ -56,6 +56,8 @@ dispatches coding CLIs (Codex, Claude Code, agy) to separate git worktrees withi
   Unstarted claims are requeued and abandoned running tasks expire.
 - Finished tasks whose worktree is missing fail instead of being reported as done. Sync uses the base
   commit recorded at dispatch.
+- A pending cross-review whose worktree is missing is recorded as a review error at dispatch, so `inbox` lists
+  it under issues instead of the task being skipped on every run.
 - Quiet hours use the configured time zone. Unknown time zones are rejected with a readable error.
 - Invalid or expired quota timestamps are rejected.
 - `project add` refuses a `--repo` that does not exist or is not a Git work tree.

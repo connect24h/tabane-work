@@ -13,6 +13,7 @@ import { WorkDb } from '../store/work-db.ts';
 import { autoApproveProposals, executeDispatchPlan, expireStaleLaunches, planDispatch, parseProposalsFromOutput, parseReviewVerdict, syncRunningTasks } from './dispatcher.ts';
 import { SAFE_GIT_ARGS } from './git-safety.ts';
 
+import { listInbox } from './inbox.ts';
 import type { DiskReading } from './limits.ts';
 import * as localRunner from './local-runner.ts';
 
@@ -525,6 +526,74 @@ it('should schedule reviews on focused/active projects only with an existing wor
   expect(plan.reviewAssignments[0]?.task.id).toBe(ready.id);
   expect(plan.reviewAssignments[0]?.worker).not.toBe('claude');
   expect(plan.skippedReasons).toContainEqual(expect.stringMatching(new RegExp(`#${missing.id}.*worktree`)));
+});
+
+describe('pending review with a missing worktree', () => {
+  const LATER = new Date(NOW.getTime() + 60_000);
+  const plan = (now = NOW) => planDispatch(db, roomyBudget(), { now });
+  const execute = (planned: ReturnType<typeof plan>, now = NOW) =>
+    executeDispatchPlan(db, planned, { orchestrator: 'test', pardevHome: dir, stateDir: dir, now });
+
+  it.each([
+    ['is absent', () => join(dir, 'missing')],
+    ['is not a directory', () => join(dir, 'work.db')],
+    ['was not recorded', () => ''],
+  ])('dispatch lists the task under inbox issues when the worktree %s', (_name, worktree) => {
+    addProject('demo');
+    const task = taskInReview(worktree());
+    expect(listInbox(db.listTasks(), NOW)).toEqual([]);
+
+    expect(execute(plan())).toEqual([]);
+
+    expect(db.getTask(task.id)).toMatchObject({
+      status: 'review', reviewStatus: 'error', reviewNotes: 'implementation worktree is missing', reviewRounds: 0,
+    });
+    expect(listInbox(db.listTasks(), NOW)).toMatchObject([{
+      id: task.id, group: 'issues', reason: 'implementation worktree is missing',
+    }]);
+  });
+
+  it('planning alone, as in a dry run, writes nothing', () => {
+    addProject('demo');
+    const task = taskInReview(join(dir, 'missing'));
+    const before = db.getTask(task.id);
+
+    expect(plan()).toMatchObject({
+      missingWorktreeReviews: [task.id],
+      skippedReasons: [`task #${task.id}: implementation worktree is missing`],
+    });
+    expect(db.getTask(task.id)).toEqual(before);
+    expect(listInbox(db.listTasks(), NOW)).toEqual([]);
+  });
+
+  it('keeps the first waiting time on later dispatches and retries once the worktree is back', () => {
+    addProject('demo');
+    const worktree = join(dir, 'missing');
+    const task = taskInReview(worktree);
+    execute(plan());
+    const recorded = db.getTask(task.id);
+
+    execute(plan(LATER), LATER);
+    expect(db.getTask(task.id)).toEqual(recorded);
+
+    mkdirSync(worktree);
+    expect(plan(LATER).reviewAssignments.map((item) => item.task.id)).toEqual([task.id]);
+  });
+
+  it('leaves an existing worktree and a review claimed after planning unchanged', () => {
+    addProject('demo');
+    const present = taskInReview();
+    const claimed = taskInReview(join(dir, 'missing'));
+    const planned = plan();
+    expect(planned.missingWorktreeReviews).toEqual([claimed.id]);
+    expect(planned.reviewAssignments.map((item) => item.task.id)).toEqual([present.id]);
+
+    db.markReviewRunning(claimed.id, { worker: 'agy', pardevRun: 'other', pardevTask: 'review' }, NOW);
+    execute({ ...planned, reviewAssignments: [], assignments: [], autoScanProjects: [] });
+
+    expect(db.getTask(present.id)).toMatchObject({ reviewStatus: 'pending', reviewNotes: null });
+    expect(db.getTask(claimed.id)).toMatchObject({ reviewStatus: 'running', reviewNotes: null });
+  });
 });
 
 describe('pace', () => {

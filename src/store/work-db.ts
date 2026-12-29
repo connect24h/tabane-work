@@ -954,6 +954,13 @@ export class WorkDb {
     return mapTask(updated);
   }
 
+  /** Records why a pending review cannot start; a review that another process already claimed is left alone. */
+  failPendingReview(id: number, reviewNotes: string, now: Date = new Date()): boolean {
+    return this.db.prepare(`UPDATE tasks SET review_status = 'error', review_notes = ?, updated_at = ?
+      WHERE id = ? AND status = 'review' AND review_status = 'pending'`)
+      .run(reviewNotes, now.toISOString(), id).changes === 1;
+  }
+
   markReviewFinished(
     id: number,
     meta: ReviewFeedback & { readonly reviewStatus: 'passed' | 'needs_fix' | 'error' },

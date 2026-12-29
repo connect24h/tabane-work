@@ -23,6 +23,8 @@ import { prepareSharedDependencies } from './shared-deps.ts';
 import { COMMAND_TIMEOUT_MS } from './verification-environment.ts';
 import { declaresSiblingFileDeps, prepareSiblingFileDeps } from './sibling-file-deps.ts';
 
+export const MISSING_WORKTREE_REASON = 'implementation worktree is missing';
+
 export interface ExecutedTask {
   readonly taskId: number;
   readonly projectId: string;
@@ -70,6 +72,7 @@ export function executeDispatchPlan(db: WorkDb, plan: DispatchPlan, options: Dis
     artifactDir: join(stateDir, 'prompts', runId),
     runId, now,
   };
+  for (const id of plan.missingWorktreeReviews ?? []) db.failPendingReview(id, MISSING_WORKTREE_REASON, now);
   if (plan.reviewAssignments.length + plan.assignments.length + plan.autoScanProjects.length === 0) return [];
   ensurePrivateDirectory(ctx.pardevHome);
   ensurePrivateDirectory(stateDir);

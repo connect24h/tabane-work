@@ -1261,6 +1261,29 @@ describe('tabane-work CLI', () => {
     }
   });
 
+  it('dispatch lists a pending review without a worktree in the inbox, and a dry run does not', () => {
+    exec(['project', 'add', '--id', 'demo', '--repo', gitRepo()]);
+    exec(['task', 'add', '--project', 'demo', '--title', 'Review fixture']);
+    const db = new WorkDb(dbPath);
+    try {
+      const { id } = db.listTasks()[0]!;
+      const running = db.markTaskRunning(id, {
+        worker: 'codex', orchestrator: 'test', pardevRun: 'test', pardevTask: 'task',
+        branch: 'main', worktreePath: join(dir, 'missing-checkout'),
+      });
+      db.markTaskFinished(running, {
+        status: 'review', resultSummary: 'Done', verificationSummary: 'Verified', exitCode: 0, diffStat: '1 file changed',
+      });
+
+      expect(exec(['dispatch', '--dry-run']).out).toContain('implementation worktree is missing');
+      expect(db.getTask(id)).toMatchObject({ reviewStatus: 'pending', reviewNotes: null });
+      expect(exec(['dispatch']).code).toBe(0);
+      expect(exec(['inbox']).out).toContain('implementation worktree is missing');
+    } finally {
+      db.close();
+    }
+  });
+
   it('should support full project, task, dry-run dispatch, and HTML board workflow', () => {
     expect(exec(['project', 'add', '--id', 'demo', '--repo', gitRepo()]).code).toBe(0);
     const low = exec([

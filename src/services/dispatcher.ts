@@ -31,7 +31,7 @@ import {
   totalProposalStopReason,
   type BacklogCounts, type DiskReading,
 } from './limits.ts';
-import { canDispatchReview } from './pardev-dispatch.ts';
+import { canDispatchReview, MISSING_WORKTREE_REASON } from './pardev-dispatch.ts';
 import { verifyWorktree } from './worktree-verification.ts';
 
 export { executeDispatchPlan, type ExecutedTask } from './pardev-dispatch.ts';
@@ -47,6 +47,8 @@ export interface PlannedAssignment {
 export interface DispatchPlan {
   readonly assignments: readonly PlannedAssignment[];
   readonly reviewAssignments: readonly PlannedAssignment[];
+  /** Tasks whose pending review cannot start; executing the plan records the failure, planning never writes. */
+  readonly missingWorktreeReviews?: readonly number[];
   readonly autoScanProjects: readonly string[];
   readonly autoScanWorkers?: Readonly<Record<string, WorkerName>>;
   readonly skippedReasons: readonly string[];
@@ -93,6 +95,7 @@ interface PlanningState {
   readonly runningPerWorker: Map<WorkerName, number>;
   readonly activeImplementations: Map<string, number>;
   readonly skippedReasons: string[];
+  readonly missingWorktreeReviews: number[];
   readonly backlog: BacklogCounts | null;
 }
 
@@ -107,6 +110,7 @@ export function planDispatch(db: WorkDb, budget: BudgetSummary, options: PlanDis
     runningPerWorker: new Map(WORKER_NAMES.map((worker) => [worker, db.countRunningTasksByWorker(worker)])),
     activeImplementations: new Map(),
     skippedReasons: [],
+    missingWorktreeReviews: [],
     backlog: options.limits ? countBacklog(db.listTasks()) : null,
   };
   const stop = budget.mode === 'stop'
@@ -122,7 +126,8 @@ export function planDispatch(db: WorkDb, budget: BudgetSummary, options: PlanDis
   if (paused.length > 0) {
     // Reviews finish work that already ran; new tasks and scans wait for another pace or for memory.
     return {
-      assignments: [], reviewAssignments, autoScanProjects: [], autoScanWorkers: {},
+      assignments: [], reviewAssignments, missingWorktreeReviews: state.missingWorktreeReviews,
+      autoScanProjects: [], autoScanWorkers: {},
       skippedReasons: [...paused, ...state.skippedReasons],
     };
   }
@@ -143,7 +148,7 @@ export function planDispatch(db: WorkDb, budget: BudgetSummary, options: PlanDis
   const assignments = assignTasks(ready, state, remaining);
   const autoScans = assignments.length === 0 ? planAutoScans(state, remaining) : [];
   return {
-    assignments, reviewAssignments,
+    assignments, reviewAssignments, missingWorktreeReviews: state.missingWorktreeReviews,
     autoScanProjects: autoScans.map(([id]) => id),
     autoScanWorkers: Object.fromEntries(autoScans),
     skippedReasons: state.skippedReasons,
@@ -185,7 +190,8 @@ function assignTasks(tasks: readonly TaskRecord[], state: PlanningState, limit: 
       continue;
     }
     if (review && (!task.worktreePath || !statSync(task.worktreePath, { throwIfNoEntry: false })?.isDirectory())) {
-      state.skippedReasons.push(`task #${task.id}: implementation worktree is missing`);
+      state.skippedReasons.push(`task #${task.id}: ${MISSING_WORKTREE_REASON}`);
+      if (task.reviewStatus === 'pending') state.missingWorktreeReviews.push(task.id);
       continue;
     }
 
@@ -540,7 +546,7 @@ function syncFinishedTask(
   } else {
     // Without the checkout, a successful exit cannot be inspected or verified.
     verifyPassed = false;
-    if (deadPid === null && exitCode === 0) verificationSummary = 'implementation worktree is missing';
+    if (deadPid === null && exitCode === 0) verificationSummary = MISSING_WORKTREE_REASON;
   }
 
   if (verifyPassed && task.kind !== 'propose' && project && tree && diffStat.length > 0) {
