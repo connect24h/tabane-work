@@ -210,7 +210,7 @@ describe('site API over HTTP', () => {
   it('(2) keeps an expired task out of both site claims and VPS dispatch', async () => {
     const candidate = task();
     expect((await claim()).task.id).toBe(candidate.id);
-    const other = task();
+    const other = task(50, 'demo', { title: 'Independent fixture' });
     expect(planDispatch(db, budget).assignments).toHaveLength(0);
     now = leaseEnd(11);
 

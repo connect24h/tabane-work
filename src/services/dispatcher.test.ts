@@ -363,8 +363,13 @@ function addProject(id: string, repoPath = join(dir, id)) {
 }
 
 function addTask(projectId: string, worker: WorkerName = 'codex', kind: TaskKind = 'implement') {
+  return namedTask(projectId, 'Implement change', { worker, kind });
+}
+
+function namedTask(projectId: string, title: string, options: { worker?: WorkerName; kind?: TaskKind } = {}) {
+  const { worker = 'codex', kind = 'implement' } = options;
   return db.createTask({
-    projectId, title: 'Implement change', description: 'Original request',
+    projectId, title, description: 'Original request',
     kind, category: 'feature', risk: 'medium', priority: 50,
     proposed: false, preferredWorker: worker, createdBy: 'user',
   }, NOW);
@@ -377,7 +382,7 @@ function finishImplementation(task: ReturnType<WorkDb['markTaskRunning']>) {
 }
 
 function startImplementation(worktreePath: string, worker: WorkerName) {
-  const task = addTask('demo', worker);
+  const task = namedTask('demo', 'Existing change', { worker });
   return db.markTaskRunning(task.id, {
     worker, orchestrator: 'test', pardevRun: 'implementation', pardevTask: `t${task.id}`,
     branch: 'pardev/implementation/task', worktreePath,
@@ -389,6 +394,45 @@ function taskInReview(worktreePath = dir, worker: WorkerName = 'codex') {
 }
 
 const roomyBudget = () => evaluateBudget(ABUNDANT_STATUS, NOW);
+
+it.each(['running', 'review'] as const)('skips a duplicate implementation while the original is in %s', (status) => {
+  addProject('demo');
+  addProject('other');
+  const original = startImplementation(dir, 'codex');
+  if (status === 'review') finishImplementation(original);
+  const duplicate = namedTask('demo', '  EXISTING\t change  ');
+  const distinct = namedTask('demo', 'Existing change for mobile');
+  const other = namedTask('other', 'Existing change');
+  const research = namedTask('demo', 'Existing change', { kind: 'research' });
+
+  const plan = planDispatch(db, roomyBudget(), { now: NOW });
+  expect(plan.assignments.map(({ task }) => task.id)).toEqual([distinct.id, other.id, research.id]);
+  expect(plan.reviewAssignments.map(({ task }) => task.id)).toEqual(status === 'review' ? [original.id] : []);
+  expect(plan.skippedReasons).toContain(`task #${duplicate.id}: duplicate implementation of task #${original.id}`);
+  expect(db.getTask(duplicate.id)?.status).toBe('ready');
+});
+
+it.each([1, 2])('skips duplicate implementations in the same plan with %i slots', (maxDispatch) => {
+  addProject('demo');
+  const first = addTask('demo');
+  const duplicate = namedTask('demo', 'Implement   CHANGE');
+  const next = namedTask('demo', 'Implement another change');
+  const plan = planDispatch(db, roomyBudget(), { now: NOW, maxDispatch });
+
+  expect(plan.assignments.map(({ task }) => task.id)).toEqual([first.id, next.id].slice(0, maxDispatch));
+  expect(plan.skippedReasons).toContain(`task #${duplicate.id}: duplicate implementation of task #${first.id}`);
+});
+
+it('allows approved rework alongside an implementation with the same title', () => {
+  addProject('demo');
+  const rework = taskInReview();
+  db.markReviewRunning(rework.id, { worker: 'claude', pardevRun: 'review', pardevTask: 'r1' }, NOW);
+  db.proposeTaskRework(rework.id, { reviewNotes: 'Fix the boundary' }, NOW);
+  db.approveTask(rework.id, NOW);
+  startImplementation(dir, 'codex');
+  const plan = planDispatch(db, roomyBudget(), { now: NOW });
+  expect(plan.assignments.map(({ task }) => task.id)).toEqual([rework.id]);
+});
 
 it('skips new and rework writing tasks for site-only projects on the VPS', () => {
   addProject('demo');
@@ -1129,7 +1173,7 @@ it('prepares sibling copies in separate external run directories before runner s
   fixtureGit('-C', repo, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'Fixture');
   addProject('demo', repo);
   addTask('demo');
-  addTask('demo');
+  namedTask('demo', 'Implement another change');
   writeFileSync(fake, [
     '#!/usr/bin/env bash', 'set -eu', 'meta="$PARDEV_HOME/$3/$4"', 'mkdir -p "$meta"',
     'worktree="$PARDEV_HOME/$3/checkout-$4"',

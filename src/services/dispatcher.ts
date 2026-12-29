@@ -91,6 +91,7 @@ interface PlanningState {
   readonly projects: ReadonlyMap<string, ProjectRecord>;
   readonly runningPerProject: Map<string, number>;
   readonly runningPerWorker: Map<WorkerName, number>;
+  readonly activeImplementations: Map<string, number>;
   readonly skippedReasons: string[];
   readonly backlog: BacklogCounts | null;
 }
@@ -104,6 +105,7 @@ export function planDispatch(db: WorkDb, budget: BudgetSummary, options: PlanDis
     projects: new Map(projects.map((project) => [project.id, project])),
     runningPerProject: new Map(projects.map(({ id }) => [id, db.countRunningTasksByProject(id)])),
     runningPerWorker: new Map(WORKER_NAMES.map((worker) => [worker, db.countRunningTasksByWorker(worker)])),
+    activeImplementations: new Map(),
     skippedReasons: [],
     backlog: options.limits ? countBacklog(db.listTasks()) : null,
   };
@@ -125,10 +127,16 @@ export function planDispatch(db: WorkDb, budget: BudgetSummary, options: PlanDis
     };
   }
   const remaining = maxDispatch - reviewAssignments.length;
+  const history = db.listTasks();
+  for (const task of history) {
+    if (task.kind === 'implement' && (task.status === 'running' || task.status === 'review')) {
+      state.activeImplementations.set(implementationKey(task), task.id);
+    }
+  }
   const ready = orderReadyTasks({
-    ready: db.listTasks({ status: 'ready' }),
+    ready: history.filter((task) => task.status === 'ready'),
     projects: state.projects,
-    history: db.listTasks(),
+    history,
     activeGoalIds: new Set(db.goals.list().map((goal) => goal.id)),
     now,
   });
@@ -149,6 +157,10 @@ function newWorkPauseReasons(options: PlanDispatchOptions): string[] {
     .filter((reason): reason is string => reason !== null);
 }
 
+function implementationKey(task: TaskRecord): string {
+  return JSON.stringify([task.projectId, task.title.trim().replace(/\s+/g, ' ').toLowerCase()]);
+}
+
 function assignTasks(tasks: readonly TaskRecord[], state: PlanningState, limit: number): PlannedAssignment[] {
   const assignments: PlannedAssignment[] = [];
   for (const task of tasks) {
@@ -156,6 +168,12 @@ function assignTasks(tasks: readonly TaskRecord[], state: PlanningState, limit: 
     const review = task.status === 'review';
     if (!review && project?.siteOnly && !isReadOnlyTaskKind(task.kind)) {
       state.skippedReasons.push(`task #${task.id}: project ${project.id} runs writing work at sites only`);
+      continue;
+    }
+    const key = !review && task.kind === 'implement' ? implementationKey(task) : null;
+    const existing = key !== null && task.reviewRounds === 0 ? state.activeImplementations.get(key) : undefined;
+    if (existing !== undefined) {
+      state.skippedReasons.push(`task #${task.id}: duplicate implementation of task #${existing}`);
       continue;
     }
     if (assignments.length >= limit) continue;
@@ -182,6 +200,7 @@ function assignTasks(tasks: readonly TaskRecord[], state: PlanningState, limit: 
     }
 
     assignments.push({ task, project, worker: picked.worker, reason: picked.reason });
+    if (key !== null) state.activeImplementations.set(key, task.id);
     reserveSlot(state, project.id, picked.worker);
   }
   return assignments;
