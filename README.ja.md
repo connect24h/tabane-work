@@ -131,6 +131,7 @@ tabane-work board
 | `task list` | `--project`、`--status`（`proposed`、`ready`、`running`、`review`、`done`、`rejected`、`failed`） |
 | `task reject <id> [--] <reason>` | タスクを却下します。理由は必須で、省くとコマンドは失敗し、タスクの状態は変わりません。理由がハイフンで始まるときは前に `--` を置きます。理由は以後の自動スキャンにも渡します。 |
 | `task done <id> [--] [summary]` | タスクを完了にします。要約は省略できます。 |
+| `task done <id> --resolved [--] <理由>` | 重複先が完了した場合などに、却下したタスクを完了に変えます。理由は必須で、却下の理由を置き換えます。却下した日時は残ります。 |
 | `results` | プロジェクトごとの結果と待機中のタスクを集計します。`--days N` で既定の7日間を変更し、`--json` で台帳用の JSON を出力します。 |
 | `budget` | `--kind`（既定は `implement`）、`--preferred <worker>`（推奨でそのCLIを優先） |
 | `dispatch` | `--dry-run`、`--max <n>`、`--allow-auto-scan`（始めるタスクがなく残量に余裕があるとき、タスクを提案する読み取り専用のスキャンを実行）、`--orchestrator <label>` |

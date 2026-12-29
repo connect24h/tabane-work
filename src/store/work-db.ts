@@ -814,6 +814,17 @@ export class WorkDb {
     return this.decisionResult(id, updated);
   }
 
+  /** Closes a rejected task as done, for example when the task it duplicated is finished. The decision date is kept. */
+  resolveRejectedTask(id: number, reason: string): TaskRecord {
+    const updated = this.db
+      .prepare("UPDATE tasks SET status = 'done', result_summary = ? WHERE id = ? AND status = 'rejected' RETURNING *")
+      .get(reason, id);
+    if (updated) return mapTask(updated);
+    const task = this.getTask(id);
+    if (!task) throw new Error(`Task not found: ${id}`);
+    throw new Error(`Task #${id} is "${task.status}", not "rejected"`);
+  }
+
   /**
    * Atomically takes a ready task for one launch, so concurrent dispatchers cannot start it twice or exceed the
    * project's concurrency between planning and launch.

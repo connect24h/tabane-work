@@ -128,6 +128,7 @@ Workspace commands (tabane-work):
   site attempt release <attempt-id> [--yes]  Return the task to ready (--yes without a terminal)
   task list|add|propose|approve|reject|done  Manage backlog and auto-discovered proposals
   task done <id> [--] [summary]         Mark a task done (use -- before text starting with a dash)
+  task done <id> --resolved [--] <reason>  Close a rejected task as done, keeping its decision date
   task reject <id> [--] <reason>        Reject a task; the reason is required
   task diff <id>                        Print a task's changes through the trusted worktree checks
   task approve <id> [--yes]             Show the worker prompt, then confirm (--yes without a terminal)
@@ -640,16 +641,22 @@ function handleTask(args: readonly string[], db: WorkDb, { cfg, rt }: ProjectCli
   if (sub === 'diff') return handleTaskDiff(rest, db, rt);
   if (sub === 'link') return handleTaskLink(rest, db, rt);
   if (sub === 'reject' || sub === 'done') {
-    const usage = sub === 'reject' ? 'Usage: task reject <id> [--] <reason>' : 'Usage: task done <id> [--] [summary]';
+    const usage = sub === 'reject' ? 'Usage: task reject <id> [--] <reason>' : 'Usage: task done <id> [--resolved] [--] [summary]';
     const id = parseTaskId(rest.slice(0, 1), usage);
-    const { positionals } = parseArgs({ args: rest.slice(1), options: {}, allowPositionals: true });
+    const { values, positionals } = parseArgs({
+      args: rest.slice(1),
+      options: sub === 'done' ? { resolved: { type: 'boolean' as const } } : {},
+      allowPositionals: true,
+    });
     const text = positionals.join(' ');
+    const resolved = 'resolved' in values && values.resolved === true;
+    if ((sub === 'reject' || resolved) && !text.trim()) throw new Error(`${usage} (a reason is required)`);
     if (sub === 'reject') {
-      if (!text.trim()) throw new Error(`${usage} (a reason is required)`);
       db.rejectTask(id, text.trim());
       rt.stdout.write(`Rejected task #${id}\n`);
     } else {
-      db.markTaskDone(id, text || undefined);
+      if (resolved) db.resolveRejectedTask(id, text.trim());
+      else db.markTaskDone(id, text || undefined);
       rt.stdout.write(`Completed task #${id}\n`);
     }
     return 0;

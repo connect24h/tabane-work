@@ -864,6 +864,28 @@ describe('tabane-work CLI', () => {
     expect(byId.get(3)).toMatchObject({ status: 'done' });
   });
 
+  it('closes a rejected task as done only with --resolved and a reason, keeping the decision date', () => {
+    exec(['project', 'add', '--id', 'demo', '--repo', gitRepo()]);
+    for (const title of ['First', 'Second']) exec(['task', 'propose', '--project', 'demo', '--title', title]);
+    const tasks = () => JSON.parse(exec(['task', 'list', '--json']).out) as { id: number; updatedAt: string }[];
+    exec(['task', 'reject', '1', 'duplicate of #7']);
+    const before = tasks();
+
+    expect(() => exec(['task', 'done', '1', 'fixed by #7'])).toThrow('already "rejected"');
+    for (const reason of [[], ['  '], ['--']]) {
+      expect(() => exec(['task', 'done', '1', '--resolved', ...reason])).toThrow('a reason is required');
+    }
+    expect(() => exec(['task', 'done', '2', '--resolved', 'fixed by #7'])).toThrow('not "rejected"');
+    expect(() => exec(['task', 'done', '99', '--resolved', 'fixed by #7'])).toThrow('Task not found: 99');
+    expect(() => exec(['task', 'reject', '2', '--resolved', 'reason'])).toThrow();
+    expect(tasks()).toEqual(before);
+
+    expect(exec(['task', 'done', '1', '--resolved', 'fixed', 'by', '#7'])).toMatchObject({ code: 0, out: 'Completed task #1\n' });
+    const previous = before.find((task) => task.id === 1)!;
+    expect(tasks().find((task) => task.id === 1)).toEqual({ ...previous, status: 'done', resultSummary: 'fixed by #7' });
+    expect(() => exec(['task', 'done', '1', '--resolved', 'again'])).toThrow('not "rejected"');
+  });
+
   it('registers a new project with the defaults and still requires --repo', () => {
     expect(() => exec(['project', 'add', '--id', 'demo', '--test', 'pnpm test'])).toThrow(/Usage: project add/);
     const res = exec(['project', 'add', '--id', 'demo', '--repo', gitRepo(), '--json']);
