@@ -1244,6 +1244,8 @@ it.each([false, true])('harvests auto-scan proposals only from the current run (
 it('passes active goals to the auto-scan and links proposals to them', () => {
   prepareRepo();
   addProject('other');
+  const rejected = db.rejectTask(addTask('demo').id, 'Already covered', NOW);
+  db.rejectTask(addTask('other').id, 'Unrelated reason', NOW);
   const goal = db.goals.add('demo', { title: 'Cut p95 latency', metric: 'p95 ms', target: 200 }, NOW);
   const otherGoal = db.goals.add('other', { title: 'Other goal', metric: 'count' }, NOW);
   const closed = db.goals.add('demo', { title: 'Closed goal', metric: 'count' }, NOW);
@@ -1257,6 +1259,10 @@ it('passes active goals to the auto-scan and links proposals to them', () => {
     .map((entry) => readFileSync(join(entry.parentPath, entry.name), 'utf8'))
     .find((text) => text.includes('Improvement scan and task proposals (demo)'))!;
   expect(promptText).toContain(`- #${goal.id} Cut p95 latency`);
+  expect(promptText).toContain(`#${rejected.id} rejected Implement change`);
+  expect(promptText).toContain('Already covered');
+  expect(promptText).not.toContain('Unrelated reason');
+  expect(promptText).not.toContain(`#${scan.taskId} ready`);
   expect(promptText).not.toContain('Other goal');
   expect(promptText).not.toContain('Closed goal');
 

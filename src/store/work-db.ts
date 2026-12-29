@@ -27,6 +27,7 @@ export const TASK_STATUSES = [
   'failed',
 ] as const;
 export type TaskStatus = (typeof TASK_STATUSES)[number];
+export type ScanTask = Pick<TaskRecord, 'id' | 'status' | 'title' | 'resultSummary'>;
 
 export type ReviewStatus = 'pending' | 'running' | 'passed' | 'needs_fix' | 'error';
 
@@ -706,6 +707,23 @@ export class WorkDb {
       .prepare(`SELECT * FROM tasks ${where} ORDER BY priority DESC, id ASC ${limit}`)
       .all(...params) as Record<string, unknown>[];
     return rows.map(mapTask);
+  }
+
+  listScanTasks(projectId: string): readonly ScanTask[] {
+    // Rejection sets updated_at but may leave finished_at empty.
+    const rows = this.db.prepare(`
+      WITH recent AS (
+        SELECT id FROM tasks WHERE project_id = ? AND status IN ('done', 'rejected', 'failed')
+        ORDER BY updated_at DESC, id DESC LIMIT 60
+      )
+      SELECT id, status, title, CASE WHEN status = 'rejected' THEN result_summary END AS reason
+      FROM tasks WHERE project_id = ? AND (
+        status IN ('proposed', 'ready', 'running', 'review') OR id IN (SELECT id FROM recent)
+      ) ORDER BY updated_at DESC, id DESC
+    `).all(projectId, projectId);
+    return rows.map((row) => ({
+      id: num(row.id), status: str(row.status) as TaskStatus, title: str(row.title), resultSummary: optStr(row.reason),
+    }));
   }
 
   countRunningTasksByProject(projectId: string): number {

@@ -90,12 +90,15 @@ export function executeDispatchPlan(db: WorkDb, plan: DispatchPlan, options: Dis
     if (!project) continue;
     const worker = plan.autoScanWorkers?.[projectId]
       ?? (options.budget && selectWorker(options.budget, 'propose')?.worker) ?? 'agy';
+    const prompt = buildAutoScanPrompt(project, ctx.lang, {
+      goals: db.goals.list({ projectId }), tasks: db.listScanTasks(projectId),
+    });
     const task = db.createTask({
       projectId, ...autoScanTask(project, ctx.lang),
       kind: 'propose', category: 'docs', risk: 'low', priority: 40, proposed: false,
       preferredWorker: worker, createdBy: options.orchestrator,
     }, now);
-    const launched = tryLaunchImplementation(db, { task, project, worker, prompt: buildAutoScanPrompt(project, ctx.lang, db.goals.list({ projectId })) }, ctx, () => {
+    const launched = tryLaunchImplementation(db, { task, project, worker, prompt }, ctx, () => {
       // Another dispatcher filled the project's slots first; drop this scan instead of queueing it.
       db.rejectTask(task.id, 'auto-scan skipped: project concurrency is full', now);
     });

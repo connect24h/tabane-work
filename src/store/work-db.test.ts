@@ -118,6 +118,32 @@ describe('WorkDb', () => {
     expect(db.getProject('demo')).toMatchObject({ siteOnly: true });
   });
 
+  it('keeps every open task and the 60 most recently updated closed tasks across statuses for a scan', () => {
+    db.upsertProject({
+      id: 'demo', repoPath: '/tmp/demo', defaultBranch: 'main', priority: 50, concurrency: 1,
+      testCommand: null, lintCommand: null, slackChannel: null, quietHours: null,
+      autonomy: DEFAULT_AUTONOMY, enabled: true, sourceManifest: null,
+    });
+    const fixture = new DatabaseSync(join(dir, 'work.db'));
+    const open = ['proposed', 'ready', 'running', 'review'];
+    const closed = ['done', 'failed', 'rejected'] as const;
+    try {
+      const insert = fixture.prepare(`INSERT INTO tasks
+        (project_id, title, description, kind, category, risk, priority, status, created_by, created_at, updated_at)
+        VALUES ('demo', 'Test', '', 'implement', 'test', 'low', 50, ?, 'user', ?, ?)`);
+      const start = new Date('2026-01-01T00:00:00Z');
+      for (const status of open) insert.run(status, start.toISOString(), start.toISOString());
+      for (let i = 61; i > 0; i--) {
+        insert.run(closed[i % 3]!, start.toISOString(), new Date(start.getTime() + i * 1000).toISOString());
+      }
+    } finally {
+      fixture.close();
+    }
+    const tasks = db.listScanTasks('demo');
+    expect(tasks.filter(({ status }) => open.includes(status)).map(({ status }) => status).sort()).toEqual(open.sort());
+    expect(tasks.filter(({ id }) => id > 4).map(({ id }) => id)).toEqual(Array.from({ length: 60 }, (_, i) => i + 5));
+  });
+
   it('should migrate persisted project and task rows on every reopen safely', () => {
     const project = db.upsertProject({
       id: 'demo', repoPath: '/tmp/demo', defaultBranch: 'main', priority: 50, concurrency: 1,

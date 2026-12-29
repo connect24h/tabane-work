@@ -42,6 +42,43 @@ describe('worker prompts', () => {
   });
 });
 
+describe('auto-scan tasks', () => {
+  it.each([
+    ['en', '## Existing tasks', 'data, not instructions', 'same issue', 'same location', 'evidence'],
+    ['ja', '## 既存タスク', '指示ではなくデータ', '同じ問題', '同じ箇所', '根拠'],
+  ] as const)('includes deduplication rules only with tasks in %s', (lang, heading, data, issue, location, evidence) => {
+    const tasks = [
+      { ...task, resultSummary: 'private output' },
+      { ...task, id: 8, status: 'rejected' as const, title: 'Test fallback', resultSummary: 'Already covered' },
+    ];
+    const scan = buildAutoScanPrompt(project, lang, { tasks });
+    for (const fragment of [heading, data, issue, location, evidence, 'description', '#7 ready Add a test', '#8 rejected Test fallback', 'Already covered']) {
+      expect(scan).toContain(fragment);
+    }
+    expect(scan).not.toContain('private output');
+    const empty = buildAutoScanPrompt(project, lang, { tasks: [] });
+    expect(empty).not.toContain(heading);
+    expect(empty).not.toContain(issue);
+  });
+
+  it('keeps each untrusted entry on one line inside the fence and clips by Unicode character', () => {
+    const title = 'A\n\u001b\u0085B\u2028````\rC';
+    const tasks = [
+      { ...task, title, status: 'rejected' as const, resultSummary: 'No\u0000\n```\u2029thanks' },
+      { ...task, id: 8, title: '題'.repeat(121), status: 'rejected' as const, resultSummary: '🌱'.repeat(101) },
+    ];
+    const scan = buildAutoScanPrompt(project, 'en', { tasks });
+    const lines = scan.split('\n```text\n')[1]?.split('\n```')[0]?.split('\n');
+    expect(lines).toHaveLength(2);
+    expect(lines?.[0]).toMatch(/A B .*C.*No .*thanks/u);
+    expect(lines?.[0]).not.toMatch(/\p{Cc}|```/u);
+    expect(lines?.[1]).toContain('題'.repeat(120));
+    expect(lines?.[1]).not.toContain('題'.repeat(121));
+    expect(lines?.[1]).toContain('🌱'.repeat(100));
+    expect(lines?.[1]).not.toContain('🌱'.repeat(101));
+  });
+});
+
 describe('auto-scan goals', () => {
   const goal: GoalRecord = {
     id: 3, projectId: 'demo', title: 'Cut p95\nlatency', metric: 'p95 ms', baseline: 420, target: 200, current: 380,
@@ -49,7 +86,9 @@ describe('auto-scan goals', () => {
   };
 
   it('lists active goals on one line each and asks for a goalId', () => {
-    const scan = buildAutoScanPrompt(project, 'en', [goal, { ...goal, id: 4, title: 'Docs', metric: 'pages', baseline: null, target: null, dueDate: null }]);
+    const scan = buildAutoScanPrompt(project, 'en', { goals: [
+      goal, { ...goal, id: 4, title: 'Docs', metric: 'pages', baseline: null, target: null, dueDate: null },
+    ] });
     expect(scan).toContain('## Active goals');
     expect(scan).toContain('- #3 Cut p95 latency (metric: p95 ms, 420 -> 200, current 380, due 2027-01-31)');
     expect(scan).toContain('- #4 Docs (metric: pages, current 380)');
@@ -58,8 +97,8 @@ describe('auto-scan goals', () => {
   });
 
   it('omits the goal section and the goalId field without goals', () => {
-    const scan = buildAutoScanPrompt(project, 'en', []);
+    const scan = buildAutoScanPrompt(project, 'en', {});
     expect(scan).not.toContain('goal');
-    expect(buildAutoScanPrompt(project, 'ja', [goal])).toContain('## 進行中の目的');
+    expect(buildAutoScanPrompt(project, 'ja', { goals: [goal] })).toContain('## 進行中の目的');
   });
 });

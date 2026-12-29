@@ -83,6 +83,11 @@ Before this change a skipped checkout kept the planned `removeWorktree: true` in
 `goal update <id>` changes these values (`none` clears one), `goal close <id> achieved|dropped` ends the goal, and `goal list` shows active goals (`--status all` for every goal).
 Link a task to an active goal of its project with `task add --goal <id>` or `task link <id> <goal-id|none>`.
 The auto-scan prompt lists the project's active goals. A proposal that names one of them with `goalId` is linked to it; while the project has active goals, a proposal that names none gets 20 points less priority (at least 1) and is still kept.
+
+To reduce duplicate proposals, each auto-scan lists all `proposed`, `ready`, `running` and `review` tasks in the project, plus up to 60 tasks across `done`, `rejected` and `failed`, newest update first.
+Each entry includes the ID, status and title (up to 120 characters). Rejected tasks also include the rejection reason when available (up to 100 characters).
+The prompt tells the worker to treat the list as data, skip the same issue or alternative fixes at the same location, and revisit a rejected task only when the proposal's `description` explains what resolved the reason for rejection.
+
 `tabane-work project allocate <id> --feature 50 --maintenance 30 --cost 20` sets the share of new work by kind, in whole percent adding up to 100 (`--clear` removes it, no options shows it).
 Categories `feature` and `architecture` count as feature work, `cost` as cost reduction and the rest as maintenance. Dispatch compares the starts of the last 7 days with these shares and starts a project's task from the kind furthest below its share first.
 Within a kind, tasks linked to an active goal go first. Projects keep their order by priority, and a project without an allocation or linked tasks is dispatched as before. Imports keep the allocation.
