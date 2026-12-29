@@ -341,7 +341,7 @@ const proposalItemSchema = z.object({
   category: z.enum(TASK_CATEGORIES).default('feature'),
   risk: z.enum(TASK_RISKS).default('medium'),
   priority: z.number().int().min(1).max(100).default(50),
-  // Worker output: a malformed goalId reads as no goal instead of rejecting the whole batch.
+  // Worker output: a malformed goalId reads as no goal instead of rejecting the proposal.
   goalId: z.number().int().positive().optional().catch(undefined),
 });
 
@@ -360,19 +360,40 @@ export interface ParsedProposal {
 /** Points an unlinked proposal loses when its project has active goals. */
 const UNLINKED_PROPOSAL_PENALTY = 20;
 
-export function parseProposalsFromOutput(text: string): readonly ParsedProposal[] {
+const MAX_PROPOSALS_PER_BATCH = 5;
+
+export interface ParsedProposalBatch {
+  readonly proposals: readonly ParsedProposal[];
+  /** Items left out because they failed validation or exceeded the batch limit. */
+  readonly dropped: number;
+}
+
+/** Validates each item on its own. Returns null when the output holds no JSON array, unlike an explicit `[]`. */
+export function parseProposalsFromOutput(text: string): ParsedProposalBatch | null {
   const blocks = [...text.matchAll(/```json\s*([\s\S]*?)```/gi)];
   const candidates = blocks.length > 0 ? blocks.map((m) => m[1] ?? '').reverse() : [text.trim()];
+  let allInvalid: ParsedProposalBatch | null = null;
   for (const raw of candidates) {
-    try {
-      const parsed = JSON.parse(raw);
-      const checked = z.array(proposalItemSchema).max(5).safeParse(parsed);
-      if (checked.success) return checked.data;
-    } catch {
-      continue;
-    }
+    const items = parseJsonArray(raw);
+    if (!items) continue;
+    const proposals = items
+      .flatMap((item) => proposalItemSchema.safeParse(item).data ?? [])
+      .slice(0, MAX_PROPOSALS_PER_BATCH);
+    const batch = { proposals, dropped: items.length - proposals.length };
+    if (proposals.length > 0 || items.length === 0) return batch;
+    // An earlier block may still hold usable proposals.
+    allInvalid ??= batch;
   }
-  return [];
+  return allInvalid;
+}
+
+function parseJsonArray(raw: string): readonly unknown[] | null {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
 }
 
 export interface SyncedTaskResult {
@@ -554,12 +575,13 @@ function syncFinishedTask(
       ? 'done'
       : 'review';
   const finished = db.markTaskFinished(task, () => {
-    const summary = verifyPassed && task.kind === 'propose'
-      ? `registered ${registerProposals(db, task, fullResultText, now)} proposals from scan`
+    const successfulScan = verifyPassed && task.kind === 'propose';
+    const summary = successfulScan
+      ? registerScanOutput(db, task, fullResultText, now)
       : verificationSummary;
     return {
       status: nextStatus,
-      resultSummary: fullResultText.slice(0, 1500) || summary,
+      resultSummary: successfulScan ? summary : fullResultText.slice(0, 1500) || summary,
       verificationSummary: summary,
       verificationOutput,
       exitCode,
@@ -591,8 +613,19 @@ function proposalDescription(item: ParsedProposal, tasks: readonly TaskRecord[])
   ].filter(Boolean).join('\n');
 }
 
-function registerProposals(db: WorkDb, sourceTask: TaskRecord, output: string, now: Date): number {
-  const proposals = parseProposalsFromOutput(output);
+/** Registers a scan's proposals and returns a summary with counts only, never the worker's text. */
+function registerScanOutput(db: WorkDb, sourceTask: TaskRecord, output: string, now: Date): string {
+  const batch = parseProposalsFromOutput(output);
+  if (!batch) return 'registered 0 proposals from scan (output had no parseable JSON array)';
+  const summary = `registered ${registerProposals(db, sourceTask, batch.proposals, now)} proposals from scan`;
+  return batch.dropped > 0
+    ? `${summary} (dropped ${batch.dropped} invalid or over the limit of ${MAX_PROPOSALS_PER_BATCH})`
+    : summary;
+}
+
+function registerProposals(
+  db: WorkDb, sourceTask: TaskRecord, proposals: readonly ParsedProposal[], now: Date,
+): number {
   if (proposals.length === 0) return 0;
   const tasks = [...db.listTasks({ projectId: sourceTask.projectId })];
   const existingTitles = new Set(tasks.filter((task) => task.status !== 'rejected').map((task) => task.title.toLowerCase()));

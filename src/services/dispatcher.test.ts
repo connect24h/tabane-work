@@ -239,11 +239,48 @@ describe('planDispatch', () => {
       '```',
     ].join('\n');
 
-    const proposals = parseProposalsFromOutput(raw);
+    const { proposals, dropped } = parseProposalsFromOutput(raw)!;
     expect(proposals).toHaveLength(2);
+    expect(dropped).toBe(0);
     expect(proposals[0]?.category).toBe('test');
     expect(proposals[0]?.risk).toBe('low');
     expect(proposals[1]?.category).toBe('feature');
+  });
+
+  it.each([
+    ['title over 160 characters', { title: 'x'.repeat(161) }],
+    ['description over 2000 characters', { description: 'x'.repeat(2001) }],
+    ['unknown category', { category: 'unknown' }],
+    ['unknown risk', { risk: 'none' }],
+    ['non-integer priority', { priority: 1.5 }],
+  ])('drops only the invalid item: %s', (_name, override) => {
+    const item = (title: string) => ({ title, category: 'test', risk: 'low' });
+    const batch = parseProposalsFromOutput(JSON.stringify([
+      item('First valid'), { ...item('Invalid item'), ...override }, item('Second valid'),
+    ]));
+    expect(batch?.proposals.map(({ title }) => title)).toEqual(['First valid', 'Second valid']);
+    expect(batch?.dropped).toBe(1);
+  });
+
+  it('keeps at most five valid items and counts the rest as dropped', () => {
+    const titles = Array.from({ length: 6 }, (_, index) => `Proposal ${index}`);
+    const batch = parseProposalsFromOutput(JSON.stringify([null, ...titles.map((title) => ({ title }))]));
+    expect(batch?.proposals.map(({ title }) => title)).toEqual(titles.slice(0, 5));
+    expect(batch?.dropped).toBe(2);
+  });
+
+  it('distinguishes unparseable output from an explicit empty array', () => {
+    expect(parseProposalsFromOutput('[]')).toEqual({ proposals: [], dropped: 0 });
+    for (const text of ['', 'No proposals today.', '{"title":"Not an array"}', '```json\n[{"title":\n```'])
+      expect(parseProposalsFromOutput(text)).toBeNull();
+  });
+
+  it('falls back to an earlier block only when the last one has no valid item', () => {
+    const block = (value: unknown) => '```json\n' + JSON.stringify(value) + '\n```\n';
+    const earlier = block([{ title: 'Earlier proposal' }]);
+    expect(parseProposalsFromOutput(earlier + block(['src/a.ts']))?.proposals).toHaveLength(1);
+    expect(parseProposalsFromOutput(earlier + block([]))).toEqual({ proposals: [], dropped: 0 });
+    expect(parseProposalsFromOutput(block([1, 2, 3]) + block([1]))).toEqual({ proposals: [], dropped: 1 });
   });
 });
 
@@ -1542,6 +1579,35 @@ it('keeps proposal priorities when the project has no active goal', () => {
   // A malformed goalId must not discard the rest of the worker's proposals.
   for (const title of ['Plain proposal', 'String goal proposal', 'Null goal proposal', 'Zero goal proposal'])
     expect(db.listTasks().find((task) => task.title === title)).toMatchObject({ goalId: null, priority: 60 });
+});
+
+it.each([
+  ['mixed batch', JSON.stringify([
+    { title: 'Valid proposal', category: 'test', risk: 'low' },
+    { title: 'Bad risk proposal', category: 'test', risk: 'none' },
+    { title: 'Bad category proposal', category: 'unknown' },
+  ]), ['Valid proposal'], 'registered 1 proposals from scan (dropped 2 invalid or over the limit of 5)'],
+  ['all-invalid batch', JSON.stringify([{ title: 'Bad priority proposal', priority: 1.5 }]), [],
+    'registered 0 proposals from scan (dropped 1 invalid or over the limit of 5)'],
+  ['unparseable output', 'Worker text, not JSON', [],
+    'registered 0 proposals from scan (output had no parseable JSON array)'],
+  ['explicit empty array', '```json\n[]\n```', [], 'registered 0 proposals from scan'],
+])('reports what a scan registered and dropped: %s', (_name, output, titles, summary) => {
+  prepareRepo();
+  const { fake } = fakePardev();
+  const plan = planDispatch(db, roomyBudget(), { now: NOW, allowAutoScan: true, interactiveWorkers: new Set(WORKER_NAMES) });
+  const [scan] = executeDispatchPlan(db, plan, { orchestrator: 'timer', pardevBin: fake, pardevHome: dir, stateDir: dir, now: NOW });
+  const meta = join(dir, scan!.pardevRun, scan!.pardevTask);
+  writeFileSync(join(meta, 'exit'), '0');
+  writeFileSync(join(meta, 'state'), 'done');
+  writeFileSync(join(meta, 'result.md'), output);
+
+  expect(syncRunningTasks(db, { pardevHome: dir, now: NOW })).toEqual([{ taskId: scan!.taskId, status: 'done' }]);
+  expect(db.listTasks({ status: 'proposed' }).map(({ title }) => title)).toEqual(titles);
+  expect(db.getTask(scan!.taskId)).toMatchObject({
+    resultSummary: summary,
+    verificationSummary: summary,
+  });
 });
 
 describe('untrusted worktree git metadata', () => {
