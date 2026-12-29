@@ -67,9 +67,19 @@ describe('site API over HTTP', () => {
     }, NOW);
   }
 
+  function setTask(id: number, column: 'status' | 'review_rounds', value: string | number): void {
+    const raw = new DatabaseSync(path);
+    try {
+      raw.prepare(`UPDATE tasks SET ${column} = ? WHERE id = ?`).run(value, id);
+    } finally {
+      raw.close();
+    }
+  }
+
+  /** Titles are unique by default because a site never claims a duplicate of an active implementation. */
   function task(priority = 50, projectId = 'demo', overrides: Partial<CreateTaskInput> = {}) {
     return db.createTask({
-      projectId, title: 'Fixture', description: 'Details', kind: 'implement', category: 'bugfix',
+      projectId, title: `Fixture ${db.listTasks().length + 1}`, description: 'Details', kind: 'implement', category: 'bugfix',
       risk: 'low', priority, proposed: false, createdBy: 'user', ...overrides,
     }, NOW);
   }
@@ -308,7 +318,7 @@ describe('site API over HTTP', () => {
     await heartbeat(c);
     const reply = await claim(c, { baseRef: 'tw/custom' });
     expect(reply.task).toEqual({
-      id: first.id, projectId: 'demo', title: 'Fixture', description: 'Details',
+      id: first.id, projectId: 'demo', title: first.title, description: 'Details',
       kind: 'implement', category: 'bugfix', risk: 'low', assignedWorker: 'codex',
     });
     expect(reply.attempt.expiresAt).toBe(leaseEnd(10).toISOString());
@@ -583,6 +593,45 @@ describe('site API over HTTP', () => {
     expect((await claim(remote)).task).toMatchObject({ id: available.id, assignedWorker: 'claude' });
     expect(db.getTask(blocked.id)?.status).toBe('ready');
     expect(audit().map(({ action }) => action)).toEqual(['claim_no_quota', 'claim']);
+  });
+
+  it.each(['running', 'review'] as const)('skips a duplicate of an implementation in %s and claims the next candidate', async (status) => {
+    project('demo', { concurrency: 3 });
+    const original = task(50, 'demo', { title: 'Existing change' });
+    const run = { pardevRun: 'run', pardevTask: 'task' };
+    db.claimTask(original.id, { worker: 'claude', orchestrator: 'cli', ...run }, NOW);
+    if (status === 'review') setTask(original.id, 'status', 'review');
+    const duplicate = task(100, 'demo', { title: '  EXISTING\t change  ' });
+    const next = task(10, 'demo', { title: 'Existing change for mobile' });
+
+    expect((await claim()).task.id).toBe(next.id);
+    expect((await post('/v1/claim', {}, b)).status).toBe(204);
+    expect(db.getTask(duplicate.id)?.status).toBe('ready');
+
+    db.markTaskDone(original.id, undefined, NOW);
+    expect((await claim(b)).task.id).toBe(duplicate.id);
+  });
+
+  it('claims rework and other kinds despite a running implementation with the same title', async () => {
+    project('demo', { concurrency: 3 });
+    db.setProjectSiteOnly('demo', true, NOW);
+    const original = task(50, 'demo', { title: 'Existing change' });
+    setTask(original.id, 'status', 'running');
+    const rework = task(100, 'demo', { title: 'Existing change' });
+    setTask(rework.id, 'review_rounds', 1);
+    const verify = task(90, 'demo', { title: 'Existing change', kind: 'verify' });
+
+    expect((await claim()).task.id).toBe(rework.id);
+    expect((await claim(b)).task.id).toBe(verify.id);
+  });
+
+  it('claims a task whose title matches a running implementation in another project', async () => {
+    project('other');
+    const original = task(50, 'other', { title: 'Existing change' });
+    setTask(original.id, 'status', 'running');
+    const candidate = task(50, 'demo', { title: 'Existing change' });
+
+    expect((await claim()).task.id).toBe(candidate.id);
   });
 
   it('follows VPS allocation shortfalls, active goals and priority in that order', async () => {

@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { DEFAULT_WORK_LIMITS } from '../config/local-config.ts';
 import { isInQuietHours, TASK_CATEGORIES, TASK_RISKS } from '../domain/autonomy.ts';
 import { TASK_KINDS, WORKER_NAMES, WRITING_TASK_KINDS, type WorkerName } from '../domain/budget.ts';
-import { orderReadyTasks } from '../services/allocation.ts';
+import { activeImplementations, implementationKey, orderReadyTasks } from '../services/allocation.ts';
 import { siteIdSchema, type SiteRecord } from './sites.ts';
 import type { TaskRecord, WorkDb } from './work-db.ts';
 
@@ -298,9 +298,12 @@ export class SiteAttemptStore {
       const label = site.accounts[worker];
       return label === undefined || operation.policy?.hasQuota(worker, label, now);
     }));
+    const active = activeImplementations(history);
     let skippedForQuota = false;
     for (const task of ready) {
       if (!eligible.has(task.id)) continue;
+      // Rework continues its own implementation, so only first rounds count as duplicates.
+      if (task.kind === 'implement' && task.reviewRounds === 0 && active.has(implementationKey(task))) continue;
       const compatible = workers.filter((worker) => task.preferredWorker === null || task.preferredWorker === worker);
       const worker = compatible.find((worker) => available.has(worker));
       if (worker) return { task, worker, skippedForQuota };

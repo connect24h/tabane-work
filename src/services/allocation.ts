@@ -32,6 +32,18 @@ function bucketShortfalls(allocation: Allocation, counts: BucketCounts): BucketC
   return { feature: shortfall('feature'), maintenance: shortfall('maintenance'), cost: shortfall('cost') };
 }
 
+/** Identifies an implementation by project and normalized title; VPS dispatch and site claims both skip duplicates by it. */
+export function implementationKey(task: TaskRecord): string {
+  return JSON.stringify([task.projectId, task.title.trim().replace(/\s+/g, ' ').toLowerCase()]);
+}
+
+/** Implementations that are running or in review, by key, with the id of the task that holds each key. */
+export function activeImplementations(history: readonly TaskRecord[]): Map<string, number> {
+  return new Map(history
+    .filter((task) => task.kind === 'implement' && (task.status === 'running' || task.status === 'review'))
+    .map((task) => [implementationKey(task), task.id]));
+}
+
 export interface OrderReadyInput {
   readonly ready: readonly TaskRecord[];
   readonly projects: ReadonlyMap<string, ProjectRecord>;

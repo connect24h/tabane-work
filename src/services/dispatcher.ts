@@ -21,7 +21,7 @@ import {
 } from '../domain/budget.ts';
 import type { WorkLimits } from '../config/local-config.ts';
 import { assertPrivateDirectory } from '../store/private-state.ts';
-import { orderReadyTasks } from './allocation.ts';
+import { activeImplementations, implementationKey, orderReadyTasks } from './allocation.ts';
 import type { ProjectRecord, TaskRecord, WorkDb } from '../store/work-db.ts';
 import {
   implementationBase, openTrustedWorktree, readMetadata, readWorktreeDiffStat, type TrustedWorktree,
@@ -133,11 +133,7 @@ export function planDispatch(db: WorkDb, budget: BudgetSummary, options: PlanDis
   }
   const remaining = maxDispatch - reviewAssignments.length;
   const history = db.listTasks();
-  for (const task of history) {
-    if (task.kind === 'implement' && (task.status === 'running' || task.status === 'review')) {
-      state.activeImplementations.set(implementationKey(task), task.id);
-    }
-  }
+  for (const [key, id] of activeImplementations(history)) state.activeImplementations.set(key, id);
   const ready = orderReadyTasks({
     ready: history.filter((task) => task.status === 'ready'),
     projects: state.projects,
@@ -160,10 +156,6 @@ function newWorkPauseReasons(options: PlanDispatchOptions): string[] {
   const memory = options.limits ? memoryStopReason(options.limits, options.availableMemoryMB) : null;
   return [options.pace === 'conserve' ? CONSERVE_PACE_REASON : null, memory]
     .filter((reason): reason is string => reason !== null);
-}
-
-function implementationKey(task: TaskRecord): string {
-  return JSON.stringify([task.projectId, task.title.trim().replace(/\s+/g, ' ').toLowerCase()]);
 }
 
 function assignTasks(tasks: readonly TaskRecord[], state: PlanningState, limit: number): PlannedAssignment[] {

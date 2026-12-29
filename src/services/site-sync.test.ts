@@ -56,7 +56,8 @@ afterEach(() => {
 
 function claimTask() {
   const task = db.createTask({
-    projectId: 'demo', title: 'Change tracked', description: 'Edit the file', kind: 'implement', category: 'bugfix',
+    // Unique, because a site never claims a duplicate of an implementation that is running or in review.
+    projectId: 'demo', title: `Change tracked ${db.listTasks().length + 1}`, description: 'Edit the file', kind: 'implement', category: 'bugfix',
     risk: 'low', priority: 50, proposed: false, createdBy: 'user',
   }, NOW);
   const auth = { id: 'lab', token };
