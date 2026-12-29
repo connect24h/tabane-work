@@ -123,6 +123,8 @@ The autonomy fields `local_commit`, `push_branch`, `open_pr`, `merge_pr`, `deplo
 | `site attempt release <attempt-id>` | Return the task to `ready`. `--yes` skips confirmation and is required without a terminal. |
 | `task add`, `task propose` | `--project` and `--title` (required), `--desc`, `--kind` (default `implement`), `--category` (default `feature`), `--risk` (`low`, `medium` (default) or `high`), `--priority` (default 50), `--worker` (`claude`, `codex`, `agy` or `auto`) |
 | `task list` | `--project`, `--status` (`proposed`, `ready`, `running`, `review`, `done`, `rejected` or `failed`) |
+| `task reject <id> [--] <reason>` | Reject a task. The reason is required. Without one the command fails and the task keeps its status. Put `--` before a reason that starts with a hyphen. The reason is also shown to later auto-scans. |
+| `task done <id> [--] [summary]` | Mark a task as done. The summary is optional. |
 | `results` | Summarize project outcomes and waiting tasks. Use `--days N` to change the 7-day window and `--json` for the ledger format. |
 | `budget` | `--kind` (default `implement`), `--preferred <worker>` to favour that worker in the recommendation |
 | `dispatch` | `--dry-run`, `--max <n>`, `--allow-auto-scan` to run read-only scans that propose tasks when no task starts and quota is spare, `--orchestrator <label>` |

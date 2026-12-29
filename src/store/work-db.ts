@@ -759,27 +759,43 @@ export class WorkDb {
     return mapTask(updated);
   }
 
-  /** With `onlyFrom`, the task is rejected only if it is still in that status when the row is written. */
-  rejectTask(id: number, reason: string, now: Date = new Date(), onlyFrom?: TaskStatus): TaskRecord {
+  private decisionStatus(id: number): TaskStatus {
     const task = this.getTask(id);
     if (!task) throw new Error(`Task not found: ${id}`);
+    if (task.status === 'done' || task.status === 'rejected') {
+      throw new Error(`Task #${id} is already "${task.status}"`);
+    }
+    return task.status;
+  }
+
+  private decisionResult(id: number, updated: Record<string, unknown> | undefined): TaskRecord {
+    if (updated) return mapTask(updated);
+    const task = this.getTask(id);
+    if (!task) throw new Error(`Task not found: ${id}`);
+    throw new Error(`Task #${id} changed status before the decision was saved (current status "${task.status}")`);
+  }
+
+  /** With `onlyFrom`, the task is rejected only if it is still in that status when the row is written. */
+  rejectTask(id: number, reason: string, now: Date = new Date(), onlyFrom?: TaskStatus): TaskRecord {
+    const status = this.decisionStatus(id);
+    if (onlyFrom !== undefined && onlyFrom !== status) {
+      throw new Error(`Task #${id} changed status before it could be rejected (current status "${status}")`);
+    }
     const updated = this.db
       .prepare("UPDATE tasks SET status = 'rejected', result_summary = ?, updated_at = ? WHERE id = ? AND status = ? RETURNING *")
-      .get(reason, now.toISOString(), id, onlyFrom ?? task.status);
-    if (!updated) throw new Error(`Task #${id} changed status before it could be rejected`);
-    return mapTask(updated);
+      .get(reason, now.toISOString(), id, status);
+    return this.decisionResult(id, updated);
   }
 
   markTaskDone(id: number, summary?: string, now: Date = new Date()): TaskRecord {
-    const task = this.getTask(id);
-    if (!task) throw new Error(`Task not found: ${id}`);
+    const status = this.decisionStatus(id);
     const ts = now.toISOString();
-    this.db
-      .prepare(
-        "UPDATE tasks SET status = 'done', result_summary = COALESCE(?, result_summary), finished_at = COALESCE(finished_at, ?), updated_at = ? WHERE id = ?",
-      )
-      .run(summary ?? null, ts, ts, id);
-    return this.getTask(id)!;
+    const updated = this.db.prepare(`
+      UPDATE tasks SET status = 'done', result_summary = COALESCE(?, result_summary),
+        finished_at = COALESCE(finished_at, ?), updated_at = ?
+      WHERE id = ? AND status = ? RETURNING *
+    `).get(summary ?? null, ts, ts, id, status);
+    return this.decisionResult(id, updated);
   }
 
   /**

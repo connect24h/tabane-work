@@ -792,6 +792,59 @@ describe('tabane-work CLI', () => {
     expect(JSON.parse(ok.out)).toMatchObject({ priority: 70 });
   });
 
+  it.each(['done', 'reject'])('validates task %s before writing a decision', (action) => {
+    exec(['project', 'add', '--id', 'demo', '--repo', gitRepo()]);
+    const add = (title: string) => String(JSON.parse(exec(['task', 'add', '--project', 'demo', '--title', title, '--json']).out).id);
+    const first = add('First');
+    const second = add('Second');
+    const list = () => JSON.parse(exec(['task', 'list', '--json']).out);
+    const original = list();
+    for (const id of ['', '0', '01', '1e0', '0x1', '1.5', '-3', ' 1 ', '9007199254740992']) {
+      expect(() => exec(['task', action, id])).toThrow('Usage: task ' + action);
+    }
+    for (const option of ['--json', '--yes', '-x']) {
+      expect(() => exec(['task', action, first, 'note', option])).toThrow();
+    }
+    expect(list()).toEqual(original);
+    exec(['task', action, first, 'multiple', 'words']);
+    exec(['task', action, second, '--', '--help', 'literal']);
+    expect(list()).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: Number(first), resultSummary: 'multiple words' }),
+      expect.objectContaining({ id: Number(second), resultSummary: '--help literal' }),
+    ]));
+    const closed = list();
+    for (const next of ['done', 'reject']) {
+      expect(() => exec(['task', next, first, 'replacement'])).toThrow(action === 'done' ? 'done' : 'rejected');
+    }
+    expect(list()).toEqual(closed);
+  });
+
+  it.each(['diff', 'approve'])('requires a decimal id for task %s', (action) => {
+    expect(() => exec(['task', action, '1e0'])).toThrow('Usage: task ' + action);
+  });
+
+  it('requires a reason for task reject and leaves the task unchanged without one', () => {
+    exec(['project', 'add', '--id', 'demo', '--repo', gitRepo()]);
+    for (const title of ['First', 'Second', 'Third']) exec(['task', 'propose', '--project', 'demo', '--title', title]);
+    const tasks = () => JSON.parse(exec(['task', 'list', '--json']).out) as { id: number; status: string; resultSummary: string }[];
+    const before = tasks();
+    expect(before.map((task) => task.status)).toEqual(['proposed', 'proposed', 'proposed']);
+
+    const usage = 'Usage: task reject <id> [--] <reason> (a reason is required)';
+    for (const reason of [[], [''], ['  ', '\t'], ['\u3000'], ['--'], ['--', ' ']]) {
+      expect(() => exec(['task', 'reject', '1', ...reason])).toThrow(usage);
+    }
+    expect(tasks()).toEqual(before);
+
+    expect(exec(['task', 'reject', '1', 'duplicate', 'of', '#7'])).toMatchObject({ code: 0, out: 'Rejected task #1\n' });
+    expect(exec(['task', 'reject', '2', '--', '--yes', 'is not needed']).code).toBe(0);
+    expect(exec(['task', 'done', '3']).code).toBe(0);
+    const byId = new Map(tasks().map((task) => [task.id, task]));
+    expect(byId.get(1)).toMatchObject({ status: 'rejected', resultSummary: 'duplicate of #7' });
+    expect(byId.get(2)).toMatchObject({ status: 'rejected', resultSummary: '--yes is not needed' });
+    expect(byId.get(3)).toMatchObject({ status: 'done' });
+  });
+
   it('registers a new project with the defaults and still requires --repo', () => {
     expect(() => exec(['project', 'add', '--id', 'demo', '--test', 'pnpm test'])).toThrow(/Usage: project add/);
     const res = exec(['project', 'add', '--id', 'demo', '--repo', gitRepo(), '--json']);

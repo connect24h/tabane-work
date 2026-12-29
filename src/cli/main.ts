@@ -126,6 +126,8 @@ Workspace commands (tabane-work):
   site attempt list [--json]            List site attempts
   site attempt release <attempt-id> [--yes]  Return the task to ready (--yes without a terminal)
   task list|add|propose|approve|reject|done  Manage backlog and auto-discovered proposals
+  task done <id> [--] [summary]         Mark a task done (use -- before text starting with a dash)
+  task reject <id> [--] <reason>        Reject a task; the reason is required
   task diff <id>                        Print a task's changes through the trusted worktree checks
   task approve <id> [--yes]             Show the worker prompt, then confirm (--yes without a terminal)
   task link <id> <goal-id|none>         Link a task to an active goal of its project (task add --goal <id> too)
@@ -361,6 +363,13 @@ function parseIntegerOption(raw: string): number | null {
   return Number.isSafeInteger(parsed) ? parsed : null;
 }
 
+function parseTaskId(args: readonly string[], usage: string): number {
+  const raw = args[0];
+  const id = raw && /^[1-9]\d*$/.test(raw) ? Number(raw) : NaN;
+  if (args.length !== 1 || !Number.isSafeInteger(id)) throw new Error(usage);
+  return id;
+}
+
 function parsePriority(raw: string, command: string): number {
   const parsed = parseIntegerOption(raw);
   if (parsed === null) throw new Error(`Usage: ${command} --priority <integer> (got ${JSON.stringify(raw)})`);
@@ -458,8 +467,7 @@ function confirmOnTerminal(rt: CliRuntime, question: string): boolean {
 
 /** Prints a task's changes; git runs only through the registered admin dir, never the checkout's own .git. */
 function handleTaskDiff(rest: readonly string[], db: WorkDb, rt: CliRuntime): number {
-  const id = Number(rest[0]);
-  if (rest.length !== 1 || !Number.isInteger(id)) throw new Error('Usage: task diff <id>');
+  const id = parseTaskId(rest, 'Usage: task diff <id>');
   const task = db.getTask(id);
   if (!task) throw new Error(`Task not found: ${id}`);
   const project = db.getProject(task.projectId);
@@ -525,8 +533,7 @@ function handleApprove(rest: readonly string[], db: WorkDb, { cfg, rt }: Project
   const { positionals, values } = parseArgs({
     args: [...rest], allowPositionals: true, options: { yes: { type: 'boolean', default: false } },
   });
-  const id = Number(positionals[0]);
-  if (positionals.length !== 1 || !Number.isInteger(id)) throw new Error('Usage: task approve <id> [--yes]');
+  const id = parseTaskId(positionals, 'Usage: task approve <id> [--yes]');
   const task = db.getTask(id);
   if (!task) throw new Error(`Task not found: ${id}`);
   if (awaitsApproval(task)) {
@@ -630,20 +637,19 @@ function handleTask(args: readonly string[], db: WorkDb, { cfg, rt }: ProjectCli
   if (sub === 'approve') return handleApprove(rest, db, { cfg, rt });
   if (sub === 'diff') return handleTaskDiff(rest, db, rt);
   if (sub === 'link') return handleTaskLink(rest, db, rt);
-  if (sub === 'reject') {
-    const id = Number(rest[0]);
-    if (!Number.isInteger(id)) throw new Error('Usage: task reject <id> [reason]');
-    const reason = rest.slice(1).join(' ') || 'rejected by user';
-    const updated = db.rejectTask(id, reason);
-    rt.stdout.write(`Rejected task #${updated.id}\n`);
-    return 0;
-  }
-  if (sub === 'done') {
-    const id = Number(rest[0]);
-    if (!Number.isInteger(id)) throw new Error('Usage: task done <id> [summary]');
-    const summary = rest.slice(1).join(' ') || undefined;
-    const updated = db.markTaskDone(id, summary);
-    rt.stdout.write(`Completed task #${updated.id}\n`);
+  if (sub === 'reject' || sub === 'done') {
+    const usage = sub === 'reject' ? 'Usage: task reject <id> [--] <reason>' : 'Usage: task done <id> [--] [summary]';
+    const id = parseTaskId(rest.slice(0, 1), usage);
+    const { positionals } = parseArgs({ args: rest.slice(1), options: {}, allowPositionals: true });
+    const text = positionals.join(' ');
+    if (sub === 'reject') {
+      if (!text.trim()) throw new Error(`${usage} (a reason is required)`);
+      db.rejectTask(id, text.trim());
+      rt.stdout.write(`Rejected task #${id}\n`);
+    } else {
+      db.markTaskDone(id, text || undefined);
+      rt.stdout.write(`Completed task #${id}\n`);
+    }
     return 0;
   }
   throw new Error(`Unknown task subcommand: ${sub}`);

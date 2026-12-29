@@ -129,6 +129,8 @@ tabane-work board
 | `site attempt release <attempt-id>` | タスクを `ready` に戻します。`--yes` で確認を省略します。非対話時は必須です。 |
 | `task add`、`task propose` | `--project` と `--title`（必須）、`--desc`、`--kind`（既定は `implement`）、`--category`（既定は `feature`）、`--risk`（`low`、`medium`（既定）、`high`）、`--priority`（既定は50）、`--worker`（`claude`、`codex`、`agy`、`auto`） |
 | `task list` | `--project`、`--status`（`proposed`、`ready`、`running`、`review`、`done`、`rejected`、`failed`） |
+| `task reject <id> [--] <reason>` | タスクを却下します。理由は必須で、省くとコマンドは失敗し、タスクの状態は変わりません。理由がハイフンで始まるときは前に `--` を置きます。理由は以後の自動スキャンにも渡します。 |
+| `task done <id> [--] [summary]` | タスクを完了にします。要約は省略できます。 |
 | `results` | プロジェクトごとの結果と待機中のタスクを集計します。`--days N` で既定の7日間を変更し、`--json` で台帳用の JSON を出力します。 |
 | `budget` | `--kind`（既定は `implement`）、`--preferred <worker>`（推奨でそのCLIを優先） |
 | `dispatch` | `--dry-run`、`--max <n>`、`--allow-auto-scan`（始めるタスクがなく残量に余裕があるとき、タスクを提案する読み取り専用のスキャンを実行）、`--orchestrator <label>` |

@@ -243,6 +243,42 @@ describe('WorkDb', () => {
     expect(db.rejectTask(med.id, 'by hand').status).toBe('rejected');
   });
 
+  function readyTask() {
+    db.upsertProject({
+      id: 'demo', repoPath: '/tmp/demo', defaultBranch: 'main', priority: 50, concurrency: 1,
+      testCommand: null, lintCommand: null, slackChannel: null, quietHours: null,
+      autonomy: DEFAULT_AUTONOMY, enabled: true, sourceManifest: null,
+    });
+    return db.createTask({
+      projectId: 'demo', title: 'Fix warning', description: '', kind: 'implement', category: 'lint', risk: 'low',
+      priority: 50, proposed: false, createdBy: 'user',
+    });
+  }
+
+  it.each(['done', 'rejected'] as const)('preserves the first decision when a task is %s', (status) => {
+    const { id } = readyTask();
+    const now = new Date('2026-01-01T00:00:00Z');
+    const original = status === 'done' ? db.markTaskDone(id, 'original', now) : db.rejectTask(id, 'original', now);
+    const error = new RegExp(`Task #${id}.*${status}`);
+    expect(() => db.markTaskDone(id, 'replacement', now)).toThrow(error);
+    expect(() => db.rejectTask(id, 'replacement', now)).toThrow(error);
+    expect(() => db.rejectTask(id, 'replacement', now, status)).toThrow(error);
+    expect(db.getTask(id)).toEqual(original);
+  });
+
+  it.each(['done', 'rejected'] as const)('detects a concurrent decision before writing %s', (status) => {
+    const ready = readyTask();
+    const original = status === 'done' ? db.rejectTask(ready.id, 'original') : db.markTaskDone(ready.id, 'original');
+    const read = vi.spyOn(db, 'getTask').mockReturnValueOnce(ready);
+    try {
+      const decide = () => status === 'done' ? db.markTaskDone(ready.id, 'late') : db.rejectTask(ready.id, 'late');
+      expect(decide).toThrow(new RegExp(`Task #${ready.id}.*${original.status}`));
+    } finally {
+      read.mockRestore();
+    }
+    expect(db.getTask(ready.id)).toEqual(original);
+  });
+
   it('should transition task through claim, review, and done cleanly', () => {
     db.upsertProject({
       id: 'demo',
