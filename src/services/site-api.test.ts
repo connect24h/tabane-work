@@ -484,6 +484,53 @@ describe('site API over HTTP', () => {
     expect(db.getTask(waiting.id)?.status).toBe('ready');
   });
 
+  it.each([
+    ['one millisecond before the focus ends', -1, true],
+    ['the instant the focus ends', 0, false],
+  ] as const)('gates new claims on project focus at %s', async (_label, offset, focused) => {
+    project('focused');
+    const remote = site('site-focus', ['focused', 'demo']);
+    const paused = task(100, 'focused');
+    const other = task(50);
+    const until = leaseEnd(60);
+    db.setProjectFocus('focused', until.toISOString(), NOW);
+    now = new Date(until.getTime() + offset);
+    await heartbeat(remote);
+
+    expect((await claim(remote)).task.id).toBe(focused ? other.id : paused.id);
+    expect(db.getTask(paused.id)?.status).toBe(focused ? 'ready' : 'running');
+  });
+
+  it('returns nothing while every project is focused and assigns work again after unfocus', async () => {
+    project('second');
+    const remote = site('site-focus', ['demo', 'second']);
+    const first = task(100);
+    const second = task(50, 'second');
+    for (const id of ['demo', 'second']) db.setProjectFocus(id, leaseEnd(60).toISOString(), NOW);
+    await heartbeat(remote);
+
+    expect((await post('/v1/claim', {}, remote)).status).toBe(204);
+    expect(audit().at(-1)).toMatchObject({ site_id: remote.id, action: 'claim_empty' });
+    expect([first, second].map(({ id }) => db.getTask(id)?.status)).toEqual(['ready', 'ready']);
+
+    db.setProjectFocus('demo', null, NOW);
+    expect((await claim(remote)).task.id).toBe(first.id);
+  });
+
+  it('resumes an attempt claimed before the focus while refusing new claims', async () => {
+    project('demo', { concurrency: 2 });
+    const first = task();
+    const waiting = task();
+    const original = await claim();
+    db.setProjectFocus('demo', leaseEnd(60).toISOString(), NOW);
+
+    expect(original.task.id).toBe(first.id);
+    expect(await claim()).toEqual(original);
+    expect(audit().at(-1)).toMatchObject({ action: 'claim_resume' });
+    expect((await post('/v1/claim', {}, b)).status).toBe(204);
+    expect(db.getTask(waiting.id)?.status).toBe('ready');
+  });
+
   it('skips non-implementation, rework and tasks incompatible with the site or requesting worker', async () => {
     const research = task(100, 'demo', { kind: 'research' });
     const verify = task(100, 'demo', { kind: 'verify' });

@@ -272,10 +272,12 @@ export class SiteAttemptStore {
     if (workers.length === 0) return { action: 'claim_empty' };
     const projects = new Map(this.work.listProjects().map((project) => [project.id, project]));
     const timeZone = operation.policy?.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
-    // Quiet hours only gate new claims, as in VPS dispatch. A running attempt resumes before this point.
+    // Focus and quiet hours only gate new claims, as in VPS dispatch. A running attempt resumes before this point.
     const open = site.projects.filter((id) => {
       const project = projects.get(id);
-      return project !== undefined && !isInQuietHours(now, project.quietHours, timeZone);
+      if (!project) return false;
+      const focused = project.focusedUntil !== null && Date.parse(project.focusedUntil) > now.getTime();
+      return !focused && !isInQuietHours(now, project.quietHours, timeZone);
     });
     const eligible = new Set(this.db.prepare(`
       SELECT task.id

@@ -141,7 +141,7 @@ Send JSON with `Content-Type: application/json`, `Authorization: Bearer <token>`
 | POST endpoint | JSON body and success response |
 | --- | --- |
 | `/v1/heartbeat` | Optional `freeDiskGb`. Updates the site's last-seen time and extends its running attempts by 10 minutes from receipt. Returns `204`. |
-| `/v1/claim` | Optional `worker` and `baseRef` (default `tw/base/<project>`). Quiet hours block new assignments but allow resuming an active attempt. A different requested worker receives `204`. Returns `200` with the task and attempt, including its ID, generation and expiry, or `204` when no eligible task is available. |
+| `/v1/claim` | Optional `worker` and `baseRef` (default `tw/base/<project>`). Quiet hours and `project focus` block new assignments but allow resuming an active attempt. A different requested worker receives `204`. Returns `200` with the task and attempt, including its ID, generation and expiry, or `204` when no eligible task is available. |
 | `/v1/attempts/<id>/progress` | `generation` and `note`. Records the report time and audits the note. Returns `204`. |
 | `/v1/attempts/<id>/result` | `generation`, `status` (`succeeded` or `failed`), `branch`, `commit` and `summary` (up to 2,000 characters). Stores the result and returns `204`. |
 
