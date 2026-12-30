@@ -143,7 +143,9 @@ export function projectProposalStopReason(limits: WorkLimits, counts: BacklogCou
     : null;
 }
 
-export function reviewWaitingStopReason(limits: WorkLimits, counts: BacklogCounts, projectId: string): string | null {
+export function reviewWaitingStopReason(
+  limits: Pick<WorkLimits, 'maxReviewWaitingPerProject'>, counts: Pick<BacklogCounts, 'reviewByProject'>, projectId: string,
+): string | null {
   const count = counts.reviewByProject.get(projectId) ?? 0;
   return reached(count, limits.maxReviewWaitingPerProject)
     ? `project ${projectId} has ${count} tasks waiting for review (limit ${limits.maxReviewWaitingPerProject})`

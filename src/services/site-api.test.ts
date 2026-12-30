@@ -58,6 +58,7 @@ describe('site API over HTTP', () => {
   let clock: () => Date;
   let windows: TabaneWindow[];
   let minimum: number;
+  let reviewLimit: number | undefined;
 
   function project(id: string, options: { enabled?: boolean; concurrency?: number; quietHours?: QuietHours } = {}): void {
     db.upsertProject({
@@ -180,10 +181,12 @@ describe('site API over HTTP', () => {
     b = site('site-b');
     windows = [window()];
     minimum = 15;
+    reviewLimit = undefined;
     server = createSiteApiServer({
       openDb: () => new WorkDb(path), now: () => clock(),
       readStatus: (): TabaneStatusOutput => ({ windows, failures: [], warning: false }),
       get minFreeDiskGB() { return minimum; },
+      get maxReviewWaitingPerProject() { return reviewLimit; },
       timeZone: 'Asia/Tokyo',
     });
     server.listen(0, '127.0.0.1');
@@ -523,6 +526,62 @@ describe('site API over HTTP', () => {
     const waiting = task();
     const original = await claim();
     db.setProjectFocus('demo', leaseEnd(60).toISOString(), NOW);
+
+    expect(original.task.id).toBe(first.id);
+    expect(await claim()).toEqual(original);
+    expect(audit().at(-1)).toMatchObject({ action: 'claim_resume' });
+    expect((await post('/v1/claim', {}, b)).status).toBe(204);
+    expect(db.getTask(waiting.id)?.status).toBe('ready');
+  });
+
+  function waitForReview(count: number, projectId = 'demo'): number[] {
+    return Array.from({ length: count }, () => {
+      const { id } = task(50, projectId);
+      setTask(id, 'status', 'review');
+      return id;
+    });
+  }
+
+  it.each([
+    ['below the limit', 2, 1, false],
+    ['at the limit', 2, 2, true],
+    ['above the limit', 2, 3, true],
+    ['with the limit off', 0, 5, false],
+    ['below the default limit', undefined, 2, false],
+    ['at the default limit', undefined, 3, true],
+  ] as const)('gates new claims on tasks waiting for review %s', async (_label, limit, waiting, held) => {
+    reviewLimit = limit;
+    project('second');
+    const remote = site('site-backlog', ['demo', 'second']);
+    waitForReview(waiting);
+    const first = task(100);
+    const other = task(10, 'second');
+    await heartbeat(remote);
+
+    expect((await claim(remote)).task.id).toBe(held ? other.id : first.id);
+    expect(db.getTask(first.id)?.status).toBe(held ? 'ready' : 'running');
+  });
+
+  it('returns nothing at the review limit and assigns work again once a review finishes', async () => {
+    reviewLimit = 2;
+    const [reviewed] = waitForReview(2);
+    const ready = task();
+
+    expect((await post('/v1/claim', {})).status).toBe(204);
+    expect(audit().at(-1)).toMatchObject({ site_id: a.id, action: 'claim_empty' });
+    expect(db.getTask(ready.id)?.status).toBe('ready');
+
+    setTask(reviewed!, 'status', 'done');
+    expect((await claim()).task.id).toBe(ready.id);
+  });
+
+  it('resumes an attempt claimed before the review limit was reached while refusing new claims', async () => {
+    reviewLimit = 1;
+    project('demo', { concurrency: 2 });
+    const first = task();
+    const waiting = task();
+    const original = await claim();
+    waitForReview(1);
 
     expect(original.task.id).toBe(first.id);
     expect(await claim()).toEqual(original);

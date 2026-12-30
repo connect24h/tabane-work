@@ -44,6 +44,7 @@ interface SiteApiOptions {
   readonly log?: (line: string) => void;
   readonly readStatus?: () => TabaneStatusOutput;
   readonly minFreeDiskGB?: number;
+  readonly maxReviewWaitingPerProject?: number | undefined;
   readonly timeZone?: string;
   readonly pace?: Pace;
   readonly quotaSource?: QuotaSource;
@@ -157,6 +158,7 @@ function claimPolicy(site: SiteRecord | null, options: SiteApiOptions, requested
   const policy = budgetPolicyForPace(options.pace ?? 'normal');
   return {
     minFreeDiskGB: options.minFreeDiskGB ?? DEFAULT_WORK_LIMITS.minFreeDiskGB,
+    maxReviewWaitingPerProject: options.maxReviewWaitingPerProject ?? DEFAULT_WORK_LIMITS.maxReviewWaitingPerProject,
     timeZone: options.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone,
     // Each worker/label binds to the same account across sites. Budget blocks without an active
     // 7d or 5h observation, or at either window's hard stop. Pacing slack doesn't gate claims.

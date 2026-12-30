@@ -5,6 +5,7 @@ import { DEFAULT_WORK_LIMITS } from '../config/local-config.ts';
 import { isInQuietHours, TASK_CATEGORIES, TASK_RISKS } from '../domain/autonomy.ts';
 import { TASK_KINDS, WORKER_NAMES, WRITING_TASK_KINDS, type WorkerName } from '../domain/budget.ts';
 import { activeImplementations, implementationKey, orderReadyTasks } from '../services/allocation.ts';
+import { countBacklog, reviewWaitingStopReason } from '../services/limits.ts';
 import { siteIdSchema, type SiteRecord } from './sites.ts';
 import type { TaskRecord, WorkDb } from './work-db.ts';
 
@@ -87,6 +88,8 @@ export type SiteClaim = z.infer<typeof siteClaimReplySchema>;
 
 export interface SiteClaimPolicy {
   readonly minFreeDiskGB: number;
+  /** Tasks in review at which a project gets no new claims; 0 turns the limit off. */
+  readonly maxReviewWaitingPerProject: number;
   /** IANA time zone used to evaluate project quiet hours. */
   readonly timeZone: string;
   readonly hasQuota: (worker: WorkerName, label: string, now: Date) => boolean;
@@ -301,9 +304,11 @@ export class SiteAttemptStore {
       return label === undefined || operation.policy?.hasQuota(worker, label, now);
     }));
     const active = activeImplementations(history);
+    const limits = operation.policy ?? DEFAULT_WORK_LIMITS;
+    const backlog = countBacklog(history);
     let skippedForQuota = false;
     for (const task of ready) {
-      if (!eligible.has(task.id)) continue;
+      if (!eligible.has(task.id) || reviewWaitingStopReason(limits, backlog, task.projectId)) continue;
       // Rework continues its own implementation, so only first rounds count as duplicates.
       if (task.kind === 'implement' && task.reviewRounds === 0 && active.has(implementationKey(task))) continue;
       const compatible = workers.filter((worker) => task.preferredWorker === null || task.preferredWorker === worker);

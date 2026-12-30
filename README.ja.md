@@ -147,7 +147,7 @@ tabane-work board
 | POST エンドポイント | JSON 本文と成功時の応答 |
 | --- | --- |
 | `/v1/heartbeat` | 任意の `freeDiskGb`。拠点の最終通信時刻を更新し、実行中の試行の期限を受信時刻から10分後に設定します。`204` を返します。 |
-| `/v1/claim` | 任意の `worker` と `baseRef` を指定できます。`baseRef` の既定値は `tw/base/<project>` です。休止時間中と `project focus` の期間中は新しい割り当てを止めますが、実行中の試行は再取得できます。担当と異なる `worker` を指定すると `204` を返します。タスクと試行の ID・世代・期限を含む `200` を返します。取得できるタスクがなければ `204` を返します。 |
+| `/v1/claim` | 任意の `worker` と `baseRef` を指定できます。`baseRef` の既定値は `tw/base/<project>` です。休止時間中、`project focus` の期間中、`maxReviewWaitingPerProject` の上限到達中は新しい割り当てを止めますが、実行中の試行は再取得できます。担当と異なる `worker` を指定すると `204` を返します。タスクと試行の ID・世代・期限を含む `200` を返します。取得できるタスクがなければ `204` を返します。 |
 | `/v1/attempts/<id>/progress` | `generation` と `note`。報告時刻を更新し、監査ログにメモを記録します。`204` を返します。 |
 | `/v1/attempts/<id>/result` | `generation`、`status`（`succeeded` または `failed`）、`branch`、`commit`、`summary`（最大2,000字）。結果を保存し、`204` を返します。 |
 
@@ -243,7 +243,7 @@ Markdown では0件や対象データのない指標を「該当なし」、容�
 - `limits`：提案やレビューの滞留、空き容量が上限に達したら、`dispatch` は新しい作業を始めません。省略した項目は既定値を使い、`0` か負の値はその上限を使わないことを表します。
   - `maxProposedPerProject`（既定 `5`）：承認待ちの提案がこの件数以上あるプロジェクトは、自動スキャンしません。
   - `maxProposedTotal`（既定 `20`）：全体の承認待ちの提案がこの件数以上なら、自動スキャンをすべて止めます。
-  - `maxReviewWaitingPerProject`（既定 `3`）は、`review` のタスクがこの件数以上あるプロジェクトの `implement`、`verify`、`design` の着手を止めます。
+  - `maxReviewWaitingPerProject`（既定 `3`）は、`review` のタスクがこの件数以上あるプロジェクトの `implement`、`verify`、`design` の着手を止めます。サイトへの新しい割り当てにも適用します。変更後は `site serve` を再起動してください。
     読み取り専用のタスクと相互レビューは引き続き起動できます。
   - `minFreeDiskGB`（既定 `15`、1 GB = 1024³ バイト）は、checkout の作成先の空き容量が一箇所でも下限未満か、`statfs` で測定できなければ、新規着手、自動スキャン、相互レビューをすべて止めます。
     測定先は `PARDEV_HOME`（既定は `~/.local/state/pardev`）と、`PARDEV_BIN` の設定時に各有効プロジェクトのリポジトリと同じ親ディレクトリに置く `.pardev-wt/<リポジトリ名>` です。

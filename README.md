@@ -141,7 +141,7 @@ Send JSON with `Content-Type: application/json`, `Authorization: Bearer <token>`
 | POST endpoint | JSON body and success response |
 | --- | --- |
 | `/v1/heartbeat` | Optional `freeDiskGb`. Updates the site's last-seen time and extends its running attempts by 10 minutes from receipt. Returns `204`. |
-| `/v1/claim` | Optional `worker` and `baseRef` (default `tw/base/<project>`). Quiet hours and `project focus` block new assignments but allow resuming an active attempt. A different requested worker receives `204`. Returns `200` with the task and attempt, including its ID, generation and expiry, or `204` when no eligible task is available. |
+| `/v1/claim` | Optional `worker` and `baseRef` (default `tw/base/<project>`). Quiet hours, `project focus` and the `maxReviewWaitingPerProject` limit block new assignments but allow resuming an active attempt. A different requested worker receives `204`. Returns `200` with the task and attempt, including its ID, generation and expiry, or `204` when no eligible task is available. |
 | `/v1/attempts/<id>/progress` | `generation` and `note`. Records the report time and audits the note. Returns `204`. |
 | `/v1/attempts/<id>/result` | `generation`, `status` (`succeeded` or `failed`), `branch`, `commit` and `summary` (up to 2,000 characters). Stores the result and returns `204`. |
 
@@ -249,7 +249,7 @@ Use the [example config](examples/config.example.json) in `~/.config/tabane-work
 - `limits`: when the backlog or the disk reaches a limit, dispatch stops starting new work. Omitted keys use the defaults, and `0` or a negative value turns a limit off.
   - `maxProposedPerProject` (default `5`): no auto-scan of a project with this many proposals awaiting approval.
   - `maxProposedTotal` (default `20`): no auto-scan at all with this many proposals awaiting approval across projects.
-  - `maxReviewWaitingPerProject` (default `3`) pauses `implement`, `verify` and `design` tasks in a project with this many tasks in `review`. Read-only tasks and cross-reviews can still start.
+  - `maxReviewWaitingPerProject` (default `3`) pauses `implement`, `verify` and `design` tasks in a project with this many tasks in `review`. Read-only tasks and cross-reviews can still start. The limit also applies to new site assignments; restart `site serve` after changing it.
   - `minFreeDiskGB` (default `15`, 1 GB = 1024³ bytes) stops all new work, including auto-scans and cross-reviews, if any checkout location has less free space or cannot be measured with `statfs`.
     Dispatch checks `PARDEV_HOME` (default `~/.local/state/pardev`) and, with `PARDEV_BIN`, each enabled project's sibling `.pardev-wt/<repo-name>` location.
     For a missing directory, it measures the nearest existing parent.
