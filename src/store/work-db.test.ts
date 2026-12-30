@@ -265,6 +265,32 @@ describe('WorkDb', () => {
     });
   }
 
+  it.each(['claimTask', 'markTaskRunning'] as const)('clears the previous finish on retry via %s', (start) => {
+    const { id } = readyTask();
+    const meta = {
+      worker: 'codex', orchestrator: 'cli', pardevRun: 'run-1', pardevTask: 't1',
+      branch: 'test', worktreePath: '/tmp/wt/t1',
+    } as const;
+    const first = db.markTaskRunning(id, meta, new Date('2026-12-01T01:00:00Z'));
+    const failedAt = new Date('2026-12-01T02:00:00Z');
+    const failed = db.markTaskFinished(first, {
+      status: 'failed', resultSummary: '', verificationSummary: 'tests failed', exitCode: 1, diffStat: '',
+    }, failedAt);
+    expect(failed?.finishedAt).toBe(failedAt.toISOString());
+    db.approveTask(id, new Date('2026-12-01T03:00:00Z'));
+
+    const retry = { ...meta, pardevRun: 'run-2' };
+    const startedAt = new Date('2026-12-01T04:00:00Z');
+    if (start === 'claimTask') {
+      expect(db.claimTask(id, retry, startedAt)).toBe(true);
+    } else {
+      db.markTaskRunning(id, retry, startedAt);
+    }
+    expect(db.getTask(id)).toMatchObject({ status: 'running', startedAt: startedAt.toISOString(), finishedAt: null });
+    const doneAt = new Date('2026-12-01T05:00:00Z');
+    expect(db.markTaskDone(id, 'completed', doneAt).finishedAt).toBe(doneAt.toISOString());
+  });
+
   it.each(['done', 'rejected'] as const)('preserves the first decision when a task is %s', (status) => {
     const { id } = readyTask();
     const now = new Date('2026-01-01T00:00:00Z');

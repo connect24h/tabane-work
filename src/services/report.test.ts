@@ -160,6 +160,27 @@ describe('weekly report', () => {
     expect(markdown).toContain('- #8（alpha） 2026-11-11');
   });
 
+  it('measures only the retry when a running task is manually completed', () => {
+    insertTask(db, { id: 1, status: 'failed', created: at('12-05'), started: at('12-06'),
+      finished: at('12-06', 1), updated: at('12-06', 1), runs: [at('12-06')] });
+    expect(report().overall.medianExecutionMs).toBe(HOUR);
+
+    const store = new WorkDb(dbPath);
+    try {
+      store.approveTask(1, new Date(at('12-07')));
+      store.markTaskRunning(1, {
+        worker: 'codex', orchestrator: 'cli', pardevRun: 'run-2', pardevTask: 't1',
+        branch: 'test', worktreePath: join(dir, 'runner', 't1'),
+      }, new Date(at('12-08')));
+      expect(report().overall.medianExecutionMs).toBeNull();
+
+      store.markTaskDone(1, 'completed', new Date(at('12-08', 3)));
+      expect(report().overall).toMatchObject({ done: 1, medianExecutionMs: 3 * HOUR, medianReviewWaitMs: 0 });
+    } finally {
+      store.close();
+    }
+  });
+
   it('keeps other failure kinds and masks free-text source values', () => {
     insertTask(db, { id: 1, kind: 'research', status: 'failed', created: at('12-05'),
       finished: at('12-06'), source: 'fixture@example.invalid' });

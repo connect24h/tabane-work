@@ -907,7 +907,7 @@ export class WorkDb {
     try {
       const result = this.db.prepare(`UPDATE tasks SET
           status = 'running', assigned_worker = ?, orchestrator = ?, pardev_run = ?, pardev_task = ?,
-          started_at = ?, updated_at = ?
+          started_at = ?, finished_at = NULL, updated_at = ?
         WHERE id = ? AND status = 'ready'
           AND (SELECT (${PROJECT_SLOT_COUNT_SQL}) < project.concurrency
             AND (project.site_only = 0 OR tasks.kind NOT IN (SELECT value FROM json_each(?)))
@@ -935,7 +935,7 @@ export class WorkDb {
         `UPDATE tasks SET
           status = 'running', assigned_worker = ?, orchestrator = ?,
           pardev_run = ?, pardev_task = ?, branch = ?, worktree_path = ?, base_commit = ?,
-          started_at = ?, updated_at = ?
+          started_at = ?, finished_at = NULL, updated_at = ?
         WHERE id = ? AND (status = 'ready' OR (status = 'running' AND pardev_run = ? AND pardev_task = ?))`,
       )
       .run(
