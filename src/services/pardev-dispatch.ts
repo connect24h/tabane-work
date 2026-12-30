@@ -94,7 +94,7 @@ export function executeDispatchPlan(db: WorkDb, plan: DispatchPlan, options: Dis
     const project = db.getProject(projectId);
     if (!project) continue;
     const worker = plan.autoScanWorkers?.[projectId]
-      ?? (options.budget && selectWorker(options.budget, 'propose')?.worker) ?? 'agy';
+      ?? (options.budget && selectWorker(options.budget, 'propose')?.worker) ?? 'claude';
     const prompt = buildAutoScanPrompt(project, ctx.lang, {
       goals: db.goals.list({ projectId }), tasks: db.listScanTasks(projectId),
     });

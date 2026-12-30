@@ -684,8 +684,9 @@ it('should cap automatic scans at one per interactive worker', () => {
   const plan = planDispatch(db, roomyBudget(), {
     now: NOW, allowAutoScan: true, maxDispatch: 6, interactiveWorkers: new Set(WORKER_NAMES),
   });
-  expect(plan.autoScanProjects).toHaveLength(3);
-  expect(new Set(Object.values(plan.autoScanWorkers ?? {}))).toEqual(new Set(WORKER_NAMES));
+  // agy runs only when a task names it, so it never takes an automatic scan.
+  expect(plan.autoScanProjects).toHaveLength(2);
+  expect(new Set(Object.values(plan.autoScanWorkers ?? {}))).toEqual(new Set(['claude', 'codex']));
 });
 
 describe('planDispatch limits', () => {
@@ -1327,7 +1328,9 @@ it.each([
     const budget = roomyBudget();
     const other = WORKER_NAMES.find((name) => name !== author && name !== worker)!;
     const limited = { ...budget, workers: { ...budget.workers, [other]: { ...budget.workers[other], blocked: true } } };
-    const planned = planDispatch(db, limited, { now: NOW });
+    // Planning never picks agy as a reviewer; the launch path for it is exercised by assigning it here.
+    const plan = planDispatch(db, worker === 'agy' ? budget : limited, { now: NOW });
+    const planned = { ...plan, reviewAssignments: plan.reviewAssignments.map((item) => ({ ...item, worker })) };
     const [review] = executeDispatchPlan(db, planned, options);
     expect(review?.pardevTask).toBe(`r${task.id}-0`);
     const recorded = db.getTask(task.id)!;
@@ -2143,10 +2146,10 @@ it.each([
   try {
     vi.stubEnv('PATH', `${dir}:${process.env.PATH}`);
     vi.stubEnv('AGY_DELEGATE_MODEL', 'claude-inherited');
-    const budget = roomyBudget();
-    const limited = { ...budget, workers: { ...budget.workers, claude: { ...budget.workers.claude, blocked: true } } };
     vi.stubEnv('PARDEV_AGY', cli);
-    executeDispatchPlan(db, planDispatch(db, limited, { now: NOW }), {
+    const plan = planDispatch(db, roomyBudget(), { now: NOW });
+    const planned = { ...plan, reviewAssignments: plan.reviewAssignments.map((item) => ({ ...item, worker: 'agy' as const })) };
+    executeDispatchPlan(db, planned, {
       orchestrator: 'test', pardevBin: fake, pardevHome: dir, stateDir: join(dir, 'state'), now: NOW,
       ...(agyModel === undefined ? {} : { agyModel }),
     });

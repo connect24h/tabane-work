@@ -146,6 +146,10 @@ const CODEX_IMPLEMENT_AFFINITY_WEIGHT = 125;
 // and the Codex affinity weight keeps it behind Codex unless Codex has no room.
 const IMPLEMENT_EXCLUDED_WORKERS: ReadonlySet<WorkerName> = new Set<WorkerName>(['agy']);
 
+// agy is reserved for Japanese-language checks. No task kind marks those, so agy is never picked
+// automatically (reviews, scans, research); it runs only when a task names it as its worker.
+const EXPLICIT_ONLY_WORKERS: ReadonlySet<WorkerName> = new Set<WorkerName>(['agy']);
+
 export function isWorkerEligibleForKind(worker: WorkerName, kind: TaskKind): boolean {
   return kind !== 'implement' || !IMPLEMENT_EXCLUDED_WORKERS.has(worker);
 }
@@ -409,6 +413,7 @@ export function selectWorker(
 ): WorkerSelection | null {
   const candidates = WORKER_NAMES.map((name) => budget.workers[name]).filter(
     (w) => !excludeWorkers?.has(w.worker) && isWorkerEligibleForKind(w.worker, kind) &&
+      (!EXPLICIT_ONLY_WORKERS.has(w.worker) || preferred === w.worker) &&
       !w.blocked && (w.slack > 0 || w.fiveHourUrgency || (w.usedPercent ?? 0) < NEAR_CAP_USED_PERCENT),
   );
   if (candidates.length === 0) return null;

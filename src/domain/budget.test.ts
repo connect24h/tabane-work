@@ -355,7 +355,8 @@ describe('evaluateBudget', () => {
     const budget = evaluateBudget(status, NOW);
 
     expect(budget.workers.agy.fiveHourUrgency).toBe(true);
-    expect(selectWorker(budget, 'research')?.worker).toBe('agy');
+    expect(selectWorker(budget, 'research', 'agy')?.worker).toBe('agy');
+    expect(selectWorker(budget, 'research')?.worker).not.toBe('agy');
   });
 
   it('should prefer Codex for implementation when other CLIs have more slack', () => {
@@ -412,11 +413,13 @@ describe('evaluateBudget', () => {
     });
 
     it.each(['research', 'verify', 'audit', 'review', 'propose'] as const)(
-      'should still route %s to agy when it is the only available worker',
+      'should route %s to agy only when the task names it',
       (kind) => {
         const budget = evaluateBudget(urgentAgyStatus(95, 95), NOW);
 
-        expect(selectWorker(budget, kind)?.worker).toBe('agy');
+        expect(selectWorker(budget, kind)).toBeNull();
+        expect(selectWorker(budget, kind, 'codex')).toBeNull();
+        expect(selectWorker(budget, kind, 'agy')?.worker).toBe('agy');
       },
     );
   });
@@ -424,12 +427,12 @@ describe('evaluateBudget', () => {
 
 it('should choose a cross-reviewer outside the author and unavailable workers', () => {
   const budget = evaluateBudget(sampleStatus(), NOW);
-  for (const author of ['claude', 'codex', 'agy'] as const) {
-    const reviewer = selectCrossReviewer(budget, author);
-    expect(reviewer).not.toBeNull();
-    expect(reviewer?.worker).not.toBe(author);
-  }
-  expect(selectWorker(budget, 'review', 'claude', new Set(['claude', 'codex']))?.worker).toBe('agy');
+  const reviewerOf = (author: 'claude' | 'codex' | 'agy') => selectCrossReviewer(budget, author)?.worker;
+  expect(['claude', 'codex']).toContain(reviewerOf('agy'));
+  expect(reviewerOf('claude')).toBe('codex');
+  expect(reviewerOf('codex')).toBe('claude');
+  expect(selectWorker(budget, 'review', 'claude', new Set(['claude', 'codex']))).toBeNull();
+  expect(selectWorker(budget, 'review', 'agy', new Set(['claude', 'codex']))?.worker).toBe('agy');
   expect(selectWorker(budget, 'review', null, new Set(['claude', 'codex', 'agy']))).toBeNull();
 });
 
