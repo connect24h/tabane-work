@@ -16,6 +16,8 @@ The board contains paths and task data. Serve it only behind access control.
 ## Worker permissions
 
 The built-in runner uses isolated git worktrees and enables supported provider sandbox or restricted modes.
+Codex workers started by the built-in runner ignore user and project `.rules` files and never request approval, so an allowed command such as `npm install` cannot run outside the sandbox.
+Codex implementers run with the experimental `network_proxy` feature: commands can use a loopback of their own, but reach neither the host's local services nor external hosts, except domains your Codex config allows for its proxy. Unix sockets stay blocked. Check this again after upgrading Codex, because `network_access` without the proxy opens the network.
 Worker CLIs inherit environment variables for authentication. Launch tabane-work with an environment appropriate for the selected provider.
 Read-only roles use read-only tool modes. Worktrees isolate Git changes. OS and provider permissions determine access outside the worktree.
 Built-in Git calls disable hooks and filesystem monitors. Use trusted Git configuration, including any configured content filters.

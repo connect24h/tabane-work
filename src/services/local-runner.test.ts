@@ -144,6 +144,37 @@ it('names the Codex model explicitly instead of relying on the Codex config file
   }
 });
 
+it.each([true, false])('keeps user rules and approvals from running Codex commands outside the sandbox (read-only: %s)', (readOnly) => {
+  const args = localWorkerArgs('codex', readOnly);
+  const exec = args.indexOf('exec');
+  expect(args.slice(0, exec)).toEqual(['-c', 'approval_policy="never"']);
+  expect(args.indexOf('--ignore-rules')).toBeGreaterThan(exec);
+});
+
+it.each([true, false])('opens Codex networking only for implementers and only behind its proxy (read-only: %s)', (readOnly) => {
+  const dir = mkdtempSync(join(tmpdir(), 'tabane-work-runner-'));
+  const worktree = join(dir, 'worktree-checkout');
+  const promptPath = join(dir, 'prompt.md');
+  try {
+    mkdirSync(worktree);
+    writeFileSync(promptPath, 'fixture task');
+    writeFileSync(join(dir, 'job.json'), JSON.stringify({ worker: 'codex', worktree, promptPath, readOnly }));
+    writeFileSync(join(dir, 'codex'), `#!/bin/sh\n/bin/cat >"${dir}/input"\nprintf "%s\\n" "$@"`, { mode: 0o700 });
+    vi.stubEnv('PATH', dir);
+    handleLocalWorker(['__tabane-work-run', dir]);
+    const args = readFileSync(join(dir, 'result.md'), 'utf-8').trimEnd().split('\n');
+    const proxied = ['--enable', 'network_proxy', '-c', 'sandbox_workspace_write.network_access=true'];
+    expect(args).toEqual([...(readOnly ? [] : proxied), ...localWorkerArgs('codex', readOnly)]);
+    expect(localWorkerArgs('codex', readOnly).join(' ')).not.toContain('network_access');
+    const input = readFileSync(join(dir, 'input'), 'utf-8');
+    if (readOnly) expect(input).toBe('fixture task');
+    else expect(input).toMatch(/^fixture task\n[^]*env NODE_USE_ENV_PROXY=0 NO_PROXY=(\S+) no_proxy=\1 /);
+  } finally {
+    vi.unstubAllEnvs();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 it('gives the Claude implementer Bash only together with a closed sandbox', () => {
   const reader = localWorkerArgs('claude', true);
   const writer = localWorkerArgs('claude', false);

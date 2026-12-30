@@ -48,6 +48,10 @@ dispatches coding CLIs (Codex, Claude Code, agy) to separate git worktrees withi
   patch, `task diff` or review by writing a `.gitignore` or `info/exclude`. A change that only adds files is
   verified and reviewed instead of being marked done. Inspection fails closed past 1,000 new files, 16 MiB
   of new content, or on a nested Git repository.
+- The built-in runner starts Codex with `--ignore-rules` and `approval_policy="never"`. Commands allowed by the user's `.rules`
+  files used to run outside the sandbox, so `npm install` in a scratch folder could change a `package.json` above
+  the worktree. Tests now run inside the sandbox too, so implementers get a proxied network with its own loopback;
+  external hosts and the host's local services stay unreachable.
 - Verification commands run with an allow-listed environment (`PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`,
   `LANG`, `LC_*`, `TZ`, `TERM`, `TMPDIR` and `CI`), so code the worker modified cannot read tokens from
   tabane-work's environment. `TABANE_WORK_VERIFY_ENV_PASSTHROUGH` adds further names.

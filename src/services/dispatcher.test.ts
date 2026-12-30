@@ -1313,7 +1313,7 @@ it('prepares sibling copies in separate external run directories before runner s
 });
 
 it.each([
-  ['agy', 'codex', ['--ask-for-approval', 'never', '--sandbox', 'read-only']],
+  ['agy', 'codex', ['-c', 'approval_policy="never"', '--ignore-rules', '--sandbox', 'read-only']],
   ['agy', 'claude', ['--restricted', '--permission-mode', 'dontAsk', '--tools', 'Read,Grep,Glob']],
   ['codex', 'agy', ['--mode', 'plan', '--sandbox']],
   ['claude', 'agy', ['--mode', 'plan', '--sandbox']],

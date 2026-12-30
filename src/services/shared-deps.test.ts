@@ -1,5 +1,5 @@
 import {
-  chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync,
+  chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -57,6 +57,18 @@ it('fills once and hardlinks the cache into both checkouts, refreshing used', ()
   expect(prepareSharedDependencies(second)).toEqual([]);
   expect(statSync(used).mtimeMs).toBeGreaterThan(yesterday.getTime());
   expect(inode(second)).toBe(inode(checkout));
+  expect(readFileSync(join(dir, 'calls'), 'utf8')).toBe('ci\n');
+});
+
+// Sandboxed workers can write only inside the checkout, and tools such as Vite create files in node_modules/.vite-temp.
+it('gives each checkout its own node_modules directory instead of a symlink to the cache', () => {
+  prepareSharedDependencies(checkout);
+  const modules = join(checkout, 'node_modules');
+  expect(lstatSync(modules).isDirectory()).toBe(true);
+  mkdirSync(join(modules, '.vite-temp'));
+  const [key] = readdirSync(cache);
+  expect(existsSync(join(cache, key!, 'node_modules/.vite-temp'))).toBe(false);
+  expect(prepareSharedDependencies(project(join(dir, 'second')))).toEqual([]);
   expect(readFileSync(join(dir, 'calls'), 'utf8')).toBe('ci\n');
 });
 

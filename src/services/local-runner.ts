@@ -164,6 +164,24 @@ export function withAgyPromptFile(args: readonly string[], promptPath: string): 
   ];
 }
 
+// `codex exec` ignores a preceding --ask-for-approval, so the policy is set as a config value. With it, no command
+// can be approved to run outside the sandbox.
+export const CODEX_NEVER_APPROVE = ['-c', 'approval_policy="never"'] as const;
+
+// With networking off, the Codex sandbox also refuses shutdown(), so Node cannot pipe data to a child process and
+// many test suites fail or hang. Behind network_proxy, commands get their own loopback, and the proxy refuses every
+// host that the Codex config does not allow. --enable makes Codex stop if it does not know the feature.
+const CODEX_PROXIED_NETWORK = ['--enable', 'network_proxy', '-c', 'sandbox_workspace_write.network_access=true'] as const;
+// Codex empties NO_PROXY and no_proxy (which Node prefers) for every command, so only the command line itself can keep
+// localhost off the proxy. Allowing localhost in the proxy instead would expose the host's local services.
+const CODEX_SANDBOX_NOTE = [
+  '', '',
+  '## Command sandbox',
+  '- Commands have no external network, and Codex stops a command whose request its proxy refuses. Prefix test commands so that localhost requests skip the proxy: `env NODE_USE_ENV_PROXY=0 NO_PROXY=localhost,127.0.0.1,::1 no_proxy=localhost,127.0.0.1,::1 <test command>`.',
+  '- Only this checkout and the temporary directory are writable. Point tests that write elsewhere, such as the state directory, to a temporary directory (for example with `XDG_STATE_HOME`).',
+  '',
+].join('\n');
+
 // Named on every run so a model change in the Codex config file cannot stop the workers.
 const DEFAULT_CODEX_MODEL = 'gpt-6.2-sol';
 
@@ -172,7 +190,9 @@ export function localWorkerArgs(worker: WorkerName, readOnly: boolean, agyModel?
   switch (worker) {
     case 'codex':
       return [
-        '--ask-for-approval', 'never', 'exec', '-m', process.env.CODEX_MODEL || DEFAULT_CODEX_MODEL,
+        ...CODEX_NEVER_APPROVE, 'exec', '-m', process.env.CODEX_MODEL || DEFAULT_CODEX_MODEL,
+        // Commands allowed by the user's .rules files (such as "npm install") would run outside the sandbox.
+        '--ignore-rules',
         '--sandbox', readOnly ? 'read-only' : 'workspace-write', '-',
       ];
     case 'claude':
@@ -204,11 +224,13 @@ export function handleLocalWorker(argv: readonly string[]): boolean {
     const prompt = readFileSync(job.promptPath);
     const baseArgs = localWorkerArgs(job.worker, job.readOnly, job.agyModel);
     const agy = job.worker === 'agy';
-    const args = agy ? withAgyPromptFile(baseArgs, privatePromptCopy(metadata, prompt)) : baseArgs;
+    const codexWriter = job.worker === 'codex' && !job.readOnly;
+    const args = agy ? withAgyPromptFile(baseArgs, privatePromptCopy(metadata, prompt))
+      : [...(codexWriter ? CODEX_PROXIED_NETWORK : []), ...baseArgs];
     const result = spawnSync(resolveExecutable(job.worker), [...args], {
       cwd: job.worktree,
       env: localWorkerEnv(job.worker),
-      input: agy ? '' : prompt,
+      input: agy ? '' : codexWriter ? Buffer.concat([prompt, Buffer.from(CODEX_SANDBOX_NOTE)]) : prompt,
       encoding: 'utf-8',
       stdio: ['pipe', 'pipe', 'ignore'],
       timeout: WORKER_TIMEOUT_MS,

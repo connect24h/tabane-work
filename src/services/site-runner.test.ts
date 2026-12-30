@@ -366,7 +366,7 @@ describe('site runner with the central API', () => {
     }
     vi.stubEnv('TABANE_WORK_SITE_TOKEN', token);
     const expected = worker === 'codex'
-      ? ['--sandbox', 'workspace-write', '--ask-for-approval', 'never']
+      ? ['--sandbox', 'workspace-write', '--ignore-rules', 'approval_policy="never"']
       : ['--restricted', '--strict-mcp-config', '--permission-mode', 'acceptEdits'];
     const fixture = join(dir, 'fixture-worker');
     writeFileSync(fixture, [

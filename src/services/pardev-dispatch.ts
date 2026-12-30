@@ -14,7 +14,7 @@ import {
   implementationBase, latestReviewBase, openTrustedWorktree, readMetadata, readWorktreePatch, resolveBaseCommit,
 } from './pardev-worktree.ts';
 import {
-  CLAUDE_SANDBOX_SETTINGS, claudeWorkerArgs, LOCAL_REVIEW_PATCH, localWorkerEnv, startLocalWorker,
+  CLAUDE_SANDBOX_SETTINGS, claudeWorkerArgs, CODEX_NEVER_APPROVE, LOCAL_REVIEW_PATCH, localWorkerEnv, startLocalWorker,
 } from './local-runner.ts';
 import { ExecutableNotFoundError, resolveExecutable } from './executable.ts';
 import { SAFE_GIT_ARGS } from './git-safety.ts';
@@ -395,7 +395,7 @@ function reviewEnvironment(worker: WorkerName, ctx: LaunchContext, slug: string)
   delete env.PARDEV_AGY_YOLO;
   if (worker === 'codex') {
     env.TABANE_REVIEW_BIN = resolveExecutable(env.PARDEV_CODEX ?? 'codex');
-    env.PARDEV_CODEX_ARGS = '--ask-for-approval never';
+    env.PARDEV_CODEX_ARGS = CODEX_NEVER_APPROVE.join(' ');
     env.PARDEV_CODEX = writeArtifact(ctx, `${slug}-codex`, CODEX_REVIEW, 0o700);
   } else if (worker === 'claude') {
     env.TABANE_REVIEW_BIN = resolveExecutable(env.PARDEV_CLAUDE ?? 'claude');
@@ -418,7 +418,7 @@ const CODEX_REVIEW = [
   'args=()',
   'restricted=0',
   'while (( $# )); do',
-  '  if [[ "$1" == --sandbox ]]; then args+=(--sandbox read-only); restricted=1; shift 2;',
+  '  if [[ "$1" == --sandbox ]]; then args+=(--sandbox read-only --ignore-rules); restricted=1; shift 2;',
   '  else args+=("$1"); shift; fi',
   'done',
   'if [[ "$restricted" == 0 ]]; then echo "pardev did not supply a Codex sandbox flag" >&2; exit 1; fi',
