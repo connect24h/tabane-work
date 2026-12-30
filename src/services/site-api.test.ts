@@ -264,6 +264,23 @@ describe('site API over HTTP', () => {
     ]);
   });
 
+  it.each(['done', 'rejected'] as const)('releases the site slot when a running task is manually marked %s', async (status) => {
+    const candidate = task();
+    const { id, generation, expiresAt } = (await claim()).attempt;
+    const next = task();
+
+    if (status === 'done') db.markTaskDone(candidate.id, 'Closed', now);
+    else db.rejectTask(candidate.id, 'Closed', now);
+
+    now = leaseEnd(1);
+    await heartbeat();
+    expect(db.siteAttempts.list()).toMatchObject([{ id, status: 'released', expiresAt }]);
+    expect((await post(`/v1/attempts/${id}/progress`, { generation, note: 'late' })).status).toBe(409);
+    expect((await post(`/v1/attempts/${id}/result`, { ...result, generation })).status).toBe(409);
+    expect((await claim()).task.id).toBe(next.id);
+    expect(db.getTask(candidate.id)).toMatchObject({ status, resultSummary: 'Closed' });
+  });
+
   it('(4) returns identical 401 responses for invalid, mismatched, paused or missing credentials', async () => {
     db.sites.setStatus(b.id, 'paused', NOW);
     const replies = await Promise.all([

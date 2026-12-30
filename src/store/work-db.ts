@@ -784,11 +784,23 @@ export class WorkDb {
     return task.status;
   }
 
-  private decisionResult(id: number, updated: Record<string, unknown> | undefined): TaskRecord {
-    if (updated) return mapTask(updated);
-    const task = this.getTask(id);
-    if (!task) throw new Error(`Task not found: ${id}`);
-    throw new Error(`Task #${id} changed status before the decision was saved (current status "${task.status}")`);
+  private saveDecision(id: number, update: () => Record<string, unknown> | undefined): TaskRecord {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const updated = update();
+      if (!updated) {
+        const task = this.getTask(id);
+        if (!task) throw new Error(`Task not found: ${id}`);
+        throw new Error(`Task #${id} changed status before the decision was saved (current status "${task.status}")`);
+      }
+      const task = mapTask(updated);
+      this.db.prepare("UPDATE site_attempts SET status = 'released' WHERE task_id = ? AND status = 'running'").run(id);
+      this.db.exec('COMMIT');
+      return task;
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
   }
 
   /** With `onlyFrom`, the task is rejected only if it is still in that status when the row is written. */
@@ -797,21 +809,19 @@ export class WorkDb {
     if (onlyFrom !== undefined && onlyFrom !== status) {
       throw new Error(`Task #${id} changed status before it could be rejected (current status "${status}")`);
     }
-    const updated = this.db
+    return this.saveDecision(id, () => this.db
       .prepare("UPDATE tasks SET status = 'rejected', result_summary = ?, updated_at = ? WHERE id = ? AND status = ? RETURNING *")
-      .get(reason, now.toISOString(), id, status);
-    return this.decisionResult(id, updated);
+      .get(reason, now.toISOString(), id, status));
   }
 
   markTaskDone(id: number, summary?: string, now: Date = new Date()): TaskRecord {
     const status = this.decisionStatus(id);
     const ts = now.toISOString();
-    const updated = this.db.prepare(`
+    return this.saveDecision(id, () => this.db.prepare(`
       UPDATE tasks SET status = 'done', result_summary = COALESCE(?, result_summary),
         finished_at = COALESCE(finished_at, ?), updated_at = ?
       WHERE id = ? AND status = ? RETURNING *
-    `).get(summary ?? null, ts, ts, id, status);
-    return this.decisionResult(id, updated);
+    `).get(summary ?? null, ts, ts, id, status));
   }
 
   /** Closes a rejected task as done, for example when the task it duplicated is finished. The decision date is kept. */
