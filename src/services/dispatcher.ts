@@ -399,6 +399,7 @@ function parseJsonArray(raw: string): readonly unknown[] | null {
 export interface SyncedTaskResult {
   readonly taskId: number;
   readonly status: 'running' | 'review' | 'proposed' | 'done' | 'failed';
+  readonly warning?: string;
   readonly reviewStatus?: 'running' | 'passed' | 'needs_fix' | 'error';
 }
 
@@ -418,7 +419,7 @@ export function syncRunningTasks(
       continue;
     }
     const result: SyncedTaskResult | null = meta.running
-      ? { taskId: task.id, status: 'running' }
+      ? runningTaskResult(task, meta, now)
       : syncFinishedTask(db, task, { ...meta, now });
     if (result) results.push(result);
   }
@@ -445,6 +446,19 @@ export function syncRunningReviews(
 
 const LAUNCH_RECORD_TIMEOUT_MS = 10 * 60_000;
 
+function launchTimedOut(task: TaskRecord, now: Date): boolean {
+  const claimedAt = Date.parse(task.startedAt ?? task.updatedAt);
+  return now.getTime() - claimedAt >= LAUNCH_RECORD_TIMEOUT_MS;
+}
+
+function runningTaskResult(task: TaskRecord, run: RunState, now: Date): SyncedTaskResult {
+  const result = { taskId: task.id, status: 'running' } as const;
+  if (run.state === 'running' && !run.hasValidPid && launchTimedOut(task, now)) {
+    return { ...result, warning: 'worker PID is missing or invalid after 10 minutes' };
+  }
+  return result;
+}
+
 /** Fails running tasks whose dispatcher stopped after claiming them, before the runner recorded a launch. */
 export function expireStaleLaunches(
   db: WorkDb,
@@ -462,14 +476,14 @@ export function expireStaleLaunches(
 
 function failIfUnlaunched(db: WorkDb, task: TaskRecord, metaDir: string, now: Date): boolean {
   if (readMetadata(metaDir, 'state') || readMetadata(metaDir, 'pid')) return false;
-  const claimedAt = Date.parse(task.startedAt ?? task.updatedAt);
-  if (!(now.getTime() - claimedAt >= LAUNCH_RECORD_TIMEOUT_MS)) return false;
+  if (!launchTimedOut(task, now)) return false;
   return db.failClaimedTask(task.id, { pardevRun: task.pardevRun!, pardevTask: task.pardevTask! }, now,
     'worker did not record a launch within 10 minutes of being claimed');
 }
 
 interface RunState {
   readonly metaDir: string;
+  readonly hasValidPid: boolean;
   readonly deadPid: number | null;
   readonly running: boolean;
   readonly state: string;
@@ -477,16 +491,18 @@ interface RunState {
 
 function inspectRun(metaDir: string): RunState {
   const initial = readMetadata(metaDir, 'state');
-  const missingPid = initial === 'running' ? findMissingWorkerPid(metaDir) : null;
+  const pid = initial === 'running' ? workerPidSchema.safeParse(readMetadata(metaDir, 'pid')).data : undefined;
+  const missingPid = pid === undefined ? null : findMissingWorkerPid(pid);
   // The worker may finish between the state read and the PID probe.
   const state = missingPid === null ? initial : readMetadata(metaDir, 'state');
   const deadPid = state === 'running' ? missingPid : null;
-  return { metaDir, deadPid, running: state === '' || (state === 'running' && deadPid === null), state };
+  const running = state === '' || (state === 'running' && deadPid === null);
+  return { metaDir, hasValidPid: pid !== undefined, deadPid, running, state };
 }
 
 function syncReviewTask(db: WorkDb, task: TaskRecord, run: RunState & { readonly now: Date }): SyncedTaskResult | null {
   const { metaDir, deadPid, now, state } = run;
-  const starting = state === '' || (state === 'running' && !workerPidSchema.safeParse(readMetadata(metaDir, 'pid')).success);
+  const starting = state === '' || (state === 'running' && !run.hasValidPid);
   const missingMetadata = starting && now.getTime() - Date.parse(task.updatedAt) >= 60_000;
   if (run.running && !missingMetadata) {
     return { taskId: task.id, status: 'review', reviewStatus: 'running' };
@@ -517,15 +533,12 @@ function reviewFailure(deadPid: number | null, missingMetadata: boolean, exit: s
 
 const workerPidSchema = z.string().regex(/^[1-9]\d*$/).transform(Number).pipe(z.int32().positive());
 
-function findMissingWorkerPid(metaDir: string): number | null {
-  const pid = workerPidSchema.safeParse(readMetadata(metaDir, 'pid'));
-  if (!pid.success) return null;
-
+function findMissingWorkerPid(pid: number): number | null {
   try {
-    process.kill(pid.data, 0);
+    process.kill(pid, 0);
   } catch (error) {
     if (error instanceof Error && 'code' in error) {
-      if (error.code === 'ESRCH') return pid.data;
+      if (error.code === 'ESRCH') return pid;
       if (error.code === 'EPERM') return null;
     }
     throw error;

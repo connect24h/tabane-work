@@ -1259,6 +1259,40 @@ describe('tabane-work CLI', () => {
     }
   });
 
+  it.each([false, true])('warns about an incomplete worker launch after 10 minutes (json=%s)', (json) => {
+    vi.stubEnv('PARDEV_HOME', dir);
+    const meta = join(dir, 'run', 'task');
+    mkdirSync(meta, { recursive: true });
+    writeFileSync(join(meta, 'state'), 'running');
+    exec(['project', 'add', '--id', 'demo', '--repo', gitRepo()]);
+    exec(['task', 'add', '--project', 'demo', '--title', 'Worker fixture']);
+    const db = new WorkDb(dbPath);
+    try {
+      const { id } = db.listTasks()[0]!;
+      const start = new Date('2026-12-05T02:36:00.000Z');
+      db.markTaskRunning(id, {
+        worker: 'codex', orchestrator: 'test', pardevRun: 'run', pardevTask: 'task', branch: 'main', worktreePath: dir,
+      }, start);
+      const args = json ? ['sync', '--json'] : ['sync'];
+      const running = [{ taskId: id, status: 'running' }];
+      const plain = `#${id} -> running\n`;
+      expect(exec(args).out).toBe(json ? JSON.stringify(running, null, 2) + '\n' : plain);
+
+      writeFileSync(join(meta, 'pid'), 'private fixture text');
+      const later = { now: () => new Date(start.getTime() + 11 * 60_000) };
+      const { out } = exec(args, later);
+      const warning = 'worker PID is missing or invalid after 10 minutes';
+      if (json) expect(JSON.parse(out)).toEqual([{ taskId: id, status: 'running', warning }]);
+      else expect(out).toBe(`#${id} -> running (warning: ${warning})\n`);
+      expect(db.getTask(id)?.status).toBe('running');
+
+      writeFileSync(join(meta, 'pid'), String(process.pid));
+      expect(exec(args, later).out).toBe(json ? JSON.stringify(running, null, 2) + '\n' : plain);
+    } finally {
+      db.close();
+    }
+  });
+
   it.each([false, true])('prints only sync statuses (json=%s)', (json) => {
     const reviewDir = join(dir, 'run', 'review');
     mkdirSync(reviewDir, { recursive: true });

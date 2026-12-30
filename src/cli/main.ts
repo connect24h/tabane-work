@@ -745,7 +745,11 @@ function handleSync(args: readonly string[], db: WorkDb, rt: CliRuntime): number
   const text =
     results.length === 0
       ? 'No running tasks.'
-      : results.map((r) => `#${r.taskId} -> ${r.status}${r.reviewStatus ? ` ${r.reviewStatus}` : ''}`).join('\n');
+      : results.map((r) => {
+        const status = r.reviewStatus ? `${r.status} ${r.reviewStatus}` : r.status;
+        const warning = r.warning ? ` (warning: ${r.warning})` : '';
+        return `#${r.taskId} -> ${status}${warning}`;
+      }).join('\n');
   writeOut(rt, results, Boolean(values.json), text);
   return 0;
 }

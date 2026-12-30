@@ -286,6 +286,7 @@ describe('planDispatch', () => {
 
 describe('syncRunningTasks', () => {
   const pid = 12345;
+  const tenMinutesLater = new Date(NOW.getTime() + 10 * 60_000);
   let taskId: number;
   let metaDir: string;
 
@@ -363,9 +364,14 @@ describe('syncRunningTasks', () => {
       if (pidFile !== undefined) writeFileSync(join(metaDir, 'pid'), pidFile);
       const kill = vi.spyOn(process, 'kill').mockReturnValue(true);
 
-      expect(syncRunningTasks(db, { pardevHome: dir, now: NOW })[0]?.status).toBe('running');
+      const beforeTimeout = new Date(tenMinutesLater.getTime() - 1);
+      expect(syncRunningTasks(db, { pardevHome: dir, now: beforeTimeout })).toEqual([{ taskId, status: 'running' }]);
+      expect(syncRunningTasks(db, { pardevHome: dir, now: tenMinutesLater })).toEqual([{
+        taskId, status: 'running', warning: 'worker PID is missing or invalid after 10 minutes',
+      }]);
       expect(kill).not.toHaveBeenCalled();
       expect(db.getTask(taskId)?.status).toBe('running');
+      expect(db.countRunningTasksByProject('proj-a')).toBe(1);
     },
   );
 
@@ -373,7 +379,7 @@ describe('syncRunningTasks', () => {
     writeFileSync(join(metaDir, 'pid'), `${pid}\n`);
     const kill = vi.spyOn(process, 'kill').mockReturnValue(true);
 
-    expect(syncRunningTasks(db, { pardevHome: dir, now: NOW })[0]?.status).toBe('running');
+    expect(syncRunningTasks(db, { pardevHome: dir, now: tenMinutesLater })).toEqual([{ taskId, status: 'running' }]);
     expect(kill).toHaveBeenCalledWith(pid, 0);
     expect(db.getTask(taskId)?.status).toBe('running');
   });
