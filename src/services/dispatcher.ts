@@ -51,6 +51,8 @@ export interface DispatchPlan {
   readonly missingWorktreeReviews?: readonly number[];
   readonly autoScanProjects: readonly string[];
   readonly autoScanWorkers?: Readonly<Record<string, WorkerName>>;
+  /** Last scan time each scan was planned from; a scan starts only if it is unchanged. Missing means never scanned. */
+  readonly autoScanLastScannedAt?: Readonly<Record<string, string | null>>;
   readonly skippedReasons: readonly string[];
 }
 
@@ -146,6 +148,9 @@ export function planDispatch(db: WorkDb, budget: BudgetSummary, options: PlanDis
     assignments, reviewAssignments, missingWorktreeReviews: state.missingWorktreeReviews,
     autoScanProjects: autoScans.map(([id]) => id),
     autoScanWorkers: Object.fromEntries(autoScans),
+    autoScanLastScannedAt: Object.fromEntries(
+      autoScans.map(([id]) => [id, state.projects.get(id)?.lastScannedAt ?? null]),
+    ),
     skippedReasons: state.skippedReasons,
   };
 }
@@ -476,7 +481,7 @@ export function expireStaleLaunches(
 function failIfUnlaunched(db: WorkDb, task: TaskRecord, metaDir: string, now: Date): boolean {
   if (readMetadata(metaDir, 'state') || readMetadata(metaDir, 'pid')) return false;
   if (!launchTimedOut(task, now)) return false;
-  return db.failClaimedTask(task.id, { pardevRun: task.pardevRun!, pardevTask: task.pardevTask! }, now,
+  return db.failUnlaunchedTask(task, { pardevRun: task.pardevRun!, pardevTask: task.pardevTask! }, now,
     'worker did not record a launch within 10 minutes of being claimed');
 }
 

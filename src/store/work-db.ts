@@ -638,10 +638,50 @@ export class WorkDb {
     return mapProject(updated);
   }
 
-  touchProjectScanned(id: string, now: Date = new Date()): void {
+  /**
+   * Atomically takes the project's scan right and queues its scan. Returns null when another dispatcher took the
+   * right after `plannedFrom` was read, or a queued scan still holds it. A queued scan holds the right while
+   * last_scanned_at equals its creation time, and a claimed one while it equals its start time.
+   */
+  createScanTask(input: CreateTaskInput, plannedFrom: string | null, now: Date = new Date()): TaskRecord | null {
+    const ts = now.toISOString();
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const taken = this.db
+        .prepare(`UPDATE projects SET last_scanned_at = ?, updated_at = ? WHERE id = ? AND last_scanned_at IS ?
+          AND NOT EXISTS (SELECT 1 FROM tasks WHERE project_id = projects.id AND kind = 'propose'
+            AND status = 'ready' AND created_at = projects.last_scanned_at)`)
+        .run(ts, ts, input.projectId, plannedFrom).changes === 1;
+      const task = taken ? this.createTask(input, now) : null;
+      this.db.exec('COMMIT');
+      return task;
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  /** Rejects a scan that is still queued and gives its scan right back; a scan someone else started is left alone. */
+  dropQueuedScan(task: TaskRecord, plannedFrom: string | null, now: Date = new Date()): void {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const dropped = this.db
+        .prepare("UPDATE tasks SET status = 'rejected', result_summary = ?, updated_at = ? WHERE id = ? AND status = 'ready'")
+        .run('auto-scan skipped: project concurrency is full', now.toISOString(), task.id).changes === 1;
+      if (dropped) this.moveScanTime(task, { from: task.createdAt, to: plannedFrom }, now);
+      this.db.exec('COMMIT');
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  /** Changes the last scan time only while this task holds the scan right; null makes the project due again. */
+  private moveScanTime(task: TaskRecord, { from, to }: { from: string | null; to: string | null }, now: Date): void {
+    if (task.kind !== 'propose' || from === null) return;
     this.db
-      .prepare('UPDATE projects SET last_scanned_at = ?, updated_at = ? WHERE id = ?')
-      .run(now.toISOString(), now.toISOString(), id);
+      .prepare('UPDATE projects SET last_scanned_at = ?, updated_at = ? WHERE id = ? AND last_scanned_at = ?')
+      .run(to, now.toISOString(), task.projectId, from);
   }
 
   createTask(input: CreateTaskInput, now: Date = new Date()): TaskRecord {
@@ -858,7 +898,8 @@ export class WorkDb {
 
   /**
    * Atomically takes a ready task for one launch, so concurrent dispatchers cannot start it twice or exceed the
-   * project's concurrency between planning and launch.
+   * project's concurrency between planning and launch. A queued scan's cooldown restarts in the same transaction,
+   * so no dispatcher can plan another scan while this one is launching.
    */
   claimTask(id: number, claim: TaskClaim, now: Date = new Date()): boolean {
     const ts = now.toISOString();
@@ -873,8 +914,11 @@ export class WorkDb {
             FROM projects AS project WHERE project.id = tasks.project_id)`)
         .run(claim.worker, claim.orchestrator, claim.pardevRun, claim.pardevTask, ts, ts, id,
           JSON.stringify(WRITING_TASK_KINDS));
+      const claimed = result.changes === 1;
+      const task = claimed ? this.getTask(id) : null;
+      if (task) this.moveScanTime(task, { from: task.createdAt, to: ts }, now);
       this.db.exec('COMMIT');
-      return result.changes === 1;
+      return claimed;
     } catch (error) {
       this.db.exec('ROLLBACK');
       throw error;
@@ -962,15 +1006,38 @@ export class WorkDb {
       WHERE id = ? AND worktree_path = ? AND status IN ('done', 'failed', 'rejected')`).run(id, expectedPath);
   }
 
-  /** Returns a claimed task to the queue when its worker never started. */
+  /** Returns a claimed task to the queue when its worker never started. A scan keeps its right for the retry. */
   releaseTaskClaim(id: number, claim: ReviewRun, now: Date, summary = 'worker could not start'): void {
-    this.db.prepare(`UPDATE tasks SET status = 'ready', verification_summary = ?, assigned_worker = NULL,
-      orchestrator = NULL, pardev_run = NULL, pardev_task = NULL, started_at = NULL, updated_at = ?
-      WHERE id = ? AND status = 'running' AND pardev_run = ? AND pardev_task = ?`)
-      .run(summary, now.toISOString(), id, claim.pardevRun, claim.pardevTask);
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const task = this.getTask(id);
+      const released = this.db.prepare(`UPDATE tasks SET status = 'ready', verification_summary = ?, assigned_worker = NULL,
+        orchestrator = NULL, pardev_run = NULL, pardev_task = NULL, started_at = NULL, updated_at = ?
+        WHERE id = ? AND status = 'running' AND pardev_run = ? AND pardev_task = ?`)
+        .run(summary, now.toISOString(), id, claim.pardevRun, claim.pardevTask).changes === 1;
+      if (task && released) this.moveScanTime(task, { from: task.startedAt, to: task.createdAt }, now);
+      this.db.exec('COMMIT');
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
   }
 
-  /** Fails a claimed task, for example when its dispatcher stopped before the runner recorded a launch. */
+  /** Fails a claimed task whose launch was never recorded. Such a scan must not hold back the next one. */
+  failUnlaunchedTask(task: TaskRecord, claim: ReviewRun, now: Date, summary: string): boolean {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const failed = this.failClaimedTask(task.id, claim, now, summary);
+      if (failed) this.moveScanTime(task, { from: task.startedAt, to: null }, now);
+      this.db.exec('COMMIT');
+      return failed;
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  /** Fails a claimed task, for example when its worker started but could not be recorded. */
   failClaimedTask(id: number, claim: ReviewRun, now: Date, summary: string): boolean {
     const at = now.toISOString();
     return this.db.prepare(`UPDATE tasks SET status = 'failed', verification_summary = ?,

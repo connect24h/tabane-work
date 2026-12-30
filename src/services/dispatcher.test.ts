@@ -2143,6 +2143,157 @@ it('enforces project concurrency when two dispatchers planned scans of the same 
   }
 });
 
+describe('auto-scan right with two project slots', () => {
+  const hoursLater = (hours: number) => new Date(NOW.getTime() + hours * 3_600_000);
+  const planScan = (conn: WorkDb, now = NOW) => planDispatch(conn, roomyBudget(), { now, allowAutoScan: true });
+  const execute = (conn: WorkDb, plan: ReturnType<typeof planDispatch>, now = NOW) =>
+    executeDispatchPlan(conn, plan, { orchestrator: 'test', pardevHome: dir, stateDir: dir, now });
+  let other: WorkDb;
+
+  beforeEach(() => {
+    prepareRepo();
+    db.upsertProject({ ...db.getProject('demo')!, concurrency: 2 });
+    other = new WorkDb(join(dir, 'work.db'));
+    vi.stubEnv('PARDEV_BIN', undefined);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+    other.close();
+  });
+
+  it.each([false, true])('starts one worker per cooldown for two competing plans (scanned before=%s)', (scannedBefore) => {
+    const runner = vi.spyOn(localRunner, 'startLocalWorker').mockImplementation(() => {});
+    const start = scannedBefore ? hoursLater(6) : NOW;
+    if (scannedBefore) {
+      const [first] = execute(db, planScan(db));
+      db.markTaskDone(first!.taskId, 'done', NOW);
+      runner.mockClear();
+    }
+    const plans = [planScan(db, start), planScan(other, start)];
+    expect(plans.map((plan) => plan.autoScanProjects)).toEqual([['demo'], ['demo']]);
+    const later = new Date(start.getTime() + 1_000);
+
+    expect(execute(db, plans[0]!, start)).toHaveLength(1);
+    expect(execute(other, plans[1]!, later)).toEqual([]);
+
+    expect(runner).toHaveBeenCalledTimes(1);
+    expect(db.countRunningTasksByProject('demo')).toBe(1);
+    expect(db.listTasks({ status: 'ready' })).toEqual([]);
+    expect(db.listTasks()).toHaveLength(scannedBefore ? 2 : 1);
+    expect(planScan(db, new Date(start.getTime() + 6 * 3_600_000 - 1)).autoScanProjects).toEqual([]);
+    expect(planScan(db, new Date(start.getTime() + 6 * 3_600_000)).autoScanProjects).toEqual(['demo']);
+  });
+
+  it('retries one queued scan after a failed launch and counts the cooldown from the retry', () => {
+    const prompts: string[] = [];
+    const runner = vi.spyOn(localRunner, 'startLocalWorker')
+      .mockImplementationOnce(() => { throw new Error('spawn failed'); })
+      .mockImplementation((_script, job) => { prompts.push(readFileSync(job.promptPath, 'utf-8')); });
+    const plans = [planScan(db), planScan(other)];
+    expect(execute(db, plans[0]!)).toEqual([]);
+    expect(execute(other, plans[1]!, hoursLater(1))).toEqual([]);
+    const [queued, ...extra] = db.listTasks();
+    expect(extra).toEqual([]);
+    expect(queued?.status).toBe('ready');
+
+    const retry = planScan(db, hoursLater(3));
+    expect(retry.autoScanProjects).toEqual([]);
+    expect(execute(db, retry, hoursLater(3))).toMatchObject([{ taskId: queued!.id }]);
+    expect(runner).toHaveBeenCalledTimes(2);
+    // The generic task prompt would not ask for the JSON proposals that sync registers.
+    expect(prompts[0]).toContain('End the answer with a JSON array');
+    expect(prompts[0]).not.toContain(`#${queued!.id} `);
+    expect(planScan(db, hoursLater(8)).autoScanProjects).toEqual([]);
+    expect(planScan(db, hoursLater(9)).autoScanProjects).toEqual(['demo']);
+  });
+
+  const failFirstLaunch = () => {
+    const runner = vi.spyOn(localRunner, 'startLocalWorker').mockImplementation(() => { throw new Error('spawn failed'); });
+    expect(execute(db, planScan(db))).toEqual([]);
+    const [queued] = db.listTasks({ status: 'ready' });
+    runner.mockClear().mockImplementation(() => {}); // mockReset would restore the real launcher.
+    return { runner, queued: queued! };
+  };
+
+  it('starts one worker when another dispatcher plans during a retry six hours after the failed launch', () => {
+    const { runner, queued } = failFirstLaunch();
+    const competing: unknown[] = [];
+    runner.mockImplementationOnce(() => {
+      // The retry has claimed its task but has not finished launching.
+      const later = new Date(hoursLater(6).getTime() + 1_000);
+      const plan = planScan(other, later);
+      competing.push(plan.autoScanProjects, execute(other, plan, later));
+    });
+
+    expect(execute(db, planScan(db, hoursLater(6)), hoursLater(6))).toMatchObject([{ taskId: queued.id }]);
+
+    expect(competing).toEqual([[], []]);
+    expect(runner).toHaveBeenCalledTimes(1);
+    expect(db.listTasks()).toMatchObject([{ id: queued.id, status: 'running' }]);
+    expect(planScan(other, new Date(hoursLater(12).getTime() - 1)).autoScanProjects).toEqual([]);
+    expect(planScan(other, hoursLater(12)).autoScanProjects).toEqual(['demo']);
+  });
+
+  it('keeps one retryable scan when the retry six hours later also fails to launch', () => {
+    const { runner, queued } = failFirstLaunch();
+    runner.mockImplementationOnce(() => { throw new Error('spawn failed again'); });
+    expect(execute(db, planScan(db, hoursLater(6)), hoursLater(6))).toEqual([]);
+    expect(db.listTasks()).toMatchObject([{ id: queued.id, status: 'ready' }]);
+    expect(db.getProject('demo')?.lastScannedAt).toBe(queued.createdAt);
+
+    // A plan that read the project before the retry and its tasks during it would ask for a second scan.
+    const stale = {
+      ...planScan(other, hoursLater(6)), assignments: [],
+      autoScanProjects: ['demo'], autoScanLastScannedAt: { demo: queued.createdAt },
+    };
+    expect(execute(other, stale, hoursLater(6))).toEqual([]);
+    expect(db.listTasks()).toHaveLength(1);
+
+    let prompt = '';
+    runner.mockImplementationOnce((_script, job) => { prompt = readFileSync(job.promptPath, 'utf-8'); });
+    expect(execute(other, planScan(other, hoursLater(7)), hoursLater(7))).toMatchObject([{ taskId: queued.id }]);
+    expect(prompt).toContain('End the answer with a JSON array');
+    expect(db.getProject('demo')?.lastScannedAt).toBe(hoursLater(7).toISOString());
+  });
+
+  it('makes the project due again when the dispatcher stopped during a retry', () => {
+    const { queued } = failFirstLaunch();
+    db.claimTask(queued.id, { worker: 'codex', orchestrator: 'test', pardevRun: 'crashed', pardevTask: `t${queued.id}` }, hoursLater(6));
+    expect(planScan(other, hoursLater(6)).autoScanProjects).toEqual([]);
+
+    expect(expireStaleLaunches(db, { pardevHome: dir, now: hoursLater(7) })).toEqual([queued.id]);
+    expect(planScan(db, hoursLater(7)).autoScanProjects).toEqual(['demo']);
+  });
+
+  it('gives the scan right back when other work filled every slot first', () => {
+    const runner = vi.spyOn(localRunner, 'startLocalWorker').mockImplementation(() => {});
+    const plan = planScan(db);
+    const tasks = [addTask('demo'), addTask('demo')];
+    for (const { id } of tasks) {
+      other.claimTask(id, { worker: 'codex', orchestrator: 'test', pardevRun: 'busy', pardevTask: `t${id}` }, NOW);
+    }
+    expect(execute(db, plan)).toEqual([]);
+    expect(runner).not.toHaveBeenCalled();
+    expect(db.listTasks({ status: 'ready' })).toEqual([]);
+    expect(db.getProject('demo')?.lastScannedAt).toBeNull();
+  });
+
+  it('makes the project due again when the dispatcher stopped before launching its scan', () => {
+    const input = {
+      projectId: 'demo', title: 'Scan', description: '', kind: 'propose', category: 'docs', risk: 'low',
+      priority: 40, proposed: false, createdBy: 'test',
+    } as const;
+    const task = db.createScanTask(input, null, NOW)!;
+    expect(other.createScanTask(input, null, hoursLater(1))).toBeNull();
+    db.claimTask(task.id, { worker: 'codex', orchestrator: 'test', pardevRun: 'crashed', pardevTask: `t${task.id}` }, NOW);
+
+    expect(expireStaleLaunches(db, { pardevHome: dir, now: hoursLater(1) })).toEqual([task.id]);
+    expect(planScan(db, hoursLater(1)).autoScanProjects).toEqual(['demo']);
+  });
+});
+
 it.each([
   [undefined, []],
   ['Fixture Model', ['--model', 'Fixture Model']],

@@ -57,6 +57,9 @@ dispatches coding CLIs (Codex, Claude Code, agy) to separate git worktrees withi
 - Requires Node.js 22.13 or later in 22.x, or 23.4 or later, and says so when started on an older release.
 - A task is claimed atomically, together with the project concurrency check, before its worker starts.
   Unstarted claims are requeued and abandoned running tasks expire.
+- Automatic scans start one worker per project and cooldown even when several dispatchers run at once and the
+  project has free slots. A scan that could not start stays queued, and its retry restarts the cooldown in the
+  same transaction that claims it.
 - Finished tasks whose worktree is missing fail instead of being reported as done. Sync uses the base
   commit recorded at dispatch.
 - A pending cross-review whose worktree is missing is recorded as a review error at dispatch, so `inbox` lists

@@ -95,31 +95,45 @@ export function executeDispatchPlan(db: WorkDb, plan: DispatchPlan, options: Dis
     if (!project) continue;
     const worker = plan.autoScanWorkers?.[projectId]
       ?? (options.budget && selectWorker(options.budget, 'propose')?.worker) ?? 'claude';
-    const prompt = buildAutoScanPrompt(project, ctx.lang, {
-      goals: db.goals.list({ projectId }), tasks: db.listScanTasks(projectId),
-    });
-    const task = db.createTask({
-      projectId, ...autoScanTask(project, ctx.lang),
-      kind: 'propose', category: 'docs', risk: 'low', priority: 40, proposed: false,
-      preferredWorker: worker, createdBy: options.orchestrator,
-    }, now);
-    const launched = tryLaunchImplementation(db, { task, project, worker, prompt }, ctx, () => {
-      // Another dispatcher filled the project's slots first; drop this scan instead of queueing it.
-      db.rejectTask(task.id, 'auto-scan skipped: project concurrency is full', now);
-    });
-    if (launched) {
-      started.push(launched);
-      db.touchProjectScanned(projectId, now);
-    }
+    const plannedFrom = plan.autoScanLastScannedAt?.[projectId] ?? null;
+    const launched = launchAutoScan(db, { project, worker, plannedFrom }, ctx);
+    if (launched) started.push(launched);
   }
   return started;
 }
 
 type LauncherInput = Pick<PlannedAssignment, 'project' | 'task' | 'worker'>;
-type ImplementationInput = LauncherInput & { readonly prompt?: string };
+
+interface AutoScanInput extends Pick<PlannedAssignment, 'project' | 'worker'> {
+  readonly plannedFrom: string | null;
+}
+
+function launchAutoScan(db: WorkDb, input: AutoScanInput, ctx: LaunchContext): ExecutedTask | null {
+  const { project, worker, plannedFrom } = input;
+  const task = db.createScanTask({
+    projectId: project.id, ...autoScanTask(project, ctx.lang),
+    kind: 'propose', category: 'docs', risk: 'low', priority: 40, proposed: false,
+    preferredWorker: worker, createdBy: ctx.orchestrator,
+  }, plannedFrom, ctx.now);
+  if (!task) return null; // Another dispatcher took the scan after this one was planned.
+  // If another dispatcher filled the project's slots first, drop this scan instead of queueing it.
+  return tryLaunchImplementation(db, { task, project, worker }, ctx,
+    () => db.dropQueuedScan(task, plannedFrom, ctx.now));
+}
+
+/** A scan whose launch failed stays queued with its scan right, so its retry also needs the scan prompt. */
+function implementationPrompt(db: WorkDb, { project, task }: LauncherInput, ctx: LaunchContext): string {
+  // The claim moved the last scan time to this launch if the task holds the scan right.
+  const isAutoScan = task.kind === 'propose' && db.getProject(project.id)?.lastScannedAt === ctx.now.toISOString();
+  if (!isAutoScan) return buildTaskPrompt(project, task, ctx.lang);
+  return buildAutoScanPrompt(project, ctx.lang, {
+    goals: db.goals.list({ projectId: project.id }),
+    tasks: db.listScanTasks(project.id).filter(({ id }) => id !== task.id),
+  });
+}
 
 function tryLaunchImplementation(
-  db: WorkDb, item: ImplementationInput, ctx: LaunchContext, onUnclaimed?: () => void,
+  db: WorkDb, item: LauncherInput, ctx: LaunchContext, onUnclaimed?: () => void,
 ): ExecutedTask | null {
   if (!isWorkerEligibleForKind(item.worker, item.task.kind)) return null;
   // The external runner cannot guarantee read-only tasks stay review-free. Scans already finish without review.
@@ -148,7 +162,7 @@ function tryLaunchImplementation(
 
 function launchImplementation(
   db: WorkDb,
-  item: ImplementationInput,
+  item: LauncherInput,
   ctx: LaunchContext,
 ): ExecutedTask {
   const { project, task, worker } = item;
@@ -172,7 +186,7 @@ function launchImplementation(
     base = resolveBaseCommit(safeItem.project.repoPath, project.defaultBranch);
   }
 
-  const prompt = item.prompt ?? buildTaskPrompt(project, task, ctx.lang);
+  const prompt = implementationPrompt(db, item, ctx);
   const result = startPardev(safeItem, ctx, {
     slug, base, prompt, env, readOnly,
     ...(patchPath === undefined ? {} : { patchPath }),
