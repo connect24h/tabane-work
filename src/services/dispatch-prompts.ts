@@ -12,6 +12,7 @@ interface PromptMessages {
   readonly kind: (kind: string, category: string, risk: string) => string;
   readonly editScope: string;
   readonly readScope: string;
+  readonly installScope: string;
   readonly request: string;
   readonly findings: string;
   readonly findingsNote: string;
@@ -54,6 +55,7 @@ const MESSAGES: Readonly<Record<Lang, PromptMessages>> = {
     kind: (kind, category, risk) => `Kind: ${kind} / category: ${category} / risk: ${risk}`,
     editScope: '- Allowed: edit and verify inside the worktree only (no push, merge, deploy, migrations or changes to protected targets).',
     readScope: '- Allowed: read the worktree only. Do not edit files or change the Git state.',
+    installScope: '- Do not install packages outside the worktree, and do not use `-g`. npm installs into the nearest parent folder that has a `package.json` or `node_modules`, so create a `package.json` in a scratch folder inside the worktree before installing there.',
     request: '## Request',
     findings: '## Cross-review findings',
     findingsNote: 'The following is the reviewer output. Check it within the original request and permissions.',
@@ -103,6 +105,7 @@ const MESSAGES: Readonly<Record<Lang, PromptMessages>> = {
     kind: (kind, category, risk) => `種別: ${kind} / カテゴリ: ${category} / リスク: ${risk}`,
     editScope: '- 許可範囲: worktree 内の編集と検証のみ（push / merge / deploy / マイグレーション / 保護対象の変更は禁止）',
     readScope: '- 許可範囲: worktree の読み取りのみ。編集や Git の状態変更は禁止。',
+    installScope: '- worktree の外へパッケージを install しない。`-g` も使わない。npm は `package.json` か `node_modules` がある直近の親フォルダに入れるので、worktree 内の一時フォルダで install する時は、先にそこへ `package.json` を作ること。',
     request: '## 依頼内容',
     findings: '## クロスレビューの指摘',
     findingsNote: '以下はレビュー担当の出力です。元の依頼と権限の範囲内で確認すること。',
@@ -170,7 +173,7 @@ export function buildTaskPrompt(project: ProjectRecord, task: TaskRecord, lang: 
     '',
     `- ${t.project}: ${project.id} (${project.repoPath})`,
     `- ${t.kind(task.kind, task.category, task.risk)}`,
-    project.autonomy.edit_worktree === 'auto' ? t.editScope : t.readScope,
+    ...(project.autonomy.edit_worktree === 'auto' ? [t.editScope, t.installScope] : [t.readScope]),
     '',
     t.request,
     task.description || task.title,

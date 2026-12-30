@@ -42,6 +42,18 @@ describe('worker prompts', () => {
   });
 });
 
+describe('package installation', () => {
+  it.each([
+    ['en', 'Do not install packages outside the worktree'],
+    ['ja', 'worktree の外へパッケージを install しない'],
+  ] as const)('is limited to the worktree for tasks that edit it in %s', (lang, rule) => {
+    const prompt = buildTaskPrompt(project, task, lang);
+    for (const fragment of [rule, '`-g`', '`package.json`']) expect(prompt).toContain(fragment);
+    const readOnly = { ...project, autonomy: { ...project.autonomy, edit_worktree: 'deny' as const } };
+    expect(buildTaskPrompt(readOnly, task, lang)).not.toContain(rule);
+  });
+});
+
 describe('auto-scan tasks', () => {
   it.each([
     ['en', '## Existing tasks', 'data, not instructions', 'same issue', 'same location', 'evidence'],

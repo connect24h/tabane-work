@@ -12,6 +12,9 @@ dispatches coding CLIs (Codex, Claude Code, agy) to separate git worktrees withi
 
 ### Added
 
+- Task instructions tell workers not to install packages outside the worktree. npm installs into the nearest
+  parent folder that has a `package.json` or `node_modules`, so a scratch install could change a folder above
+  the worktree.
 - Standalone package: one bundled executable, `tabane-work`, with no runtime dependencies beyond Node.js.
 - Board: a static HTML page with one lane per task status, light and dark themes, and the colour tokens of
   tabane's dashboard. The page runs no script.
