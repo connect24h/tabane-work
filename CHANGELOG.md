@@ -61,6 +61,8 @@ dispatches coding CLIs (Codex, Claude Code, agy) to separate git worktrees withi
   commit recorded at dispatch.
 - A pending cross-review whose worktree is missing is recorded as a review error at dispatch, so `inbox` lists
   it under issues instead of the task being skipped on every run.
+- Allocation shares count every start of the last 7 days, including reruns, site claims and runs before a rework.
+  Dispatch, site claims, `project allocate` and the board use the same count.
 - Quiet hours use the configured time zone. Unknown time zones are rejected with a readable error.
 - Invalid or expired quota timestamps are rejected.
 - `project add` refuses a `--repo` that does not exist or is not a Git work tree.

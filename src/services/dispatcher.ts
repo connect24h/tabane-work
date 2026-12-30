@@ -137,9 +137,8 @@ export function planDispatch(db: WorkDb, budget: BudgetSummary, options: PlanDis
   const ready = orderReadyTasks({
     ready: history.filter((task) => task.status === 'ready'),
     projects: state.projects,
-    history,
+    recentStarts: db.listRecentStarts(now),
     activeGoalIds: new Set(db.goals.list().map((goal) => goal.id)),
-    now,
   });
   const assignments = assignTasks(ready, state, remaining);
   const autoScans = assignments.length === 0 ? planAutoScans(state, remaining) : [];

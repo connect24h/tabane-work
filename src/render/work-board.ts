@@ -5,7 +5,7 @@ import type { BoardAction } from '../services/board-actions.ts';
 import type { LimitScope, LimitStop } from '../services/limits.ts';
 import { summarizeResults } from '../services/results.ts';
 import type { GoalRecord } from '../store/goals.ts';
-import type { ProjectRecord, TaskRecord } from '../store/work-db.ts';
+import type { ProjectRecord, TaskRecord, TaskStart } from '../store/work-db.ts';
 import { renderGoalSections } from './board-goals.ts';
 
 /** Approve and reject buttons, posted to `tabane-work serve` on the same origin as the board. */
@@ -19,6 +19,8 @@ export interface BoardInput {
   readonly budget: BudgetSummary;
   readonly projects: readonly ProjectRecord[];
   readonly tasks: readonly TaskRecord[];
+  /** Starts within the allocation window, from `WorkDb.listRecentStarts`. */
+  readonly recentStarts: readonly TaskStart[];
   readonly generatedAt: Date;
   readonly timeZone: string;
   readonly links: readonly BoardLink[];
@@ -718,7 +720,7 @@ ${BOARD_STYLE}
     </div>
   </section>
   ${renderGoalSections({
-    goals: input.goals ?? [], projects: input.projects, tasks: input.tasks,
+    goals: input.goals ?? [], projects: input.projects, tasks: input.tasks, recentStarts: input.recentStarts,
     generatedAt: input.generatedAt, timeZone: input.timeZone, lang,
   }, escapeHtml)}
 </main>

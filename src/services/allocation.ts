@@ -1,22 +1,15 @@
-import {
-  ALLOCATION_WINDOW_DAYS, bucketOf, type Allocation, type AllocationBucket, type BucketCounts,
-} from '../domain/allocation.ts';
-import type { ProjectRecord, TaskRecord } from '../store/work-db.ts';
+import { bucketOf, type Allocation, type AllocationBucket, type BucketCounts } from '../domain/allocation.ts';
+import type { ProjectRecord, TaskRecord, TaskStart } from '../store/work-db.ts';
 
 export {
   ALLOCATION_BUCKETS, ALLOCATION_WINDOW_DAYS, bucketOf, parseAllocation, type Allocation, type AllocationBucket, type BucketCounts,
 } from '../domain/allocation.ts';
 
-const WINDOW_MS = ALLOCATION_WINDOW_DAYS * 24 * 60 * 60 * 1000;
-
-/** Tasks of the project started within the allocation window, by bucket. */
-export function countRecentStarts(history: readonly TaskRecord[], projectId: string, now: Date): BucketCounts {
+/** The project's starts by bucket, from `WorkDb.listRecentStarts`. A task started twice counts twice. */
+export function countRecentStarts(recentStarts: readonly TaskStart[], projectId: string): BucketCounts {
   const counts = { feature: 0, maintenance: 0, cost: 0 };
-  const since = now.getTime() - WINDOW_MS;
-  for (const task of history) {
-    if (task.projectId !== projectId || !task.startedAt) continue;
-    const started = Date.parse(task.startedAt);
-    if (started >= since && started <= now.getTime()) counts[bucketOf(task.category)] += 1;
+  for (const start of recentStarts) {
+    if (start.projectId === projectId) counts[bucketOf(start.category)] += 1;
   }
   return counts;
 }
@@ -47,16 +40,15 @@ export function activeImplementations(history: readonly TaskRecord[]): Map<strin
 export interface OrderReadyInput {
   readonly ready: readonly TaskRecord[];
   readonly projects: ReadonlyMap<string, ProjectRecord>;
-  /** All tasks, used for the recent starts of each project. */
-  readonly history: readonly TaskRecord[];
+  /** Starts within the allocation window, from `WorkDb.listRecentStarts`. */
+  readonly recentStarts: readonly TaskStart[];
   readonly activeGoalIds: ReadonlySet<number>;
-  readonly now: Date;
 }
 
 /** One project's ready tasks: under-target buckets first, then goal-linked tasks, then priority. */
 function orderProjectQueue(tasks: readonly TaskRecord[], project: ProjectRecord | undefined, input: OrderReadyInput): TaskRecord[] {
   const shortfalls = project?.allocation
-    ? bucketShortfalls(project.allocation, countRecentStarts(input.history, project.id, input.now))
+    ? bucketShortfalls(project.allocation, countRecentStarts(input.recentStarts, project.id))
     : null;
   const linked = (task: TaskRecord): number => (task.goalId !== null && input.activeGoalIds.has(task.goalId) ? 1 : 0);
   return tasks.toSorted((a, b) =>

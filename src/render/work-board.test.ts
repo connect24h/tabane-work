@@ -10,6 +10,7 @@ function board(overrides: Partial<BoardInput> = {}): BoardInput {
     budget: evaluateBudget({ windows: [], failures: [], warning: false }, generatedAt),
     projects: [],
     tasks: [],
+    recentStarts: [],
     links: [],
     generatedAt,
     timeZone: 'UTC',

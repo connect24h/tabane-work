@@ -104,7 +104,7 @@ type ClaimCandidate =
   | { readonly task: TaskRecord; readonly worker: WorkerName; readonly skippedForQuota: boolean }
   | { readonly action: 'claim_empty' | 'claim_no_quota' };
 
-type ClaimData = Pick<WorkDb, 'sites' | 'goals' | 'getTask' | 'listTasks' | 'listProjects'>;
+type ClaimData = Pick<WorkDb, 'sites' | 'goals' | 'getTask' | 'listTasks' | 'listRecentStarts' | 'listProjects'>;
 
 type SiteResult = z.infer<typeof resultSchema>;
 type Report = { readonly id: string; readonly generation: number } & (
@@ -297,7 +297,8 @@ export class SiteAttemptStore {
     const ready = orderReadyTasks({
       ready: history.filter((task) => task.status === 'ready'),
       projects,
-      history, activeGoalIds: new Set(this.work.goals.list().map(({ id }) => id)), now,
+      recentStarts: this.work.listRecentStarts(now),
+      activeGoalIds: new Set(this.work.goals.list().map(({ id }) => id)),
     });
     const available = new Set(workers.filter((worker) => {
       const label = site.accounts[worker];

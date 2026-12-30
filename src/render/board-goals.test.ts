@@ -32,7 +32,7 @@ function task(id: number, overrides: Partial<TaskRecord> = {}): TaskRecord {
 function board(overrides: Partial<BoardInput> = {}): BoardInput {
   return {
     budget: evaluateBudget({ windows: [], failures: [], warning: false }, generatedAt),
-    projects: [project], tasks: [], links: [], generatedAt, timeZone: 'Asia/Tokyo', ...overrides,
+    projects: [project], tasks: [], recentStarts: [], links: [], generatedAt, timeZone: 'Asia/Tokyo', ...overrides,
   };
 }
 
@@ -62,12 +62,8 @@ describe('board goals and allocation', () => {
 
   it('compares the allocation with starts in the last 7 days', () => {
     const allocated = { ...project, allocation: { feature: 50, maintenance: 30, cost: 20 } };
-    const started = (id: number, category: TaskRecord['category'], at: string) => task(id, { category, startedAt: at });
-    const tasks = [
-      started(1, 'feature', '2026-12-04T00:00:00.000Z'), started(2, 'bugfix', '2026-12-03T00:00:00.000Z'),
-      started(3, 'test', '2026-12-02T00:00:00.000Z'), started(4, 'feature', '2026-11-20T00:00:00.000Z'),
-    ];
-    const html = renderWorkBoard(board({ projects: [allocated, { ...project, id: 'plain' }], tasks }));
+    const recentStarts = (['feature', 'bugfix', 'test'] as const).map((category) => ({ projectId: 'demo', category }));
+    const html = renderWorkBoard(board({ projects: [allocated, { ...project, id: 'plain' }], recentStarts }));
     expect(html).toContain('id="allocation-heading"');
     expect(html).toContain('50% · 1 (33%)');
     expect(html).toContain('30% · 2 (67%)');

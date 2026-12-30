@@ -10,7 +10,7 @@ import {
   type TaskRisk,
 } from '../domain/autonomy.ts';
 import { WRITING_TASK_KINDS, type TaskKind, type WorkerName } from '../domain/budget.ts';
-import { parseAllocation, type Allocation } from '../domain/allocation.ts';
+import { ALLOCATION_WINDOW_DAYS, parseAllocation, type Allocation } from '../domain/allocation.ts';
 import { GOALS_SCHEMA_SQL, GoalStore } from './goals.ts';
 import { ensurePrivateDatabase } from './private-state.ts';
 import { PROJECT_SLOT_COUNT_SQL, SITE_ATTEMPTS_SCHEMA_SQL, SiteAttemptStore } from './site-attempts.ts';
@@ -116,6 +116,9 @@ export interface TaskRecord {
   readonly startedAt: string | null;
   readonly finishedAt: string | null;
 }
+
+/** One start of a task, on this machine or at a site. */
+export type TaskStart = Pick<TaskRecord, 'projectId' | 'category'>;
 
 export interface CreateTaskInput {
   readonly projectId: string;
@@ -700,6 +703,24 @@ export class WorkDb {
       SELECT MAX(started_at) AS started_at FROM tasks
     )`).get();
     return optStr(row?.started_at);
+  }
+
+  /**
+   * Every start within the allocation window up to `now`. Reruns and rework reset `tasks.started_at`,
+   * so starts are read from the local runs and the site claims, which are kept.
+   */
+  listRecentStarts(now: Date): readonly TaskStart[] {
+    const since = new Date(now.getTime() - ALLOCATION_WINDOW_DAYS * 24 * 60 * 60 * 1000);
+    return this.db.prepare(`
+      SELECT task.project_id, task.category FROM (
+        SELECT task_id, started_at FROM runs
+        UNION ALL
+        SELECT task_id, claimed_at FROM site_attempts
+      ) AS start JOIN tasks AS task ON task.id = start.task_id
+      WHERE start.started_at BETWEEN ? AND ?
+    `).all(since.toISOString(), now.toISOString()).map((row) => ({
+      projectId: str(row.project_id), category: str(row.category) as TaskCategory,
+    }));
   }
 
   listTasks(filter?: {

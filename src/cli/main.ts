@@ -790,6 +790,7 @@ function writeBoard(db: WorkDb, cfg: LocalConfig, rt: CliRuntime, output: string
     budget,
     projects: db.listProjects(),
     tasks: db.listTasks(),
+    recentStarts: db.listRecentStarts(now),
     goals: db.goals.list(),
     generatedAt: now,
     timeZone: cfg.timeZone,

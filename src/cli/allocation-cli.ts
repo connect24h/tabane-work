@@ -19,7 +19,7 @@ function parsePercent(raw: string): number {
 function describeAllocation(project: ProjectRecord, db: WorkDb, now: Date): string {
   const { allocation } = project;
   if (!allocation) return `Allocation for ${terminalSafe(project.id)}: none`;
-  const starts = countRecentStarts(db.listTasks({ projectId: project.id }), project.id, now);
+  const starts = countRecentStarts(db.listRecentStarts(now), project.id);
   return `Allocation for ${terminalSafe(project.id)}: feature ${allocation.feature}% / maintenance ${allocation.maintenance}% / cost ${allocation.cost}%`
     + ` (starts in the last ${ALLOCATION_WINDOW_DAYS} days: feature ${starts.feature}, maintenance ${starts.maintenance}, cost ${starts.cost})`;
 }

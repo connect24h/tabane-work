@@ -761,7 +761,9 @@ describe('site API over HTTP', () => {
     db.setProjectAllocation('demo', { feature: 60, maintenance: 40, cost: 0 }, NOW);
     const goal = db.goals.add('demo', { title: 'Fixture goal', metric: 'Fixture metric' }, NOW);
     const recent = task(0, 'demo', { category: 'feature' });
-    db.claimTask(recent.id, { worker: 'codex', orchestrator: 'cli', pardevRun: 'run', pardevTask: 'task' }, NOW);
+    db.markTaskRunning(recent.id, {
+      worker: 'codex', orchestrator: 'cli', pardevRun: 'run', pardevTask: 'task', branch: 'demo', worktreePath: '',
+    }, NOW);
     db.markTaskDone(recent.id, undefined, NOW);
     task(100, 'demo', { category: 'feature', goalId: goal.id });
     task(90);

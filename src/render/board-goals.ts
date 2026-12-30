@@ -1,7 +1,7 @@
 import type { Lang } from '../config/local-config.ts';
 import { ALLOCATION_BUCKETS, countRecentStarts } from '../services/allocation.ts';
 import type { GoalRecord } from '../store/goals.ts';
-import type { ProjectRecord, TaskRecord } from '../store/work-db.ts';
+import type { ProjectRecord, TaskRecord, TaskStart } from '../store/work-db.ts';
 
 const DAY_MS = 86_400_000;
 
@@ -37,6 +37,7 @@ export interface GoalSectionInput {
   readonly goals: readonly GoalRecord[];
   readonly projects: readonly ProjectRecord[];
   readonly tasks: readonly TaskRecord[];
+  readonly recentStarts: readonly TaskStart[];
   readonly generatedAt: Date;
   readonly timeZone: string;
   readonly lang: Lang;
@@ -71,7 +72,7 @@ function goalRow(goal: GoalRecord, input: GoalSectionInput, escape: Escape): str
 function allocationRow(project: ProjectRecord, input: GoalSectionInput, escape: Escape): string {
   const allocation = project.allocation;
   if (!allocation) return '';
-  const counts = countRecentStarts(input.tasks, project.id, input.generatedAt);
+  const counts = countRecentStarts(input.recentStarts, project.id);
   const total = ALLOCATION_BUCKETS.reduce((sum, bucket) => sum + counts[bucket], 0);
   const cells = ALLOCATION_BUCKETS.map((bucket) => {
     const share = total === 0 ? 0 : Math.round((counts[bucket] * 100) / total);

@@ -103,7 +103,7 @@ it('exports the exact ledger document for the inclusive seven-day window', () =>
 
   const board = renderWorkBoard({
     budget: evaluateBudget({ windows: [], failures: [], warning: false }, NOW),
-    projects: db.listProjects(), tasks: db.listTasks(), generatedAt: NOW, timeZone: 'UTC',
+    projects: db.listProjects(), tasks: db.listTasks(), recentStarts: [], generatedAt: NOW, timeZone: 'UTC',
     links: [], boardMode: 'results',
   });
   expect(board).toContain('<tr><th scope="row">active</th><td>1</td><td>1</td><td>1</td><td>1</td><td>1</td><td>3</td></tr>');
