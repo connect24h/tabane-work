@@ -348,6 +348,117 @@ it('removes a review checkout that only holds the patch the built-in runner plac
   expect(branches()).toEqual(['main']);
 });
 
+it.each(['done', 'rejected'])('keeps a live implementation worker after manual %s until it exits', (status) => {
+  const branch = 'pardev/run/t1';
+  const { id, worktree } = task('running', branch);
+  const metadata = join(worktree, '..');
+  writeFileSync(join(metadata, 'state'), 'running');
+  writeFileSync(join(metadata, 'pid'), String(process.pid));
+  if (status === 'done') db.markTaskDone(id);
+  else db.rejectTask(id, 'not needed');
+
+  const options = { pardevHome: join(dir, 'runs') };
+  expect(planCleanup(db, options)).toMatchObject([{
+    removeWorktree: false, deleteBranch: false, reason: 'the implementation worker is still running',
+  }]);
+  expect(db.getTask(id)?.worktreePath).toBe(worktree);
+  expect(branches()).toContain(branch);
+
+  // A detached worker can die without updating its status files.
+  const probe = vi.spyOn(process, 'kill').mockImplementation(() => {
+    throw Object.assign(new Error('No such process'), { code: 'ESRCH' });
+  });
+  try {
+    expect(runCleanup(db, planCleanup(db, options))).toMatchObject([{ result: 'removed', deleteBranch: true }]);
+  } finally {
+    probe.mockRestore();
+  }
+  expect(existsSync(worktree)).toBe(false);
+  expect(db.getTask(id)?.worktreePath).toBeNull();
+  expect(branches()).toEqual(['main']);
+});
+
+it.each(['', String(process.pid), 'invalid', '0', '01', '2147483648'])(
+  'protects a rejected checkout at planning and apply with running worker PID %s',
+  (pid) => {
+    const branch = 'pardev/run/t1';
+    const { id, worktree } = task('rejected', branch, 'dirty');
+    const archiveDir = join(dir, 'archives');
+    const options = { pardevHome: join(dir, 'runs'), archiveDirty: true, archiveDir };
+    const plan = planCleanup(db, options);
+    expect(plan).toMatchObject([{ removeWorktree: true, deleteBranch: true, archiveDir }]);
+
+    writeFileSync(join(worktree, '..', 'state'), 'running');
+    if (pid) writeFileSync(join(worktree, '..', 'pid'), pid);
+    const kept = { removeWorktree: false, deleteBranch: false, reason: 'the implementation worker is still running' };
+    const replanned = planCleanup(db, options);
+    expect(runCleanup(db, plan)).toMatchObject([{ result: 'skipped', ...kept }]);
+    expect(replanned).toMatchObject([kept]);
+    expect(existsSync(archiveDir)).toBe(false);
+    expect(readFileSync(join(worktree, 'untracked'), 'utf-8')).toBe('left over\n');
+    expect(db.getTask(id)?.worktreePath).toBe(worktree);
+    expect(branches()).toContain(branch);
+  },
+);
+
+it.each(['done', 'rejected'] as const)('keeps a live external implementation worker after manual %s until it exits', (status) => {
+  const branch = 'pardev/tw-external/t1';
+  const { id } = db.createTask({
+    projectId: 'demo', title: 'External', description: '', kind: 'implement', category: 'test', risk: 'low',
+    priority: 50, proposed: false, createdBy: 'user',
+  });
+  // The external runner places the checkout beside the repository and keeps state and PID under the run root.
+  const worktree = join(externalCheckoutRoot(repo), 'tw-external', `t${id}`);
+  git('worktree', 'add', '-q', '-b', branch, worktree, 'main');
+  writeFileSync(join(worktree, 'untracked'), 'in progress\n');
+  db.markTaskRunning(id, {
+    worker: 'codex', orchestrator: 'test', pardevRun: 'tw-external', pardevTask: `t${id}`, branch, worktreePath: worktree,
+  });
+  const metadata = join(dir, 'runs', 'tw-external', `t${id}`);
+  mkdirSync(metadata, { recursive: true });
+  writeFileSync(join(metadata, 'state'), 'running');
+  if (status === 'done') db.markTaskDone(id);
+  else db.rejectTask(id, 'not needed');
+
+  const archiveDir = join(dir, 'archives');
+  const options = { pardevHome: join(dir, 'runs'), archiveDirty: true, archiveDir };
+  const kept = { removeWorktree: false, deleteBranch: false, reason: 'the implementation worker is still running' };
+  // Before the PID is written, and while the recorded process is alive.
+  expect(planCleanup(db, options)).toMatchObject([kept]);
+  writeFileSync(join(metadata, 'pid'), String(process.pid));
+  expect(planCleanup(db, options)).toMatchObject([kept]);
+
+  const probe = vi.spyOn(process, 'kill').mockImplementation(() => {
+    throw Object.assign(new Error('No such process'), { code: 'ESRCH' });
+  });
+  let plan;
+  try {
+    plan = planCleanup(db, options);
+  } finally {
+    probe.mockRestore();
+  }
+  expect(plan).toMatchObject([{ removeWorktree: true, archiveDir }]);
+  // The worker is alive again when the plan is applied.
+  expect(runCleanup(db, plan)).toMatchObject([{ result: 'skipped', ...kept }]);
+  expect(existsSync(archiveDir)).toBe(false);
+  expect(readFileSync(join(worktree, 'untracked'), 'utf-8')).toBe('in progress\n');
+  expect(db.getTask(id)?.worktreePath).toBe(worktree);
+  expect(branches()).toContain(branch);
+
+  writeFileSync(join(metadata, 'state'), 'done');
+  const gone = vi.spyOn(process, 'kill').mockImplementation(() => {
+    throw Object.assign(new Error('No such process'), { code: 'ESRCH' });
+  });
+  try {
+    expect(runCleanup(db, planCleanup(db, options))).toMatchObject([{ result: 'archived', deleteBranch: true }]);
+  } finally {
+    gone.mockRestore();
+  }
+  expect(existsSync(worktree)).toBe(false);
+  expect(db.getTask(id)?.worktreePath).toBeNull();
+  expect(branches()).toEqual(['main']);
+});
+
 it('plans to keep a running review when its task was manually marked done', () => {
   const { implementation, review } = reviewCheckout();
   writeFileSync(join(review, 'notes'), 'review still running');

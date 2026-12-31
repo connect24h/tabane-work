@@ -1,5 +1,6 @@
 import { existsSync, readdirSync, realpathSync } from 'node:fs';
 import { basename, join, resolve, sep } from 'node:path';
+import { z } from 'zod';
 import { defaultStateDir } from '../config/local-config.ts';
 import { terminalSafe } from '../render/terminal-text.ts';
 import type { ProjectRecord, TaskRecord, WorkDb } from '../store/work-db.ts';
@@ -33,6 +34,8 @@ export interface CleanupItem {
   readonly removeWorktree: boolean;
   readonly deleteBranch: boolean;
   readonly archiveDir?: string;
+  /** Where the runner keeps the state and PID of the task's implementation run; an external runner keeps them away from the checkout. */
+  readonly metadataDir?: string;
   /** Set for a checkout of an earlier run that a retry or a new review replaced. */
   readonly superseded?: RunRef;
   /** Why something is kept. */
@@ -74,7 +77,8 @@ export function planCleanup(db: WorkDb, options: CleanupOptions = {}): readonly 
   const archiveDir = options.archiveDirty
     ? resolve(options.archiveDir ?? process.env.TABANE_WORK_ARCHIVE_DIR ?? join(defaultStateDir(), 'archived-checkouts'))
     : undefined;
-  return candidates(db, checkoutRoot(options.pardevHome)).map((candidate) => planItem(db, candidate, archiveDir));
+  const home = checkoutRoot(options.pardevHome);
+  return candidates(db, home).map((candidate) => planItem(db, candidate, { archiveDir, home }));
 }
 
 function candidates(db: WorkDb, home: string): readonly Candidate[] {
@@ -125,17 +129,40 @@ function isSuperseded(task: TaskRecord, { run, slug }: RunRef, worktree: string)
     return false;
   }
   const metadata = join(worktree, '..');
-  return readMetadata(metadata, 'exit') !== '' && !processExists(readMetadata(metadata, 'pid'));
+  if (!readMetadata(metadata, 'exit')) return false;
+  const pid = workerPidSchema.safeParse(readMetadata(metadata, 'pid')).data;
+  return pid === undefined || !processExists(pid);
 }
 
-function processExists(pid: string): boolean {
-  if (!/^[1-9]\d*$/.test(pid)) return false;
+// Match the dispatcher's worker PID validation before probing the process.
+const workerPidSchema = z.string().regex(/^[1-9]\d*$/).transform(Number).pipe(z.int32().positive());
+
+function processExists(pid: number): boolean {
   try {
-    process.kill(Number(pid), 0);
+    process.kill(pid, 0);
     return true;
   } catch (error) {
     return !(error instanceof Error && 'code' in error && error.code === 'ESRCH');
   }
+}
+
+/** The metadata directory of the task's current implementation run, which is where the dispatcher reads its state. */
+function implementationMetadataDir({ task, kind, superseded }: Candidate, home: string): string | undefined {
+  const { pardevRun: run, pardevTask: slug } = task;
+  if (superseded || kind !== 'implementation' || !run || !slug) return undefined;
+  return [run, slug].every((part) => /^[\w-]+$/.test(part)) ? join(home, run, slug) : undefined;
+}
+
+function implementationWorkerRunning(tree: TrustedWorktree, kind: CleanupItem['kind'], metadataDir: string | undefined): boolean {
+  if (kind !== 'implementation') return false;
+  // The built-in runner keeps the metadata beside its checkout; an external runner keeps it under the run root only.
+  const beside = basename(tree.path) === 'worktree-checkout' ? [join(tree.path, '..')] : [];
+  return [...new Set([...beside, ...(metadataDir === undefined ? [] : [metadataDir])])].some((metadata) => {
+    // A runner records "running" before it spawns the detached child and writes its PID.
+    const state = readMetadata(metadata, 'state');
+    const pid = workerPidSchema.safeParse(readMetadata(metadata, 'pid')).data;
+    return pid === undefined ? state === 'running' : processExists(pid);
+  });
 }
 
 function reviewCandidate(db: WorkDb, { task, project }: Pick<Candidate, 'task' | 'project'>, home: string): Candidate | undefined {
@@ -163,10 +190,11 @@ function reviewCandidate(db: WorkDb, { task, project }: Pick<Candidate, 'task' |
   }
 }
 
-function planItem(db: WorkDb, candidate: Candidate, archiveDir?: string): CleanupItem {
+function planItem(db: WorkDb, candidate: Candidate, { archiveDir, home }: { archiveDir: string | undefined; home: string }): CleanupItem {
   const { task, project, kind, worktree, branch, superseded } = candidate;
+  const metadataDir = implementationMetadataDir(candidate, home);
   const origin = superseded ? { superseded } : {
-    runId: kind === 'review' ? task.reviewPardevRun : task.pardevRun,
+    runId: kind === 'review' ? task.reviewPardevRun : task.pardevRun, ...(metadataDir === undefined ? {} : { metadataDir }),
   };
   const keep = (reason: string): CleanupItem => ({
     taskId: task.id, kind, worktree, branch, ...origin, removeWorktree: false, deleteBranch: false, reason,
@@ -176,6 +204,7 @@ function planItem(db: WorkDb, candidate: Candidate, archiveDir?: string): Cleanu
   let dirty: boolean;
   try {
     tree = openTrustedWorktree(db.validateRepoPath(project.repoPath), db.validateRepoPath(worktree));
+    if (implementationWorkerRunning(tree, kind, metadataDir)) return keep('the implementation worker is still running');
     dirty = checkoutHasChanges(tree, kind);
     if (dirty && archiveDir === undefined) return keep('the checkout has uncommitted changes or untracked files');
   } catch (error) {
@@ -245,6 +274,9 @@ export function runCleanup(db: WorkDb, items: readonly CleanupItem[]): readonly 
       const repo = db.validateRepoPath(project.repoPath);
       const tree = openTrustedWorktree(repo, db.validateRepoPath(item.worktree));
       const dirty = checkoutHasChanges(tree, item.kind);
+      if (implementationWorkerRunning(tree, item.kind, item.metadataDir)) {
+        return notDone('skipped', 'the implementation worker is still running');
+      }
       if (dirty) {
         if (item.archiveDir === undefined) return notDone('skipped', 'the checkout changed after the plan');
         action = 'archive the checkout';
