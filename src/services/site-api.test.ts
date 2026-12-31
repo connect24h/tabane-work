@@ -203,6 +203,14 @@ describe('site API over HTTP', () => {
     if (dir) rmSync(dir, { recursive: true, force: true });
   });
 
+  it('keeps a task with mandatory local checks off remote sites', async () => {
+    db.updateProject('demo', { testCommand: 'true' });
+    const guarded = task(50, 'demo', { requiredCheck: 'test' });
+    const other = task();
+    expect((await claim()).task.id).toBe(other.id);
+    expect(db.getTask(guarded.id)?.status).toBe('ready');
+  });
+
   it('(1) gives one task to only one of two sites claiming concurrently on separate SQLite connections', async () => {
     const candidate = task();
     const barrier = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));

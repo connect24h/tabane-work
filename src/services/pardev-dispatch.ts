@@ -19,6 +19,7 @@ import {
 import { ExecutableNotFoundError, resolveExecutable } from './executable.ts';
 import { SAFE_GIT_ARGS } from './git-safety.ts';
 import { checkoutRoot, externalCheckoutRoot } from './limits.ts';
+import { implementationLessons } from './lessons.ts';
 import { prepareSharedDependencies } from './shared-deps.ts';
 import { COMMAND_TIMEOUT_MS } from './verification-environment.ts';
 import { declaresSiblingFileDeps, prepareSiblingFileDeps } from './sibling-file-deps.ts';
@@ -125,11 +126,18 @@ function launchAutoScan(db: WorkDb, input: AutoScanInput, ctx: LaunchContext): E
 function implementationPrompt(db: WorkDb, { project, task }: LauncherInput, ctx: LaunchContext): string {
   // The claim moved the last scan time to this launch if the task holds the scan right.
   const isAutoScan = task.kind === 'propose' && db.getProject(project.id)?.lastScannedAt === ctx.now.toISOString();
-  if (!isAutoScan) return buildTaskPrompt(project, task, ctx.lang);
-  return buildAutoScanPrompt(project, ctx.lang, {
+  if (isAutoScan) return buildAutoScanPrompt(project, ctx.lang, {
     goals: db.goals.list({ projectId: project.id }),
     tasks: db.listScanTasks(project.id).filter(({ id }) => id !== task.id),
   });
+  const prompt = buildTaskPrompt(project, task, ctx.lang);
+  if (ctx.pardevBin !== undefined || task.kind !== 'implement' || project.autonomy.edit_worktree !== 'auto') return prompt;
+  const lessons = implementationLessons(db.listTasks({ projectId: project.id }), project.id, {
+    taskId: task.id, now: ctx.now, lang: ctx.lang, canRunTests: project.autonomy.run_tests === 'auto',
+  });
+  if (!lessons.length) return prompt;
+  const heading = ctx.lang === 'ja' ? 'このプロジェクトで繰り返した失敗を防ぐために' : 'Checks for recurring project issues';
+  return [prompt, '', `## ${heading}`, ...lessons.map((line) => `- ${line}`)].join('\n');
 }
 
 function tryLaunchImplementation(

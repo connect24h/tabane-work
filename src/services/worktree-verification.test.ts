@@ -64,7 +64,18 @@ describe('verifyWorktree', () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
-  function verify(testCommand: string) {
+  it('enforces both checks in order and never lets a passing lint hide a failed test', () => {
+    expect(verify('echo test', 'echo lint', 'both')).toMatchObject({
+      passed: true, output: 'Configured verification\ntest\n\nLint\nlint',
+    });
+    expect(verify('exit 4', 'true', 'both').passed).toBe(false);
+    expect(verify(null, 'true', 'lint').passed).toBe(true);
+    expect(verify('true', null, 'both').passed).toBe(false);
+    expect(verify('true', 'exit 8', 'test').passed).toBe(true);
+    expect(verify('true', 'exit 8').passed).toBe(true);
+  });
+
+  function verify(testCommand: string | null, lintCommand: string | null = null, required?: 'test' | 'lint' | 'both') {
     return verifyWorktree({
       id: 'fixture',
       repoPath: dir,
@@ -72,7 +83,7 @@ describe('verifyWorktree', () => {
       priority: 50,
       concurrency: 1,
       testCommand,
-      lintCommand: null,
+      lintCommand,
       slackChannel: null,
       quietHours: null,
       autonomy: DEFAULT_AUTONOMY,
@@ -84,7 +95,7 @@ describe('verifyWorktree', () => {
       allocation: null,
       createdAt: '2026-01-01T00:00:00Z',
       updatedAt: '2026-01-01T00:00:00Z',
-    }, { path: dir, gitDir: dir, commonDir: dir });
+    }, { path: dir, gitDir: dir, commonDir: dir }, required);
   }
 
   function expectOutput(testCommand: string, expected: string): void {

@@ -28,6 +28,8 @@ import {
 import { renderWorkBoard } from '../render/work-board.ts';
 import { handleProjectAllocate } from './allocation-cli.ts';
 import { handleGoal, handleTaskLink, parseGoalId } from './goal-cli.ts';
+import { requiredCheckSchema } from '../domain/required-check.ts';
+import { handleMorning } from './morning-cli.ts';
 import { handleInbox } from './inbox-cli.ts';
 import { handleResults } from './results-cli.ts';
 import { handleTrace, weeklyTrace } from './trace-cli.ts';
@@ -127,12 +129,14 @@ Workspace commands (tabane-work):
   site attempt list [--json]            List site attempts
   site attempt release <attempt-id> [--yes]  Return the task to ready (--yes without a terminal)
   task list|add|propose|approve|reject|done  Manage backlog and auto-discovered proposals
+  task add|propose ... [--require test|lint|both]  Enforce local implementation checks
   task done <id> [--] [summary]         Mark a task done (use -- before text starting with a dash)
   task done <id> --resolved [--] <reason>  Close a rejected task as done, keeping its decision date
   task reject <id> [--] <reason>        Reject a task; the reason is required
   task diff <id>                        Print a task's changes through the trusted worktree checks
   task approve <id> [--yes]             Show the worker prompt, then confirm (--yes without a terminal)
   task link <id> <goal-id|none>         Link a task to an active goal of its project (task add --goal <id> too)
+  morning [--json]                      Show pending decisions and the last 24 hours of activity
   inbox [--json]                        Show tasks waiting for a decision and recent failures
   results [--json] [--days 7]           Summarize project outcomes and waiting tasks
                                        tabane-work results --json | tabane work-results publish
@@ -590,6 +594,7 @@ function handleTask(args: readonly string[], db: WorkDb, { cfg, rt }: ProjectCli
         : tasks
             .map((t) => [
               `#${String(t.id).padEnd(4)} ${terminalSafe(t.projectId).padEnd(14)} ${t.status.padEnd(9)} ${t.category}/${t.risk} prio:${t.priority} ${t.goalId === null ? '' : `goal:#${t.goalId} `}${terminalSafe(t.title)}`,
+              ...(t.requiredCheck ? [`      require: ${t.requiredCheck}`] : []),
               ...(t.reviewStatus === 'error'
                 ? [`      ${cfg.lang === 'ja' ? 'レビュー未実施' : 'Review incomplete'}${t.reviewNotes ? ` (${terminalSafe(t.reviewNotes)})` : ''}`]
                 : t.reviewStatus === 'needs_fix' ? [cfg.lang === 'ja' ? '      要修正' : '      Needs fix'] : []),
@@ -612,6 +617,7 @@ function handleTask(args: readonly string[], db: WorkDb, { cfg, rt }: ProjectCli
         risk: { type: 'string', default: 'medium' },
         priority: { type: 'string', default: '50' },
         worker: { type: 'string' },
+        require: { type: 'string' },
         by: { type: 'string', default: sub === 'propose' ? 'agent' : 'user' },
         goal: { type: 'string' },
         json: { type: 'boolean', default: false },
@@ -624,6 +630,7 @@ function handleTask(args: readonly string[], db: WorkDb, { cfg, rt }: ProjectCli
       projectId: values.project,
       title: values.title,
       description: values.desc,
+      ...(values.require === undefined ? {} : { requiredCheck: requiredCheckSchema.parse(values.require) }),
       kind: asEnum<TaskKind>(values.kind, TASK_KINDS, 'implement'),
       category: asEnum<TaskCategory>(values.category, TASK_CATEGORIES, 'feature'),
       risk: asEnum<TaskRisk>(values.risk, TASK_RISKS, 'medium'),
@@ -896,6 +903,7 @@ export function runCli(argv: readonly string[], rt: CliRuntime): number {
     return 0;
   }
   if (cmd === 'budget') return handleBudget(argv.slice(1), { cfg: loadLocalConfig(), rt });
+  if (cmd === 'morning') return handleMorning(argv.slice(1), rt.dbPath ?? defaultDbPath(), rt);
   if (cmd === 'report') return handleReport(argv.slice(1), rt);
 
   const cfg = loadLocalConfig();

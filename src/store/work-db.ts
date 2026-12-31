@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
+import { checkBlocker, requiredCheckSchema, type RequiredCheck } from '../domain/required-check.ts';
 import { z } from 'zod';
 import {
   assertSafeRepoPath,
@@ -82,6 +83,7 @@ export interface ProjectChanges {
 }
 
 export interface TaskRecord {
+  readonly requiredCheck?: RequiredCheck;
   readonly id: number;
   readonly projectId: string;
   readonly title: string;
@@ -121,6 +123,7 @@ export interface TaskRecord {
 export type TaskStart = Pick<TaskRecord, 'projectId' | 'category'>;
 
 export interface CreateTaskInput {
+  readonly requiredCheck?: RequiredCheck;
   readonly projectId: string;
   readonly title: string;
   readonly description: string;
@@ -193,6 +196,7 @@ CREATE TABLE IF NOT EXISTS tasks (
   project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
   title TEXT NOT NULL,
   description TEXT NOT NULL DEFAULT '',
+  required_check TEXT,
   kind TEXT NOT NULL DEFAULT 'implement',
   category TEXT NOT NULL DEFAULT 'feature',
   risk TEXT NOT NULL DEFAULT 'medium',
@@ -245,6 +249,7 @@ const COLUMN_MIGRATIONS = [
     ['site_only', 'ALTER TABLE projects ADD COLUMN site_only INTEGER NOT NULL DEFAULT 0'],
   ]],
   ['PRAGMA table_info(tasks)', [
+    ['required_check', 'ALTER TABLE tasks ADD COLUMN required_check TEXT'],
     ['review_status', "ALTER TABLE tasks ADD COLUMN review_status TEXT NOT NULL DEFAULT 'pending'"],
     ['review_worker', 'ALTER TABLE tasks ADD COLUMN review_worker TEXT'],
     ['review_notes', 'ALTER TABLE tasks ADD COLUMN review_notes TEXT'],
@@ -356,6 +361,7 @@ function mapTask(row: Record<string, unknown>): TaskRecord {
     projectId: str(row.project_id),
     title: str(row.title),
     description: str(row.description),
+    ...(row.required_check == null ? {} : { requiredCheck: requiredCheckSchema.parse(row.required_check) }),
     kind: str(row.kind) as TaskKind,
     category: str(row.category) as TaskCategory,
     risk: str(row.risk) as TaskRisk,
@@ -408,6 +414,15 @@ export function readReportSnapshot(dbPath: string, until: string): ReportSnapsho
     const projects = db.prepare('SELECT id, repo_path FROM projects ORDER BY id').all()
       .map((row) => ({ id: str(row.id), repoPath: str(row.repo_path) }));
     return { projects, tasks: readReportTasks(db, until) };
+  } finally {
+    db.close();
+  }
+}
+
+export function readMorningTasks(dbPath: string): readonly TaskRecord[] {
+  const db = new (process.getBuiltinModule('node:sqlite').DatabaseSync)(dbPath, { readOnly: true });
+  try {
+    return db.prepare('SELECT * FROM tasks ORDER BY priority DESC, id ASC').all().map(mapTask);
   } finally {
     db.close();
   }
@@ -685,7 +700,13 @@ export class WorkDb {
   }
 
   createTask(input: CreateTaskInput, now: Date = new Date()): TaskRecord {
-    if (!this.getProject(input.projectId)) throw new Error(`Unknown project: ${input.projectId}`);
+    const project = this.getProject(input.projectId);
+    if (!project) throw new Error(`Unknown project: ${input.projectId}`);
+    if (input.requiredCheck !== undefined) {
+      if (input.kind !== 'implement') throw new Error('Required checks are only available for implement tasks');
+      const blocker = checkBlocker(project, requiredCheckSchema.parse(input.requiredCheck));
+      if (blocker) throw new Error(blocker);
+    }
     const goalId = input.goalId ?? null;
     if (goalId !== null) this.goals.assertLinkable(goalId, input.projectId);
     const initialStatus: TaskStatus = input.proposed ? 'proposed' : 'ready';
@@ -695,8 +716,8 @@ export class WorkDb {
       .prepare(
         `INSERT INTO tasks (
           project_id, title, description, kind, category, risk, priority, status,
-          preferred_worker, created_by, goal_id, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          preferred_worker, created_by, goal_id, required_check, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         input.projectId,
@@ -710,6 +731,7 @@ export class WorkDb {
         input.preferredWorker ?? null,
         input.createdBy,
         goalId,
+        input.requiredCheck ?? null,
         ts,
         ts,
       );

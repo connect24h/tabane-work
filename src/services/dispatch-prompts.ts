@@ -180,6 +180,7 @@ export function buildTaskPrompt(project: ProjectRecord, task: TaskRecord, lang: 
     '',
     ...(task.reviewRounds > 0 && task.reviewNotes ? [t.findings, t.findingsNote, task.reviewNotes, ''] : []),
     t.done,
+    ...(task.requiredCheck ? [lang === 'ja' ? `必須の検証: ${task.requiredCheck}` : `Required checks: ${task.requiredCheck}`] : []),
     verifySection,
     t.report,
     t.rules,

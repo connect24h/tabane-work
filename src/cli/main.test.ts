@@ -486,6 +486,18 @@ describe('tabane-work CLI', () => {
     ]);
   });
 
+  it('reads the morning report without creating a database or migrating an existing one', () => {
+    expect(() => exec(['morning'])).toThrow();
+    expect(existsSync(dbPath)).toBe(false);
+    new WorkDb(dbPath).close();
+    const old = new DatabaseSync(dbPath);
+    old.exec('ALTER TABLE tasks DROP COLUMN required_check');
+    old.close();
+    const before = readFileSync(dbPath);
+    expect(JSON.parse(exec(['morning', '--json']).out)).toMatchObject({ decisions: [], failed: [] });
+    expect(readFileSync(dbPath)).toEqual(before);
+  });
+
   it('reports an existing database in Japanese Markdown and JSON without initializing absent state', () => {
     vi.stubEnv('PARDEV_HOME', join(dir, 'missing-runner'));
     expect(exec(['--help']).out).toContain('report [--since');
@@ -809,6 +821,17 @@ describe('tabane-work CLI', () => {
     expect(JSON.parse(exec(['task', 'list', '--json']).out)).toEqual([]);
     const ok = exec(['task', 'add', '--project', 'demo', '--title', 'Good priority', '--priority', '70', '--json']);
     expect(JSON.parse(ok.out)).toMatchObject({ priority: 70 });
+  });
+
+  it('persists optional verification requirements and rejects invalid or unavailable checks', () => {
+    exec(['project', 'add', '--id', 'demo', '--repo', gitRepo(), '--test', 'true']);
+    const cmd = ['task', 'propose', '--project', 'demo', '--title', 'Example', '--require'];
+    expect(() => exec([...cmd, 'unknown'])).toThrow();
+    expect(() => exec([...cmd, 'both'])).toThrow(/lint/i);
+    expect(() => exec([...cmd, 'test', '--kind', 'research'])).toThrow(/implement/);
+    exec([...cmd, 'test']);
+    expect(JSON.parse(exec(['task', 'list', '--json']).out)).toMatchObject([{ requiredCheck: 'test' }]);
+    expect(exec(['task', 'list']).out).toContain('require: test');
   });
 
   it.each(['done', 'reject'])('validates task %s before writing a decision', (action) => {

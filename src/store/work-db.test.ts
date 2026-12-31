@@ -169,6 +169,7 @@ describe('WorkDb', () => {
     const oldDb = new DatabaseSync(path);
     oldDb.exec(`
       ALTER TABLE projects DROP COLUMN focused_until;
+      ALTER TABLE tasks DROP COLUMN required_check;
       ALTER TABLE tasks DROP COLUMN review_status;
       ALTER TABLE tasks DROP COLUMN review_worker;
       ALTER TABLE tasks DROP COLUMN review_notes;
@@ -179,6 +180,12 @@ describe('WorkDb', () => {
     oldDb.close();
     db = new WorkDb(path, ['/tmp/protected-vault']);
     expect(db.getProject(project.id)?.focusedUntil).toBeNull();
+    expect(db.getTask(task.id)?.requiredCheck).toBeUndefined();
+    db.updateProject(project.id, { lintCommand: 'true' });
+    const checked = db.createTask({
+      projectId: project.id, title: 'New task', description: '', kind: 'implement', requiredCheck: 'lint',
+      category: 'lint', risk: 'low', priority: 50, proposed: false, createdBy: 'user',
+    });
     expect(db.getTask(task.id)).toMatchObject({
       description: 'Keep me', reviewStatus: 'pending', reviewRounds: 0, reviewPardevRun: null, reviewPardevTask: null,
     });
@@ -186,6 +193,7 @@ describe('WorkDb', () => {
     expect(db.setProjectFocus(project.id, date).focusedUntil).toBe(date);
     db.close();
     db = new WorkDb(path, ['/tmp/protected-vault']);
+    expect(db.getTask(checked.id)?.requiredCheck).toBe('lint');
     expect(db.getProject(project.id)?.focusedUntil).toBe(date);
   });
 

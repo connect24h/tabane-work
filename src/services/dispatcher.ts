@@ -32,6 +32,7 @@ import {
   type BacklogCounts, type DiskReading,
 } from './limits.ts';
 import { canDispatchReview, MISSING_WORKTREE_REASON } from './pardev-dispatch.ts';
+import { checkBlocker } from '../domain/required-check.ts';
 import { verifyWorktree } from './worktree-verification.ts';
 
 export { executeDispatchPlan, type ExecutedTask } from './pardev-dispatch.ts';
@@ -178,8 +179,9 @@ function assignTasks(tasks: readonly TaskRecord[], state: PlanningState, limit: 
       continue;
     }
     if (assignments.length >= limit) continue;
+    const requiredBlocker = project && !review && task.requiredCheck ? checkBlocker(project, task.requiredCheck) : null;
     const skip = project
-      ? projectSkipReason(project, state, review) ?? (review ? null : backlogSkipReason(task, state))
+      ? requiredBlocker ?? projectSkipReason(project, state, review) ?? (review ? null : backlogSkipReason(task, state))
       : `project ${task.projectId} is missing`;
     if (!project || skip) {
       state.skippedReasons.push(`task #${task.id}: ${skip}`);
@@ -579,8 +581,12 @@ function syncFinishedTask(
     if (deadPid === null && exitCode === 0) verificationSummary = MISSING_WORKTREE_REASON;
   }
 
+  if (verifyPassed && task.requiredCheck && !diffStat.length) {
+    verifyPassed = false;
+    verificationSummary = 'required verification failed: no changes';
+  }
   if (verifyPassed && task.kind !== 'propose' && project && tree && diffStat.length > 0) {
-    const verification = verifyWorktree(project, tree);
+    const verification = verifyWorktree(project, tree, task.requiredCheck);
     verifyPassed = verification.passed;
     verificationSummary = verification.summary;
     verificationOutput = verification.output ?? '';

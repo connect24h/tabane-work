@@ -309,7 +309,7 @@ export class SiteAttemptStore {
     const backlog = countBacklog(history);
     let skippedForQuota = false;
     for (const task of ready) {
-      if (!eligible.has(task.id) || reviewWaitingStopReason(limits, backlog, task.projectId)) continue;
+      if (task.requiredCheck || !eligible.has(task.id) || reviewWaitingStopReason(limits, backlog, task.projectId)) continue;
       // Rework continues its own implementation, so only first rounds count as duplicates.
       if (task.kind === 'implement' && task.reviewRounds === 0 && active.has(implementationKey(task))) continue;
       const compatible = workers.filter((worker) => task.preferredWorker === null || task.preferredWorker === worker);

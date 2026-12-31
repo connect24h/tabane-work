@@ -1007,6 +1007,37 @@ function finishedImplementationWithVerification(testCommand: string, change: (wo
   return { task, worktree };
 }
 
+it('waits when a project revokes permission for a required check', () => {
+  const project = addProject('demo');
+  db.updateProject('demo', { testCommand: 'true' });
+  const task = db.createTask({
+    projectId: 'demo', title: 'Require tests', description: '', kind: 'implement', requiredCheck: 'test',
+    category: 'test', risk: 'low', priority: 50, proposed: false, createdBy: 'user',
+  }, NOW);
+  db.upsertProject({ ...project, testCommand: 'true', autonomy: { ...project.autonomy, run_tests: 'deny' } });
+  const plan = planDispatch(db, roomyBudget(), { now: NOW });
+  expect(plan.assignments).toHaveLength(0);
+  expect(plan.skippedReasons).toContain(`task #${task.id}: required checks need run_tests: auto`);
+  expect(db.getTask(task.id)?.status).toBe('ready');
+});
+
+it.each([true, false])('requires lint even when the worker exits successfully (changed=%s)', (changed) => {
+  const { task } = finishedImplementationWithVerification('true', (path) => {
+    if (changed) writeFileSync(join(path, 'tracked'), 'changed');
+  });
+  db.updateProject('demo', { lintCommand: 'exit 7' });
+  const raw = new DatabaseSync(join(dir, 'work.db'));
+  try {
+    raw.prepare('UPDATE tasks SET required_check = ? WHERE id = ?').run('both', task.id);
+  } finally {
+    raw.close();
+  }
+  syncRunningTasks(db, { pardevHome: dir, now: NOW });
+  expect(db.getTask(task.id)).toMatchObject({
+    status: 'failed', verificationSummary: expect.stringContaining(changed ? 'lint failed' : 'no changes'),
+  });
+});
+
 describe('central verification dependency preparation and diagnostics', () => {
   afterEach(() => vi.unstubAllEnvs());
 

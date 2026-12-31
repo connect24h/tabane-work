@@ -178,6 +178,23 @@ tabane-work results --json | tabane work-results publish
 
 `results` reads this environment’s task database and uses the board’s results summary. It includes enabled projects and paused projects with task activity in the window. JSON includes up to 100 projects and the 20 newest outcomes per project. Invalid project IDs are skipped with a warning on stderr.
 
+## Required checks for local implementations
+
+Use `--require test`, `--require lint` or `--require both` with `task add` or `task propose`. For example, on a project with both commands configured:
+
+```sh
+tabane-work task propose --project demo --title "Fix result ordering" --require both
+tabane-work task list --status proposed
+```
+
+Only the project's configured commands run. Registration requires permission to edit and test automatically and all requested commands. Dispatch waits if those conditions change. Site workers cannot claim these tasks. Sync fails them on an empty diff or a failed check. A required lint check runs after any configured test. Omitting the option preserves the usual checks. Manual `task done` remains an operator override.
+
+For writable implementations the built-in runner adds fixed reminders when at least two distinct tasks in the same project had a similar issue in the last 14 days. Categories cover dependency preparation, verification and review returns. Reminders never copy historical logs or review notes.
+
+## Morning summary
+
+`tabane-work morning` lists pending decisions, reviewed work awaiting integration and failures from the last seven days. It also lists completions, updated tasks with rework history and skipped verification over the last 24 hours. Groups can overlap. Use `inbox` for details. With `--json` each reference includes only the task and project IDs and the task and review states. This command does not schedule or send notifications.
+
 ## Weekly operating report
 
 ```sh

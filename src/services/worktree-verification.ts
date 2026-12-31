@@ -2,6 +2,7 @@ import { spawnSync } from 'node:child_process';
 import { closeSync, existsSync, fstatSync, mkdtempSync, openSync, readSync, rmdirSync, rmSync, unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { checkBlocker, type RequiredCheck } from '../domain/required-check.ts';
 import { terminalSafe } from '../render/terminal-text.ts';
 import type { ProjectRecord } from '../store/work-db.ts';
 import type { TrustedWorktree } from './pardev-worktree.ts';
@@ -31,11 +32,13 @@ interface CommandResult {
   readonly output: string;
 }
 
-export function verifyWorktree(project: ProjectRecord, tree: TrustedWorktree): VerificationResult {
+export function verifyWorktree(project: ProjectRecord, tree: TrustedWorktree, required?: RequiredCheck): VerificationResult {
+  const blocker = required && checkBlocker(project, required);
+  if (blocker) return { passed: false, summary: `required verification failed: ${blocker}` };
   if (project.autonomy.run_tests !== 'auto') {
     return { passed: true, summary: `verification skipped: run_tests is ${project.autonomy.run_tests}` };
   }
-  if (!project.testCommand) return { passed: true, summary: 'verification skipped: no configured test command' };
+  if (!required && !project.testCommand?.trim()) return { passed: true, summary: 'verification skipped: no configured test command' };
 
   const cwd = tree.path;
   const options = { cwd, env: verificationEnvironment() };
@@ -53,13 +56,19 @@ export function verifyWorktree(project: ProjectRecord, tree: TrustedWorktree): V
     }
   }
 
-  const check = runCommand(['bash', '-c', project.testCommand], options);
-  if (check.output) output.push(`Configured verification\n${check.output}`);
-  return {
-    passed: check.failure === undefined,
-    summary: check.failure ? failureSummary('configured verification', check) : 'configured verification passed',
-    output: output.join('\n\n'),
-  };
+  const checks = [
+    ['configured verification', project.testCommand],
+    ['lint', required && required !== 'test' ? project.lintCommand : null],
+  ] as const;
+  const passed: string[] = [];
+  for (const [stage, command] of checks) {
+    if (!command?.trim()) continue;
+    const check = runCommand(['bash', '-c', command], options);
+    if (check.output) output.push(`${stage === 'lint' ? 'Lint' : 'Configured verification'}\n${check.output}`);
+    if (check.failure) return { passed: false, summary: failureSummary(stage, check), output: output.join('\n\n') };
+    passed.push(stage);
+  }
+  return { passed: true, summary: `${passed.join(' and ')} passed`, output: output.join('\n\n') };
 }
 
 function failureSummary(stage: string, result: CommandResult): string {
