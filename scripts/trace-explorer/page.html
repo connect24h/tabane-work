@@ -1,0 +1,21 @@
+<!doctype html><html lang="ja"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-SCRIPT_HASH'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer"><title>Stratum | tabane</title><style>/*STYLE*/</style></head>
+<body><header><div><a href="./">← tabane</a><strong>Stratum</strong><a href="./work.html">タスク管理 ↗</a><time id="stamp"></time><button id="refresh">更新</button></div></header>
+<main>
+<div class="headline"><div><h1>セッション分析</h1><p>各環境で直近7日間に更新したタスクが対象です。時刻は端末の現地時間で表示します。</p></div><button id="save">CSV を保存 ↓</button></div>
+<p id="notice" hidden></p>
+<form id="filters" role="search">
+<select id="env" aria-label="環境" hidden><option value="">全環境</option></select><input id="query" placeholder="番号・タスク名で検索" aria-label="番号・タスク名" type="search">
+<select id="agent" aria-label="エージェント"><option value="">全エージェント</option><option value="claude">Claude Code</option><option value="codex">Codex</option></select>
+<select id="role" aria-label="工程"><option value="">すべての工程</option><option value="work">実装</option><option value="review">レビュー</option></select>
+<select id="issue" aria-label="絞り込み"><option value="">すべての状態</option><option value="errors">ツールエラーあり</option><option value="any">異常検知あり</option><option value="repeated_shell_failure">コマンド失敗の繰り返し</option><option value="edit_test_loop">編集とテストの反復</option><option value="error_burst">エラー集中</option><option value="unverified_edit">未検証の編集</option></select>
+<button type="reset">解除</button></form>
+<div class="overview"><section><div class="bar"><h2>セッションの推移</h2><select id="metric" aria-label="グラフの指標"><option value="runs">セッション数</option><option value="tokens">トークン数</option><option value="toolErrors">ツールエラー数</option><option value="durationMs">累計時間</option></select></div>
+<div id="chart"></div><div class="legend"><span>日付を選んで絞り込み</span><button id="clearDay">全期間</button></div></section>
+<section><div class="bar"><h2>エージェント比較</h2><small id="count"></small></div><div id="compare"></div></section></div>
+<div class="workspace"><section><div class="bar"><h2 id="tasks">タスク</h2><select id="order" aria-label="並び順"><option value="toolErrors">エラーが多い順</option><option value="recent">新しい順</option><option value="tokens">トークンが多い順</option><option value="durationMs">累計時間が長い順</option><option value="runs">実行回数が多い順</option></select></div><div id="list"></div></section>
+<section id="focus"><div id="detail"></div></section></div>
+<footer>トークン数には推定値を含む場合があります。累計時間は並行実行を含む各セッションの合計です。異常検知は Claude Code のみ対応しています。ツールエラーの記録方法はエージェントによって異なります。</footer></main>
+<script type="application/json" id="data">/*PAYLOAD*/</script><script>/*CLIENT*/</script></body></html>

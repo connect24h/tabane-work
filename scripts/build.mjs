@@ -1,4 +1,4 @@
-import { chmod, readFile } from 'node:fs/promises';
+import { chmod, copyFile, readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 import { z } from 'zod';
@@ -27,3 +27,15 @@ const { metafile } = await build({
 await chmod(output, 0o755);
 // The bundle contains these packages, so their licenses ship with it.
 writeNotices(metafile);
+
+const explorer = fileURLToPath(new URL('../dist/tabane-stratum.mjs', import.meta.url));
+await build({
+  ...bundleOptions,
+  entryPoints: ['scripts/trace-explorer/generate.mjs'],
+  outfile: explorer,
+  banner: { js: "#!/usr/bin/env node\nimport { createRequire } from 'node:module'; const require = createRequire(import.meta.url);" },
+});
+await chmod(explorer, 0o755);
+for (const file of ['page.html', 'style.css', 'viewer.js']) {
+  await copyFile(new URL('./trace-explorer/' + file, import.meta.url), new URL('../dist/' + file, import.meta.url));
+}

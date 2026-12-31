@@ -6,6 +6,7 @@ import type { LimitScope, LimitStop } from '../services/limits.ts';
 import { summarizeResults } from '../services/results.ts';
 import type { GoalRecord } from '../store/goals.ts';
 import type { ProjectRecord, TaskRecord, TaskStart } from '../store/work-db.ts';
+import { renderEnvironments } from './environment-results.ts';
 import { renderGoalSections } from './board-goals.ts';
 
 /** Approve and reject buttons, posted to `tabane-work serve` on the same origin as the board. */
@@ -24,6 +25,7 @@ export interface BoardInput {
   readonly generatedAt: Date;
   readonly timeZone: string;
   readonly links: readonly BoardLink[];
+  readonly environments?: unknown;
   /** Interface language, `en` by default. */
   readonly lang?: Lang;
   /** Limits that currently stop new work, shown at the top of the board. */
@@ -687,6 +689,7 @@ ${BOARD_STYLE}
 </header>
 
 <main>
+  ${input.environments ? renderEnvironments(input.environments, input.lang ?? 'en') : ''}
   ${input.boardMode === 'results' ? renderResults(input, t) : ''}
   ${renderLimitStops(input.limitStops ?? [], input.generatedAt, t)}
   <section aria-labelledby="pacing-heading">

@@ -1,0 +1,113 @@
+# Stratum の画面を使う
+
+**tabane-stratum** は Claude Code と Codex のセッションを集計し、ブラウザで開ける HTML を作ります。
+公式のデスクトップアプリは不要です。
+タスクは登録した環境で実行し、ほかの環境とは集計結果だけを共有できます。
+
+## 3つのリポジトリを一括で導入する
+
+空の作業ディレクトリで実行します。
+Git、Node.js 22.13 以上（23 系は 23.4 以上）、npm、pnpm 10、Rust の安定版、Cargo、C コンパイラを用意してください。
+非公開のリポジトリを取得するには、読み取り権限のある GitHub アカウントと SSH の設定が必要です。
+
+```bash
+git clone -b feat/stratum-environments git@github.com:connect24h/tabane.git
+git clone -b feat/stratum-environments git@github.com:connect24h/tabane-work.git
+git clone -b stable git@github.com:connect24h/stratum-trace.git
+cd tabane-work
+./scripts/install.sh --all
+export PATH="$HOME/.local/bin:$PATH"
+tabane --version
+tabane-work --version
+tabane-stratum --help
+stratum-trace --harness codex ../stratum-trace/tests/fixtures/codex/rollout-main.jsonl
+```
+
+別々のディレクトリに置いている場合は `--all` の代わりに `--with-tabane DIR --with-stratum DIR` を指定します。
+既存の独自ランチャーがある場合は上書きを避けるために停止します。
+その場合は `PREFIX="$HOME/.local/tabane-tools" ./scripts/install.sh --all` で別の場所に導入し、その配下の `bin` を PATH の先頭に追加してください。
+既存設定は保持します。
+インストールだけでは送信、定期実行、Web 公開を開始しません。
+
+Rust の解析 CLI [stratum-trace](https://github.com/connect24h/stratum-trace) は AGPL-3.0-only の独立したプログラムです。
+tabane-work は解析時に別プロセスで呼び出します。
+自分で導入した CLI を指定する場合は `TABANE_WORK_STRATUM_TRACE` に実行ファイルの絶対パスを設定します。
+
+## この環境だけで使う
+
+初めての場合は [README の手順](../README.ja.md)でプロジェクトとタスクを登録してください。
+セッションの記録がないタスクは分析画面に表示されません。
+
+```bash
+umask 077
+tabane-work project list
+tabane-stratum -o stratum.html > report.json
+```
+
+ブラウザで `stratum.html` を開き、番号かタイトルで検索します。
+例えば `#12` でタスク番号を完全一致で検索できます。
+タスクを選ぶと作業概要、実装とレビューの実行履歴、トークン数、ツールエラーを確認できます。
+直近7日間に更新されたタスクが対象です。
+1タスクにつき新しいログを50件まで読み、集計は30秒で打ち切ります。
+一部の結果だけを表示するときは画面に注意書きが出ます。
+異常検知は Claude Code のみです。
+
+## ほかの環境の結果も見る
+
+[tabane の台帳設定](https://github.com/connect24h/tabane/blob/feat/stratum-environments/docs/STRATUM.ja.md)に従い、環境ごとに異なる名前と共通のダッシュボード公開鍵を設定します。
+すでに設定済みなら初期化は不要です。
+先に表示側を更新してから、各環境で送信する内容を確認します。
+
+```bash
+tabane doctor
+tabane-work results --json --counts-only
+```
+
+集計を共有する環境で次のコマンドを実行します。
+画面を作る環境のプロジェクト別の件数も載せるには、そこでも実行します。
+
+```bash
+tabane-stratum-sync publish
+```
+
+送信対象はプロジェクト ID、件数、タスク番号、エージェント名、レビュー番号、開始時刻、所要時間、イベント数、トークン数、ツールの呼び出しと失敗の件数、異常の種類と件数です。
+タスク名、説明文、プロンプト、ログ本文は送りません。
+同じ環境で従来の件数だけの定期送信も実行すると、次回の送信で履歴が上書きされます。
+定期実行する場合は、既存の件数送信をこのコマンドに置き換えてください。
+
+次のコマンドはダッシュボードを作る環境で実行します。
+データを送信せず、台帳の同期と画面の更新を行います。
+
+```bash
+TABANE_VIEW_DIR="$HOME/tabane-views" tabane-stratum-sync dashboard
+```
+
+| 開くファイル | 確認できる内容 |
+| --- | --- |
+| index.html | 各環境の利用量、プロジェクトごとの実績、この環境のセッション合計 |
+| work.html | 環境別の件数と、この環境のタスク一覧 |
+| stratum.html | 全環境または選択した環境の実行履歴 |
+
+`work.html` の操作ボタンはこの環境のタスクだけに作用します。
+同じ番号のタスクがあっても、環境名が違えば別の履歴として表示します。
+リモートのタスクはタイトルの代わりに環境名と番号で探します。
+画面の更新ボタンは現在の HTML を再読み込みします。
+新しい履歴を取り込むには、送信と画面生成をもう一度実行します。
+
+3ページ間を移動するには、tabane の設定の `dashboard.links` に `{"label":"タスク管理","href":"./work.html"}` と `{"label":"Stratum","href":"./stratum.html"}` を追加します。
+tabane-work の設定の `boardLinks` には `{"label":"tabane","href":"./index.html"}` と `{"label":"Stratum","href":"./stratum.html"}` を追加します。
+既存のリンクは残し、重複する項目だけ置き換えてください。
+
+## 更新とトラブル対応
+
+- 更新時は3つの作業ディレクトリでそれぞれ `git pull --ff-only` を実行し、インストールを繰り返します。
+- 環境が見つからない場合は、台帳の送信先、公開鍵、送信時の警告を確認します。
+  件数だけを送信した環境は Stratum の選択肢に表示されません。
+- セッションが0件のときは、実行したタスクの番号で `tabane-work trace 12 --json` のように確認します。
+  ログの場所を変更した場合は `TABANE_WORK_CLAUDE_PROJECTS_DIR` と `TABANE_WORK_CODEX_SESSIONS_DIR` を指定します。
+- 一括導入後は、開発用の端末で `bash scripts/test-stratum.sh` を実行すると、架空の2環境とローカルの Git リポジトリで確認できます。
+
+画面にはこの環境のタスク名と説明文の一部が含まれます。
+文字列の自動除外だけで機密情報をすべて取り除くことはできません。
+HTML、CSV、復号した JSON、秘密鍵、タスク DB は台帳やソースコードのリポジトリに置かないでください。
+Web 配信する場合は認証を有効にしてください。

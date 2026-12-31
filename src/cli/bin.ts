@@ -1,3 +1,5 @@
+import { existsSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { unsupportedNodeMessage } from './node-version.ts';
 import { suppressSqliteExperimentalWarning } from './warnings.ts';
 
@@ -18,6 +20,10 @@ try {
     import('../services/pardev-dispatch.ts'),
   ]);
   const args = process.argv.slice(2);
+  if (['report', 'trace'].includes(args[0] ?? '') && process.env.TABANE_WORK_STRATUM_TRACE === undefined) {
+    const sibling = fileURLToPath(new URL('./stratum-trace', import.meta.url));
+    if (existsSync(sibling)) process.env.TABANE_WORK_STRATUM_TRACE = sibling;
+  }
   const rt = { stdout: process.stdout, stderr: process.stderr };
   const wantsHelp = args.includes('--help') || args.includes('-h');
   const server = wantsHelp ? null : args[0] === 'serve' ? startServe(args.slice(1), rt)

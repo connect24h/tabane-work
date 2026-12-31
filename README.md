@@ -31,6 +31,8 @@ Run `tabane build -o "$HOME/tabane-report.html"` on the dashboard host. Omitting
 
 ## Install
 
+[Install all three tools and compare environments in Stratum](docs/STRATUM.md).
+
 The project supports Linux and macOS with Node.js 22.13 or later (23.4 or later on Node.js 23), where `node:sqlite` needs no flag.
 To build from Git, install pnpm 10 and npm, then run:
 
@@ -323,7 +325,7 @@ Counts with no matches are zero and missing measurements or rates are `null`.
 
 ### Optional session traces
 
-Set `TABANE_WORK_STRATUM_TRACE` to the absolute path of a separately installed `stratum-trace` executable.
+Use `scripts/install.sh --all` or set `TABANE_WORK_STRATUM_TRACE` to the absolute path of a separately installed `stratum-trace` executable.
 Run `tabane-work trace 12` or `tabane-work trace 12 --json` for per-session metrics and totals.
 The command reads the 50 most recently modified matching logs per task across Claude and Codex.
 Override `~/.claude/projects` with `TABANE_WORK_CLAUDE_PROJECTS_DIR` and `~/.codex/sessions` with `TABANE_WORK_CODEX_SESSIONS_DIR`.
