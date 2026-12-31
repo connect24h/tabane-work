@@ -25,10 +25,13 @@ tabane-work board
 tabane-work morning --save
 test -s "$XDG_STATE_HOME/tabane/morning/latest.md"
 tabane-work merge-local --project demo
+tabane-work task propose --project demo --title "Private proposed task"
+tabane-work task done 1
 tabane-work results --json --counts-only | tabane work-results publish
 test -s "$HOME/ledger/work/demo.json.age"
 tabane build -o "$HOME/report.html"
 grep -q work-project-demo "$HOME/report.html"
+if grep -q Fixture "$HOME/report.html"; then echo "Unexpected task title in counts-only report" >&2; exit 1; fi
 units="$XDG_CONFIG_HOME/systemd/user"
 for name in dispatch board collect morning results merge@; do
   test -s "$units/tabane-work-$name.timer"
