@@ -104,7 +104,8 @@ it("keeps the base commit's own ignore rules, including nested files, anchors an
   const patch = readWorktreePatch(tree, base);
   expect(addedFiles(patch).sort()).toEqual([...shown].sort());
   expect(readWorktreeDiffStat(tree, base)).toBe(`${shown.length + 2} files changed`);
-});
+// Runs many git processes, which exceeds the default 5 s limit on a loaded host.
+}, 30_000);
 
 describe('limits on untracked content', () => {
   it('fails closed when a worker adds more files than can be reviewed', () => {

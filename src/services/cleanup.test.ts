@@ -175,7 +175,8 @@ it.each([false, true])('removes verified sibling copies with archiveDirty=%s', (
     vi.unstubAllEnvs();
     if (existsSync(copy)) chmodSync(copy, 0o700);
   }
-});
+// Runs many git and shell processes, which exceeds the default 5 s limit on a loaded host.
+}, 30_000);
 
 it('archives a finished checkout before removing it, preserving binary changes and excluding ignored files', () => {
   writeFileSync(join(repo, '.gitignore'), 'node_modules/\n');
