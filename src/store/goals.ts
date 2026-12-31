@@ -141,8 +141,9 @@ export class GoalStore {
     const fields = (Object.keys(parsed) as (keyof GoalInput)[]).filter((key) => parsed[key] !== undefined);
     if (fields.length === 0) throw new Error('Nothing to update');
     const sets = fields.map((key) => `${COLUMNS[key]} = ?`).join(', ');
-    this.db.prepare(`UPDATE goals SET ${sets}, updated_at = ? WHERE id = ?`)
+    const res = this.db.prepare(`UPDATE goals SET ${sets}, updated_at = ? WHERE id = ? AND status = 'active'`)
       .run(...fields.map((key) => parsed[key] ?? null), now.toISOString(), id);
+    if (Number(res.changes) === 0) throw this.conflict(id);
     return this.require(id);
   }
 
@@ -150,7 +151,9 @@ export class GoalStore {
     if (status !== 'achieved' && status !== 'dropped') throw new Error(`Invalid closing status: ${String(status)}`);
     this.requireActive(id);
     const ts = now.toISOString();
-    this.db.prepare('UPDATE goals SET status = ?, closed_at = ?, updated_at = ? WHERE id = ?').run(status, ts, ts, id);
+    const res = this.db.prepare(`UPDATE goals SET status = ?, closed_at = ?, updated_at = ? WHERE id = ? AND status = 'active'`)
+      .run(status, ts, ts, id);
+    if (Number(res.changes) === 0) throw this.conflict(id);
     return this.require(id);
   }
 
@@ -166,6 +169,13 @@ export class GoalStore {
     const goal = this.get(id);
     if (!goal) throw new Error(`Goal not found: ${id}`);
     return goal;
+  }
+
+  /** The error for a write that matched no active goal: another process closed or removed it after the check. */
+  private conflict(id: number): Error {
+    const goal = this.get(id);
+    if (!goal) return new Error(`Conflict: goal #${id} was removed by another process; nothing was changed`);
+    return new Error(`Conflict: goal #${id} is already ${goal.status} (changed by another process); nothing was changed`);
   }
 
   private requireActive(id: number): GoalRecord {

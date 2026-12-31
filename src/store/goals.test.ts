@@ -4,10 +4,12 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { DEFAULT_AUTONOMY } from '../domain/autonomy.ts';
+import { GoalStore, type GoalCloseStatus } from './goals.ts';
 import { WorkDb } from './work-db.ts';
 
 const T0 = new Date('2026-12-11T00:00:00.000Z');
 const T1 = new Date('2026-12-12T00:00:00.000Z');
+const T2 = new Date('2026-12-13T00:00:00.000Z');
 
 describe('goals', () => {
   let dir: string;
@@ -88,6 +90,75 @@ describe('goals', () => {
     expect(() => db.goals.update(goal.id, { current: 1 }, T1)).toThrow(/already dropped/);
     const open = db.goals.add('demo', { title: 'Open', metric: 'm' }, T0);
     expect(() => db.goals.close(open.id, 'active' as never, T1)).toThrow(/Invalid closing status/);
+  });
+
+  describe('when another CLI closes the goal between the check and the write', () => {
+    let raw: DatabaseSync;
+    const opened: DatabaseSync[] = [];
+
+    /** A store on its own connection whose next goal UPDATE is preceded by a competing write from another CLI. */
+    function racingStore(compete: () => void): GoalStore {
+      raw = new DatabaseSync(join(dir, 'work.db'));
+      opened.push(raw);
+      let pending = true;
+      const racing = new Proxy(raw, {
+        get(target, prop) {
+          if (prop !== 'prepare') return Reflect.get(target, prop, target) as unknown;
+          return (sql: string) => {
+            if (pending && sql.startsWith('UPDATE goals')) {
+              pending = false;
+              compete();
+            }
+            return target.prepare(sql);
+          };
+        },
+      });
+      return new GoalStore(racing);
+    }
+
+    function addClosedMeanwhile(status: GoalCloseStatus) {
+      const goal = db.goals.add('demo', { title: 'Faster reviews', metric: 'hours', baseline: 12, target: 4, current: 8 }, T0);
+      const store = racingStore(() => {
+        db.goals.update(goal.id, { current: 4 }, T1);
+        db.goals.close(goal.id, status, T1);
+      });
+      return { goal, store, settled: () => db.goals.get(goal.id) };
+    }
+
+    afterEach(() => {
+      for (const connection of opened.splice(0)) connection.close();
+    });
+
+    it('keeps the closed metrics and reports the conflict to a later update', () => {
+      const { goal, store, settled } = addClosedMeanwhile('achieved');
+      const before = { ...goal, current: 4, status: 'achieved', updatedAt: T1.toISOString(), closedAt: T1.toISOString() };
+      expect(() => store.update(goal.id, { current: 99, target: 1, title: 'Rewritten' }, T2))
+        .toThrow(/Conflict: goal #\d+ is already achieved/);
+      expect(settled()).toEqual(before);
+    });
+
+    it('keeps the closing status and time and reports the conflict to a later close', () => {
+      const { goal, store, settled } = addClosedMeanwhile('achieved');
+      expect(() => store.close(goal.id, 'dropped', T2)).toThrow(/Conflict: goal #\d+ is already achieved/);
+      expect(settled()).toMatchObject({ status: 'achieved', closedAt: T1.toISOString(), updatedAt: T1.toISOString(), current: 4 });
+
+      const other = addClosedMeanwhile('dropped');
+      expect(() => other.store.close(other.goal.id, 'achieved', T2)).toThrow(/Conflict: goal #\d+ is already dropped/);
+      expect(other.settled()).toMatchObject({ status: 'dropped', closedAt: T1.toISOString(), updatedAt: T1.toISOString() });
+    });
+
+    it('reports the conflict when the goal is removed meanwhile', () => {
+      const goal = db.goals.add('demo', { title: 'Faster reviews', metric: 'hours' }, T0);
+      const store = racingStore(() => { raw.prepare('DELETE FROM goals WHERE id = ?').run(goal.id); });
+      expect(() => store.update(goal.id, { current: 1 }, T2)).toThrow(/Conflict: goal #\d+ was removed/);
+    });
+
+    it('still writes when nothing competes', () => {
+      const goal = db.goals.add('demo', { title: 'Faster reviews', metric: 'hours' }, T0);
+      const store = racingStore(() => undefined);
+      expect(store.update(goal.id, { current: 6 }, T1)).toMatchObject({ current: 6, status: 'active' });
+      expect(store.close(goal.id, 'achieved', T2)).toMatchObject({ current: 6, status: 'achieved', closedAt: T2.toISOString() });
+    });
   });
 
   it('links a task to an active goal of the same project when it is created or later', () => {
