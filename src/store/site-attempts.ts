@@ -46,6 +46,8 @@ export const PROJECT_SLOT_COUNT_SQL = `
 
 const LEASE_MS = 10 * 60_000;
 const HEARTBEAT_MAX_AGE_MS = 2 * 60_000;
+/** Audit rows older than this are deleted during site operations. */
+export const SITE_AUDIT_RETENTION_MS = 30 * 24 * 60 * 60_000;
 export const siteAttemptIdSchema = z.uuidv4();
 export const objectIdSchema = z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/);
 export const siteClaimSchema = z.strictObject({
@@ -167,9 +169,16 @@ export class SiteAttemptStore {
       .run(now.toISOString(), entry.siteId, entry.action, JSON.stringify(entry.detail ?? {}));
   }
 
+  /** Idle sites poll every 30 seconds and each poll is audited, so old rows are dropped as new ones arrive. */
+  private pruneAudit(now: Date): void {
+    this.db.prepare('DELETE FROM site_audit WHERE ts < ?')
+      .run(new Date(now.getTime() - SITE_AUDIT_RETENTION_MS).toISOString());
+  }
+
   operate(auth: SiteCredentials, operation: SiteOperation, now: Date): SiteOperationReply {
     return this.write(() => {
       this.expire(now);
+      this.pruneAudit(now);
       if (!this.work.sites.verifySiteToken(auth.id, auth.token)) {
         this.audit({ siteId: auth.id, action: 'auth_failed' }, now);
         return { kind: 'unauthorized' };

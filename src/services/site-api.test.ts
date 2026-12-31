@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { DEFAULT_AUTONOMY, type QuietHours } from '../domain/autonomy.ts';
 import { evaluateBudget, type BudgetSummary, type TabaneStatusOutput, type TabaneWindow } from '../domain/budget.ts';
+import { SITE_AUDIT_RETENTION_MS } from '../store/site-attempts.ts';
 import { WorkDb, type CreateTaskInput } from '../store/work-db.ts';
 import { expireStaleLaunches, planDispatch, syncRunningTasks } from './dispatcher.ts';
 import { createSiteApiServer } from './site-api.ts';
@@ -438,6 +439,27 @@ describe('site API over HTTP', () => {
     expect((await post('/v1/heartbeat', { freeDiskGb: -1 })).status).toBe(400);
     expect((await post(`/v1/attempts/${attempt.id}/result`, { ...result, generation: 1, summary: '字'.repeat(2001) })).status).toBe(400);
     expect((await post(`/v1/attempts/${attempt.id}/result`, { ...result, generation: 1, status: 'done' })).status).toBe(400);
+  });
+
+  it('removes audit rows older than the retention period during a site operation and keeps newer rows', async () => {
+    const cutoff = now.getTime() - SITE_AUDIT_RETENTION_MS;
+    const stamps = [cutoff - 86_400_000, cutoff - 1, cutoff, cutoff + 1].map((ms) => new Date(ms).toISOString());
+    const raw = new DatabaseSync(path);
+    try {
+      const insert = raw.prepare("INSERT INTO site_audit (ts, site_id, action, detail) VALUES (?, ?, 'claim_empty', '{}')");
+      for (const ts of stamps) insert.run(ts, a.id);
+    } finally {
+      raw.close();
+    }
+    const before = audit().filter((row) => !stamps.includes(String(row.ts)));
+
+    expect((await post('/v1/claim', {})).status).toBe(204);
+
+    const rows = audit();
+    expect(rows.filter((row) => stamps.includes(String(row.ts))).map((row) => row.ts)).toEqual(stamps.slice(2));
+    expect(rows.filter((row) => !stamps.includes(String(row.ts)))).toEqual([
+      ...before, { ts: now.toISOString(), site_id: a.id, action: 'claim_empty', detail: '{}' },
+    ]);
   });
 
   it('returns the original running claim even when new work cannot be allocated', async () => {
