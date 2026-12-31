@@ -1,9 +1,8 @@
 # Dashboard design tokens
 
-This is a copy of [`docs/design-tokens.md`](https://github.com/connect24h/tabane/blob/f9e9fe3/docs/design-tokens.md) from tabane at commit `f9e9fe3`, kept here so that tabane-work does not depend on the tabane repository.
-The HTML board in [`src/render/work-board.ts`](../src/render/work-board.ts) uses these values (`BOARD_TOKENS` and `CLI_COLORS`), and [`src/render/design-tokens.test.ts`](../src/render/design-tokens.test.ts) fails if the tables below and the board disagree.
-Below this paragraph the text is tabane's; links point to tabane at the same commit.
-To follow a change in tabane, copy its tables here and update the board in the same commit.
+The board uses the values from [tabane at f9e9fe3](https://github.com/connect24h/tabane/blob/f9e9fe3/docs/design-tokens.md).
+When updating the tables, change `BOARD_TOKENS` and `CLI_COLORS` in [work-board.ts](../src/render/work-board.ts) in the same commit.
+[The consistency test](../src/render/design-tokens.test.ts) compares the board with these tables without requiring a separate tabane checkout.
 
 ## Theme selection
 

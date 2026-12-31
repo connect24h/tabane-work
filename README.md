@@ -1,8 +1,10 @@
 # tabane-work
 
-tabane-work tracks software projects, tasks and runs in a local SQLite database.
-Pair it with [tabane](https://github.com/connect24h/tabane) to schedule work around fresh Claude, Codex and Gemini CLI quotas.
-Project management, task management and the HTML board run with Node.js alone.
+tabane-work keeps a local queue of development tasks and assigns work to Claude, Codex and agy.
+Connect [tabane](https://github.com/connect24h/tabane) to choose workers based on their remaining quota.
+
+Projects, tasks and run history stay in a local SQLite database.
+You can manage the queue and generate an HTML board with Node.js alone.
 
 ![tabane-work board: quota pacing for Claude, Codex and agy, and tasks in status lanes (fictitious data)](docs/images/board.png)
 
@@ -17,7 +19,7 @@ flowchart LR
   E --> F[Summarize outcomes]
 ```
 
-Follow the [GitHub, Google Drive or OneDrive setup and three-machine walkthrough](https://github.com/connect24h/tabane/blob/main/docs/SETUP.md).
+Follow the [GitHub, Google Drive or OneDrive setup and three-environment example](https://github.com/connect24h/tabane/blob/main/docs/SETUP.md).
 Tasks and databases stay local. Review project IDs before sharing them. Matching IDs are grouped on the dashboard.
 
 ```sh
@@ -25,7 +27,7 @@ tabane-work results --json --counts-only
 tabane-work results --json --counts-only | tabane work-results publish
 ```
 
-Run `tabane build -o "$HOME/tabane-report.html"` on the dashboard machine. Omitting `--counts-only` includes recent task names, IDs and finish times. Opt in to hourly counts after installing the Linux units with `systemctl --user enable --now tabane-work-results.timer`.
+Run `tabane build -o "$HOME/tabane-report.html"` on the dashboard host. Omitting `--counts-only` includes recent task names, IDs and finish times. Opt in to hourly counts after installing the Linux units with `systemctl --user enable --now tabane-work-results.timer`.
 
 ## Install
 
@@ -46,9 +48,12 @@ It also copies the example config to `~/.config/tabane-work/config.json` when no
 Add the prefix's `bin` directory to `PATH`. The installed bundle works after the checkout is removed.
 Install [tabane from Git](https://github.com/connect24h/tabane#install) and confirm `tabane status --json` for quota-aware dispatch.
 
-## Schedule work on one machine
+## Schedule work on Linux
 
-Use Git, the build tools above and authenticated worker CLIs. The following Linux setup builds both checkouts, so use copies separate from any running bundles. Each machine keeps its own tasks and history. Share code through Git. No toolkit or central scheduler is required.
+Install Git and the build tools above, then sign in to the worker CLIs you plan to use.
+The installer builds both repositories. Use separate checkouts if a running CLI loads a bundle directly from its source directory.
+
+Share code through Git. Each environment keeps its own tasks and history without a central scheduler or additional toolkit.
 
 ```sh
 # From the tabane-work checkout
@@ -56,7 +61,7 @@ git clone https://github.com/connect24h/tabane.git ../tabane
 ./scripts/install.sh --with-tabane ../tabane --user-units
 export PATH="$HOME/.local/bin:$PATH"
 
-# Initialize tabane only on a new machine
+# Initialize tabane only in a new environment
 tabane init --env demo --storage folder --path "$HOME/.local/share/tabane-ledger" --time-zone UTC
 tabane collect
 tabane status --json
@@ -66,7 +71,7 @@ tabane-work dispatch --dry-run
 tabane-work morning --save
 ```
 
-Omit `--user-units` on macOS or with a custom prefix. Installation preserves existing config and units and leaves timers disabled on a new machine. Check the systemd user manager's PATH for Node.js and your worker CLIs, and check for duplicate jobs before starting timers.
+Omit `--user-units` on macOS or with a custom prefix. Installation preserves existing config and units and leaves timers disabled in a new environment. Check the systemd user manager's PATH for Node.js and your worker CLIs, and check for duplicate jobs before starting timers.
 
 ```sh
 systemctl --user daemon-reload
@@ -74,11 +79,11 @@ systemctl --user enable --now tabane-work-collect.timer tabane-work-dispatch.tim
 systemctl --user list-timers 'tabane-work-*'
 ```
 
-Collection runs hourly. Sync, dispatch and board generation run every 30 minutes. The morning timer runs at 07:00 machine time. It writes private (0600) copies to `morning/YYYY-MM-DD.md` and `morning/latest.md` beside the task DB, using the configured time zone for dates. Use `morning --json --save` for JSON files.
+Collection runs hourly. Sync, dispatch and board generation run every 30 minutes. The morning timer runs at 07:00 local time. It writes private (0600) copies to `morning/YYYY-MM-DD.md` and `morning/latest.md` beside the task DB, using the configured time zone for dates. Use `morning --json --save` for JSON files.
 
 ### Integrate reviewed changes locally
 
-This feature defaults to off. Use a dedicated checkout with Git author identity configured. Implementation and review need two distinct CLIs with available quota. Import the following project settings before running tasks, for example in `manifests/demo.yaml`.
+Local integration is disabled by default. Use a dedicated checkout with Git author identity configured. Implementation and review need two distinct CLIs with available quota. Import the following project settings before running tasks, for example in `manifests/demo.yaml`.
 
 ```yaml
 id: demo
@@ -151,15 +156,34 @@ Use sharing only for trusted projects. Install scripts run outside the worker sa
 Both commands can execute code the worker modified, outside the worker sandbox and with your user's privileges. Enable verification only for trusted repositories.
 Both commands receive only `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `LANG`, `LC_*`, `TZ`, `TERM`, `TMPDIR` and `CI` from the environment by default. List further names in `TABANE_WORK_VERIFY_ENV_PASSTHROUGH` (comma-separated) only if the commands need them.
 On upgrade, previously imported standard test commands are cleared because they may have been inferred. Reimport a manifest with an explicit `test_command` to restore verification.
-Review the worktree and tests before integrating changes. Merge, push and deployment are maintainer actions.
+By default, maintainers review the diff and test results before merging. Enabling local integration still leaves pushes and deployments to the maintainer.
 `tabane-work task diff <id>` prints a task's changes without following the worker-controlled `.git` in its checkout.
 New files are found with the ignore rules committed in the task's base commit, not the checkout's own `.gitignore` files, so a worker cannot hide them.
 More than 1,000 new files, more than 16 MiB of new content, or a nested Git repository fails the task before verification. Commit ignore rules for generated output to the default branch.
-`tabane-work cleanup` lists clean checkouts of finished tasks and their runner branches, and removes them after confirmation (`--yes` without a terminal).
-It also covers checkouts of earlier runs that a retry or a new review replaced, even while the task is still open. `--archive-dirty` saves uncommitted changes to an archive before removing a checkout.
-Each checkout is checked again right before removal. After `cleanup --yes`, the last lines count what was done (`removed`, `archived and removed`, `kept`, `skipped`, `failed`; they add up to the listed entries), and `--json` prints one entry per listed checkout:
-`removeWorktree` and `deleteBranch` say what was actually done, `planned` holds what the list asked for, and `result` is `removed`, `archived`, `kept` (never planned for removal), `skipped` (planned, but the checkout changed or the task is in use again; see `reason`) or `failed`.
-Before this change a skipped checkout kept the planned `removeWorktree: true` in the JSON. Scripts that read `removeWorktree` now get the outcome without changes; to read the plan, use `planned.removeWorktree`, e.g. `jq '.[] | select(.planned.removeWorktree and .result == "skipped")'` lists what was held back.
+### Clean up worktrees
+
+Run `tabane-work cleanup` to review the list of worktrees and branches before removal.
+Without an interactive terminal, removal requires `--yes`.
+
+Cleanup includes earlier checkouts that a retry or a new review replaced, even if the task is still open.
+By default, it keeps uncommitted changes and branches that have not been merged into the default branch.
+Use `--archive-dirty` to save uncommitted changes before removing a checkout.
+
+The runner rechecks each checkout immediately before removal.
+`cleanup --yes` prints totals by outcome. With `--json`, each entry records the original plan in `planned` and the outcome in `removeWorktree`, `deleteBranch` and `result`.
+
+| `result` | Outcome |
+| --- | --- |
+| `removed` | Removed the checkout. |
+| `archived` | Saved the changes and removed the checkout. |
+| `kept` | Left the checkout out of the removal plan. |
+| `skipped` | Cancelled removal after the recheck. See `reason`. |
+| `failed` | Could not complete the operation. |
+
+Check `planned.removeWorktree` for the original decision. To list planned removals that the runner skipped, use `jq '.[] | select(.planned.removeWorktree and .result == "skipped")'`.
+
+### Set goals and link tasks
+
 `tabane-work goal add --project <id> --title <title> --metric <metric>` records a project goal with an optional `--baseline`, `--target`, `--current` and `--due YYYY-MM-DD`.
 `goal update <id>` changes these values (`none` clears one), `goal close <id> achieved|dropped` ends the goal, and `goal list` shows active goals (`--status all` for every goal).
 Link a task to an active goal of its project with `task add --goal <id>` or `task link <id> <goal-id|none>`.
@@ -169,10 +193,14 @@ To reduce duplicate proposals, each auto-scan lists all `proposed`, `ready`, `ru
 Each entry includes the ID, status and title (up to 120 characters). Rejected tasks also include the rejection reason when available (up to 100 characters).
 The prompt tells the worker to treat the list as data, skip the same issue or alternative fixes at the same location, and revisit a rejected task only when the proposal's `description` explains what resolved the reason for rejection.
 
+### Allocate work by category
+
 `tabane-work project allocate <id> --feature 50 --maintenance 30 --cost 20` sets the share of new work by kind, in whole percent adding up to 100 (`--clear` removes it, no options shows it).
 Categories `feature` and `architecture` count as feature work, `cost` as cost reduction and the rest as maintenance. Dispatch compares the starts of the last 7 days with these shares and starts a project's task from the kind furthest below its share first.
 Within a kind, tasks linked to an active goal go first. Projects keep their order by priority, and a project without an allocation or linked tasks is dispatched as before. Imports keep the allocation.
-It keeps checkouts with changes and branches that are not merged into the default branch.
+
+### Runners and permissions
+
 You can opt into a compatible external `pardev` executable with `PARDEV_BIN`.
 Tasks of kind `research`, `audit` and `review` use the built-in runner's read-only mode even when `PARDEV_BIN` is set.
 With `edit_worktree: deny` or `edit_worktree: approval`, implementation and scan tasks use the built-in runner's read-only mode.
@@ -319,8 +347,8 @@ Use the [example config](examples/config.example.json) in `~/.config/tabane-work
   Model names containing claude or gpt select the 3p quota. Other explicit names select Gemini.
   With no model configured, scheduling prefers Gemini and accepts 3p when only that family is present.
 - `workerAccounts`: the account of each provider that the local worker is signed into.
-- `quotaSource` defaults to `"local"` and uses this machine's quota readings. Set it to `"ledger"` to include
-  usage from other machines that share the same accounts through tabane's shared ledger. If `tabane status --ledger --json`
+- `quotaSource` defaults to `"local"` and uses this environment's quota readings. Set it to `"ledger"` to include
+  usage from other environments that share the same accounts through tabane's shared ledger. If `tabane status --ledger --json`
   is unavailable or returns an invalid or empty snapshot, tabane-work falls back to `tabane status --json` and reports the fallback.
   `budget` and `dispatch --dry-run` show the ledger read state, cached sources, observation times and next known resets.
   Local and ledger caches are separate. The first run ignores the older shared cache.

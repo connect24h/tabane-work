@@ -38,6 +38,8 @@ Keep tokens, private keys, prompts, SQLite files, system-specific paths and rend
 
 ## Optional publication and integration
 
-The results timer sends encrypted project IDs and counts to the configured ledger only when enabled. Review IDs before sharing. Without `--counts-only`, recent task titles, identifiers and timestamps are also included. Keep dashboard HTML private.
+Review project IDs before enabling the results timer. It publishes encrypted IDs and counts to the ledger.
+Manual publication without `--counts-only` also includes recent task titles, identifiers and timestamps.
+Keep the generated HTML private.
 
 Local integration is disabled by default. Use a dedicated checkout, trusted test commands and separate worker accounts. Automated integration creates a local commit without Git hooks. If hooks or manual approvals are required, leave `local_merge` disabled. After an interruption check Git history before resolving a task because Git and SQLite cannot commit atomically.
