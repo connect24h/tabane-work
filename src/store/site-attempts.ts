@@ -312,7 +312,10 @@ export class SiteAttemptStore {
       if (task.requiredCheck || !eligible.has(task.id) || reviewWaitingStopReason(limits, backlog, task.projectId)) continue;
       // Rework continues its own implementation, so only first rounds count as duplicates.
       if (task.kind === 'implement' && task.reviewRounds === 0 && active.has(implementationKey(task))) continue;
-      const compatible = workers.filter((worker) => task.preferredWorker === null || task.preferredWorker === worker);
+      // Only site-only projects reach this point for rework. The Codex default is for local dispatch.
+      const compatible = task.reviewRounds > 0 || task.preferredWorker === null
+        ? workers
+        : workers.filter((worker) => worker === task.preferredWorker);
       const worker = compatible.find((worker) => available.has(worker));
       if (worker) return { task, worker, skippedForQuota };
       skippedForQuota ||= compatible.length > 0;

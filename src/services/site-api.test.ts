@@ -620,23 +620,40 @@ describe('site API over HTTP', () => {
     expect(audit().map(({ action }) => action)).toContain('quota_unknown');
   });
 
-  async function approveSiteRework() {
+  async function approveSiteRework(auth = a) {
     db.setProjectSiteOnly('demo', true, NOW);
     const candidate = task();
-    const first = (await claim()).attempt;
-    expect((await post(`/v1/attempts/${first.id}/result`, { ...result, generation: first.generation })).status).toBe(204);
+    const { attempt: first, task: initial } = await claim(auth);
+    expect(initial.id).toBe(candidate.id);
+    const response = await post(`/v1/attempts/${first.id}/result`, { ...result, generation: first.generation }, auth);
+    expect(response.status).toBe(204);
     db.siteResults.apply(db.siteResults.pending()[0]!, {
       outcome: 'review', resultSummary: 'Finished on site', verificationSummary: 'not run', worktreePath: null, baseCommit: null,
     }, NOW);
     const expectedRun = { pardevRun: 'review', pardevTask: 'r1' };
     const reviewNotes = 'Fix the boundary';
-    db.markReviewRunning(candidate.id, { worker: 'claude', ...expectedRun }, NOW);
+    const worker = initial.assignedWorker === 'claude' ? 'codex' : 'claude';
+    db.markReviewRunning(candidate.id, { worker, ...expectedRun }, NOW);
     db.proposeTaskRework(candidate.id, { reviewNotes, expectedRun }, NOW);
 
-    expect((await post('/v1/claim', {})).status).toBe(204);
+    expect((await post('/v1/claim', {}, auth)).status).toBe(204);
     db.approveTask(candidate.id, NOW);
     return { candidate, first, reviewNotes };
   }
+
+  it('honors the initial worker and lets a Claude-only site claim approved rework', async () => {
+    const remote = site('claude-only', ['demo'], { workers: ['claude'] });
+    await heartbeat(remote);
+    const codexOnly = task(100, 'demo', { preferredWorker: 'codex' });
+    const { candidate, first, reviewNotes } = await approveSiteRework(remote);
+
+    const rework = await claim(remote, { worker: 'claude' });
+    expect(rework.task).toMatchObject({
+      id: candidate.id, assignedWorker: 'claude', reviewNotes,
+      reviewedWork: { siteId: remote.id, attemptId: first.id, commit: result.commit },
+    });
+    expect(db.getTask(codexOnly.id)?.status).toBe('ready');
+  });
 
   it('claims and resumes approved site-only rework with its review notes', async () => {
     const { candidate, first, reviewNotes } = await approveSiteRework();
