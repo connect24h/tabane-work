@@ -10,6 +10,9 @@ import { WorkDb } from './work-db.ts';
 const CREATED = new Date('2026-12-01T00:00:00.000Z');
 const UPDATED = new Date('2026-12-02T00:00:00.000Z');
 const SITE = { id: 'demo-site', os: 'linux', workers: ['codex'] } as const;
+const UNUSABLE_PROJECT_IDS = [
+  'demo..app', 'demo.lock', 'demo.', '.demo', 'demo app', 'demo/app', '', 'x'.repeat(64),
+] as const;
 
 describe('SiteStore through WorkDb', () => {
   let dir: string;
@@ -61,6 +64,42 @@ describe('SiteStore through WorkDb', () => {
     ]) expect(() => db.sites.add(input, CREATED)).toThrow();
     expect(() => db.sites.add({ ...SITE, projects: ['missing-project'] }, CREATED)).toThrow(/unknown project/i);
     expect(db.sites.list()).toEqual([]);
+  });
+
+  it('rejects project IDs that cannot be served by a site and names them', () => {
+    const addProject = (id: string): void => {
+      db.upsertProject({
+        id, repoPath: join(dir, 'repo'), defaultBranch: 'main', priority: 50, concurrency: 1,
+        testCommand: null, lintCommand: null, slackChannel: null, quietHours: null,
+        autonomy: DEFAULT_AUTONOMY, enabled: true, sourceManifest: null,
+      }, CREATED);
+    };
+    addProject('demo');
+    for (const id of UNUSABLE_PROJECT_IDS) {
+      // Registered projects are rejected as well: the ID itself is unusable, not merely unknown.
+      try { addProject(id); } catch { /* the project registry may refuse the ID on its own */ }
+      const add = (): string => db.sites.add({ ...SITE, projects: ['demo', id] }, CREATED);
+      expect(add).toThrow(/cannot be used on a site/i);
+      expect(add).toThrow(JSON.stringify(id));
+      expect(add).not.toThrow(/"demo"[,.]/);
+      expect(db.sites.list()).toEqual([]);
+    }
+    expect(() => db.sites.add({ ...SITE, projects: ['demo..app', 'demo.lock'] }, CREATED))
+      .toThrow('"demo..app", "demo.lock"');
+    expect(db.sites.list()).toEqual([]);
+  });
+
+  it('accepts project IDs at the length limit and with single dots', () => {
+    const ids = ['x'.repeat(63), 'demo.app', 'Demo_app-1', 'demo.locked'];
+    for (const id of ids) {
+      db.upsertProject({
+        id, repoPath: join(dir, id), defaultBranch: 'main', priority: 50, concurrency: 1,
+        testCommand: null, lintCommand: null, slackChannel: null, quietHours: null,
+        autonomy: DEFAULT_AUTONOMY, enabled: true, sourceManifest: null,
+      }, CREATED);
+    }
+    db.sites.add({ ...SITE, projects: ids }, CREATED);
+    expect(db.sites.get(SITE.id)?.projects).toEqual(ids);
   });
 
   it('keeps an existing token when a duplicate site is rejected', () => {

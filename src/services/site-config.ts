@@ -3,7 +3,7 @@ import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { z } from 'zod';
 import { assertSafeRepoPath } from '../domain/autonomy.ts';
-import { siteIdSchema, siteTokenSchema } from '../store/sites.ts';
+import { siteIdSchema, siteProjectIdSchema, siteTokenSchema } from '../store/sites.ts';
 
 export const SITE_TOKEN_ENV = 'TABANE_WORK_SITE_TOKEN';
 
@@ -13,8 +13,6 @@ const baseUrlSchema = z.url().transform((value) => new URL(value)).refine((url) 
     && !url.username && !url.password && !url.search && !url.hash;
 }).transform((url) => url.origin);
 
-const projectIdSchema = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/)
-  .refine((id) => !id.includes('..') && !id.endsWith('.') && !id.endsWith('.lock'));
 const pathSchema = z.string().min(1).regex(/^[^\p{Cc}]+$/u);
 const projectSchema = z.strictObject({
   repoPath: pathSchema,
@@ -26,7 +24,7 @@ const configSchema = z.strictObject({
   worker: z.enum(['codex', 'claude']),
   tokenFile: pathSchema.optional(),
   workDir: pathSchema.optional(),
-  projects: z.record(projectIdSchema, projectSchema).refine((projects) => Object.keys(projects).length > 0),
+  projects: z.record(siteProjectIdSchema, projectSchema).refine((projects) => Object.keys(projects).length > 0),
 });
 
 export type SiteProject = z.infer<typeof projectSchema>;

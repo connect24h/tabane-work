@@ -22,6 +22,12 @@ CREATE TABLE IF NOT EXISTS sites (
 `;
 
 export const siteIdSchema = z.string().regex(/^[a-z0-9-]{1,32}$/, 'Site ID must be 1–32 lowercase letters, digits or hyphens');
+/**
+ * Project IDs a site can serve. Each one becomes the branch `tw/base/<project>`, so the ID must also be a valid
+ * git ref component. Site registration and the site runner config share this check.
+ */
+export const siteProjectIdSchema = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/)
+  .refine((id) => !id.includes('..') && !id.endsWith('.') && !id.endsWith('.lock'));
 const siteStatusSchema = z.enum(['active', 'paused']);
 const workerSchema = z.enum(WORKER_NAMES);
 const siteDetailsSchema = z.object({
@@ -73,6 +79,14 @@ function hashToken(token: string): Buffer {
   return createHash('sha256').update(token).digest();
 }
 
+function assertUsableProjectIds(projects: readonly string[]): void {
+  const unusable = projects.filter((id) => !siteProjectIdSchema.safeParse(id).success);
+  if (unusable.length === 0) return;
+  throw new Error(`Project ID cannot be used on a site: ${unusable.map((id) => JSON.stringify(id)).join(', ')}. `
+    + 'Use 1–63 letters, digits, dots, underscores or hyphens, starting with a letter or digit, '
+    + 'without "..", a trailing "." or a trailing ".lock".');
+}
+
 export class SiteStore {
   private readonly db: DatabaseSync;
 
@@ -82,6 +96,7 @@ export class SiteStore {
 
   add(input: unknown, now: Date = new Date()): string {
     const site = addSiteSchema.parse(input);
+    assertUsableProjectIds(site.projects);
     const projects = JSON.stringify(site.projects);
     const token = randomBytes(32).toString('base64url');
     const timestamp = now.toISOString();
