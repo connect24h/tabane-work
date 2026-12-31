@@ -21,7 +21,8 @@ export class SiteRequestError extends Error {
   }
 
   get retryable(): boolean {
-    return this.status === undefined || (this.status >= 500 && this.status < 600);
+    const { status } = this;
+    return status === undefined || status === 408 || status === 429 || (status >= 500 && status < 600);
   }
 }
 

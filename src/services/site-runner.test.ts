@@ -168,7 +168,11 @@ describe('site runner with the central API', () => {
     expect(write).not.toHaveBeenCalled();
   });
 
-  it('backs off after two claim 503s, then accepts and completes a task', async () => {
+  it.each([
+    { status: 503, expectedWaits: [30_000, 60_000] },
+    { status: 429, expectedWaits: [30_000] },
+    { status: 408, expectedWaits: [30_000] },
+  ])('backs off after claim HTTP $status, then accepts and completes a task', async ({ status, expectedWaits }) => {
     makeRepository();
     createTask();
     const stop = new AbortController();
@@ -176,23 +180,23 @@ describe('site runner with the central API', () => {
     const log = vi.fn((line: string) => { if (line.includes('work branch was pushed')) stop.abort(); });
     let claims = 0;
     interceptFetch((path) => {
-      if (path === '/v1/claim' && ++claims <= 2) return new Response(token, { status: 503 });
+      if (path === '/v1/claim' && ++claims <= expectedWaits.length) return new Response(token, { status });
     });
     expect(await runSite(loadConfig(), {
       signal: stop.signal, worker: editTracked, tests: async () => {},
       wait: recordRetryWait(waits), heartbeatIntervalMs: 1, log,
     })).toBe(0);
-    expect(claims).toBe(3);
-    expect(waits).toEqual([30_000, 60_000]);
+    expect(claims).toBe(expectedWaits.length + 1);
+    expect(waits).toEqual(expectedWaits);
     expect(db.siteAttempts.list()[0]?.result?.status).toBe('succeeded');
-    expect(log).toHaveBeenCalledTimes(3);
-    expect(log.mock.calls[0]?.[0]).toContain('503');
+    expect(log).toHaveBeenCalledTimes(expectedWaits.length + 1);
+    expect(log.mock.calls[0]?.[0]).toContain(String(status));
     expect(JSON.stringify(log.mock.calls)).not.toContain(token);
   });
 
-  it('exits with code 1 after one claim 503 under --once', async () => {
+  it.each([503, 429, 408])('exits with code 1 after one claim %i under --once', async (status) => {
     const fetch = interceptFetch((path) => {
-      if (path === '/v1/claim') return new Response(token, { status: 503 });
+      if (path === '/v1/claim') return new Response(token, { status });
     });
     const wait = vi.fn(async () => {});
     const log = vi.fn();
@@ -452,6 +456,24 @@ describe('site runner with the central API', () => {
     expect(db.siteAttempts.list()[0]?.result?.status).toBe('succeeded');
   });
 
+  it.each([429, 408])('retries a result after HTTP %i and delivers it', async (status) => {
+    makeRepository();
+    createTask();
+    let reports = 0;
+    interceptFetch((path) => {
+      if (path.endsWith('/result') && ++reports === 1) return new Response(null, { status });
+    });
+    const waits: number[] = [];
+
+    expect(await runSite(loadConfig(), {
+      once: true, worker: editTracked, tests: async () => {},
+      heartbeatIntervalMs: 1, wait: recordRetryWait(waits),
+    })).toBe(0);
+    expect(reports).toBe(2);
+    expect(waits).toEqual([30_000]);
+    expect(db.siteAttempts.list()[0]?.result?.status).toBe('succeeded');
+  });
+
   it('retries a result after a fetch exception and a 503 with the same attempt ID and generation', async () => {
     makeRepository();
     createTask();
@@ -512,7 +534,7 @@ describe('site runner with the central API', () => {
     expect(git(remote, 'for-each-ref', '--format=%(refname)')).toBe('refs/heads/tw/base/demo');
   });
 
-  it('retries the same progress report before pushing', async () => {
+  it.each([503, 429, 408])('retries the same progress report after HTTP %i before pushing', async (status) => {
     makeRepository();
     createTask();
     const reports: { path: string; body: unknown }[] = [];
@@ -521,7 +543,7 @@ describe('site runner with the central API', () => {
       if (!path.endsWith('/progress')) return;
       refs.push(git(remote, 'for-each-ref', '--format=%(refname)'));
       reports.push({ path, body: JSON.parse(String(init?.body)) });
-      if (reports.length === 1) return new Response(null, { status: 503 });
+      if (reports.length === 1) return new Response(null, { status });
     });
     const waits: number[] = [];
 
