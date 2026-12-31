@@ -1,0 +1,8 @@
+[Unit]
+Description=Run tabane-work merge-local --project %i --apply
+
+[Service]
+Type=oneshot
+UMask=0077
+ExecStart=/usr/bin/flock -n %t/tabane-work.lock %h/.local/bin/tabane-work merge-local --project %i --apply
+TimeoutStartSec=300

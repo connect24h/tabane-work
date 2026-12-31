@@ -40,6 +40,7 @@ const levelSchema = z.enum(AUTONOMY_LEVELS);
 export const autonomySchema = z.object({
   edit_worktree: levelSchema.default('auto'),
   run_tests: levelSchema.default('auto'),
+  local_merge: levelSchema.default('deny'),
   local_commit: levelSchema.default('auto'),
   push_branch: levelSchema.default('approval'),
   open_pr: levelSchema.default('approval'),

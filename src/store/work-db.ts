@@ -151,6 +151,7 @@ export interface RunningMeta {
 export type TaskClaim = Pick<RunningMeta, 'worker' | 'orchestrator' | 'pardevRun' | 'pardevTask'>;
 
 export interface FinishMeta {
+  readonly verifiedDigest?: string;
   readonly status: 'review' | 'done' | 'failed';
   readonly resultSummary: string;
   readonly verificationSummary: string;
@@ -224,6 +225,13 @@ CREATE TABLE IF NOT EXISTS tasks (
   updated_at TEXT NOT NULL,
   started_at TEXT,
   finished_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS local_merge_checks (
+  task_id INTEGER PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+  digest TEXT NOT NULL,
+  review_run TEXT,
+  review_task TEXT
 );
 
 CREATE TABLE IF NOT EXISTS runs (
@@ -897,6 +905,28 @@ export class WorkDb {
       .get(reason, now.toISOString(), id, status));
   }
 
+  bindReviewPatch(id: number, run: ReviewRun, digest: string): void {
+    this.db.prepare(`UPDATE local_merge_checks SET review_run = ?, review_task = ?
+      WHERE task_id = ? AND digest = ?`).run(run.pardevRun, run.pardevTask, id, digest);
+  }
+
+  reviewedDigest(id: number): string | null {
+    const row = this.db.prepare(`SELECT digest FROM local_merge_checks c JOIN tasks t ON t.id = c.task_id
+      WHERE t.id = ? AND t.status = 'review' AND t.review_status = 'passed'
+      AND c.review_run = t.review_pardev_run AND c.review_task = t.review_pardev_task`).get(id);
+    return row ? str(row.digest) : null;
+  }
+
+  applyLocalMerge(id: number, apply: (task: TaskRecord) => void): void {
+    this.saveDecision(id, () => {
+      const current = this.getTask(id);
+      if (!current || !this.reviewedDigest(id)) return undefined;
+      apply(current);
+      return this.db.prepare("UPDATE tasks SET status = 'done', updated_at = ? WHERE id = ? RETURNING *")
+        .get(new Date().toISOString(), id);
+    });
+  }
+
   markTaskDone(id: number, summary?: string, now: Date = new Date()): TaskRecord {
     const status = this.decisionStatus(id);
     const ts = now.toISOString();
@@ -1007,6 +1037,10 @@ export class WorkDb {
           finished_at = ?, updated_at = ?
         WHERE id = ? RETURNING *`,
       ).get(meta.status, meta.resultSummary, meta.verificationSummary, ts, ts, run.id);
+      this.db.prepare('DELETE FROM local_merge_checks WHERE task_id = ?').run(run.id);
+      if (meta.verifiedDigest && meta.status === 'review') {
+        this.db.prepare('INSERT INTO local_merge_checks(task_id, digest) VALUES (?, ?)').run(run.id, meta.verifiedDigest);
+      }
       const notes = [meta.verificationSummary, meta.verificationOutput].filter(Boolean).join('\n\n');
       this.db.prepare(
         `UPDATE runs SET finished_at = ?, exit_code = ?, diff_stat = ?, notes = ?

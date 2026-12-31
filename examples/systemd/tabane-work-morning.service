@@ -1,0 +1,8 @@
+[Unit]
+Description=Run tabane-work morning --save
+
+[Service]
+Type=oneshot
+UMask=0077
+ExecStart=%h/.local/bin/tabane-work morning --save
+TimeoutStartSec=300

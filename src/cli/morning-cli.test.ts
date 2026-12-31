@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, statSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -89,4 +89,15 @@ it('uses the decision time for done and rework and the worker finish time for sk
 it('shows zeroes for an empty database and rejects unsupported flags', () => {
   expect(run()).toContain('要判断 0件');
   expect(() => run('--days', '2')).toThrow();
+});
+
+it('saves private dated and latest reports without disclosing task details', () => {
+  task('proposed');
+  const text = run('--save');
+  for (const file of ['2026-12-11.md', 'latest.md']) {
+    const path = join(dir, 'morning', file);
+    expect(readFileSync(path, 'utf8')).toContain(text.trim().split('\n')[0]);
+    expect(readFileSync(path, 'utf8')).not.toContain('Private');
+    expect(statSync(path).mode & 0o777).toBe(0o600);
+  }
 });

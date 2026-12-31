@@ -180,3 +180,13 @@ it.each(['0', '-1', '2.5', 'NaN', '9007199254740992'])('rejects an invalid --day
 it('shows the ledger pipeline in help', () => {
   expect(exec('results', '--help').out).toContain('tabane-work results --json | tabane work-results publish');
 });
+
+it('shares project totals without recent task identifiers or titles when requested', () => {
+  project('active');
+  task('active', { status: 'done', updatedAt: NOW.toISOString() });
+  const full = JSON.parse(exec('results', '--json').out);
+  expect(full.projects[0].recent).toHaveLength(1);
+  const restricted = exec('results', '--json', '--counts-only');
+  expect(restricted.code).toBe(0);
+  expect(JSON.parse(restricted.out)).toEqual({ ...full, projects: [{ ...full.projects[0], recent: [] }] });
+});

@@ -1,0 +1,25 @@
+name: Bug report
+description: Report a reproducible problem with synthetic data.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use private reporting for security issues. Never attach real prompts, task databases, logs, board HTML, paths, credentials or account names.
+  - type: textarea
+    id: setup
+    attributes:
+      label: OS, Node.js, Git, tabane and tabane-work versions
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Minimal steps with a disposable repository
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: Expected and actual results
+    validations:
+      required: true

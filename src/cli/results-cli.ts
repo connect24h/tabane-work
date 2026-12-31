@@ -25,7 +25,7 @@ function formatTable(projects: readonly ProjectResults[], days: number): string 
 }
 
 export function handleResults(args: readonly string[], db: WorkDb, rt: CliRuntime): number {
-  const { values } = parseArgs({ args: [...args], options: { json: { type: 'boolean' }, days: { type: 'string' } } });
+  const { values } = parseArgs({ args: [...args], options: { 'counts-only': { type: 'boolean' }, json: { type: 'boolean' }, days: { type: 'string' } } });
   const parsed = positiveDays.safeParse(values.days ?? String(DEFAULT_WINDOW_DAYS));
   if (!parsed.success) throw new Error('--days must be a positive integer.');
   const days = parsed.data;
@@ -44,7 +44,7 @@ export function handleResults(args: readonly string[], db: WorkDb, rt: CliRuntim
     const document = {
       schema: 'tabane-work-results/v1', generatedAt: now.toISOString(), days,
       projects: projects.map((project) => ({
-        ...project, recent: project.recent.map((item) => ({ ...item, title: cleanTitle(item.title) })),
+        ...project, recent: values['counts-only'] ? [] : project.recent.map((item) => ({ ...item, title: cleanTitle(item.title) })),
       })),
     };
     rt.stdout.write(`${JSON.stringify(document, null, 2)}\n`);

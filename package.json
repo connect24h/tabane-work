@@ -13,6 +13,8 @@
   "files": [
     "dist/tabane-work.mjs",
     "examples/",
+    "docs/",
+    "AGENTS.md",
     "scripts/install.sh",
     "README.md",
     "README.ja.md",

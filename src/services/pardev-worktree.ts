@@ -380,7 +380,7 @@ function assertReviewable(tree: TrustedWorktree, paths: readonly string[]): void
 
 const sensitiveUntrackedName = /^(?:\.env|id_|credentials)|\.(?:pem|key)$/i;
 
-export function readWorktreePatch(tree: TrustedWorktree, base: string, options: { readonly forReview?: boolean } = {}): string {
+export function readWorktreePatch(tree: TrustedWorktree, base: string, options: { readonly forReview?: boolean; readonly requireComplete?: boolean } = {}): string {
   const commit = gitObjectId.parse(base);
   const paths = untrackedPaths(tree, commit);
   // Reviewers only need binary change markers. Encoding binary payloads can exhaust the Git output budget.
@@ -389,7 +389,10 @@ export function readWorktreePatch(tree: TrustedWorktree, base: string, options: 
   const patches = [tracked];
   let bytes = Buffer.byteLength(tracked);
   for (const file of paths) {
-    if (file.split('/').some((name) => sensitiveUntrackedName.test(name))) continue;
+    if (file.split('/').some((name) => sensitiveUntrackedName.test(name))) {
+      if (options.requireComplete) throw new Error('Incomplete review patch');
+      continue;
+    }
     const patch = worktreeGit(tree, ['diff', '--no-index', ...flags, '--', devNull, file], 1);
     bytes += Buffer.byteLength(patch);
     if (bytes > MAX_GIT_OUTPUT_BYTES) {

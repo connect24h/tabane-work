@@ -1,0 +1,9 @@
+[Unit]
+Description=Publish encrypted project counts to the configured private tabane ledger
+After=network-online.target
+
+[Service]
+Type=oneshot
+UMask=0077
+ExecStart=/bin/bash -o pipefail -c '"%h/.local/bin/tabane-work" results --json --counts-only | "%h/.local/bin/tabane" work-results publish'
+TimeoutStartSec=300

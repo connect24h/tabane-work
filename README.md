@@ -6,6 +6,27 @@ Project management, task management and the HTML board run with Node.js alone.
 
 ![tabane-work board: quota pacing for Claude, Codex and agy, and tasks in status lanes (fictitious data)](docs/images/board.png)
 
+## See outcomes across development environments
+
+```mermaid
+flowchart LR
+  A[Add task] --> B[Check quota]
+  B --> C[Implement locally]
+  C --> D[Test and review]
+  D --> E[Integrate locally]
+  E --> F[Summarize outcomes]
+```
+
+Follow the [GitHub, Google Drive or OneDrive setup and three-machine walkthrough](https://github.com/connect24h/tabane/blob/main/docs/SETUP.md).
+Tasks and databases stay local. Review project IDs before sharing them. Matching IDs are grouped on the dashboard.
+
+```sh
+tabane-work results --json --counts-only
+tabane-work results --json --counts-only | tabane work-results publish
+```
+
+Run `tabane build -o "$HOME/tabane-report.html"` on the dashboard machine. Omitting `--counts-only` includes recent task names, IDs and finish times. Opt in to hourly counts after installing the Linux units with `systemctl --user enable --now tabane-work-results.timer`.
+
 ## Install
 
 The project supports Linux and macOS with Node.js 22.13 or later (23.4 or later on Node.js 23), where `node:sqlite` needs no flag.
@@ -24,6 +45,61 @@ You can also run `./scripts/install.sh` from the checkout to install under `~/.l
 It also copies the example config to `~/.config/tabane-work/config.json` when no config exists there.
 Add the prefix's `bin` directory to `PATH`. The installed bundle works after the checkout is removed.
 Install [tabane from Git](https://github.com/connect24h/tabane#install) and confirm `tabane status --json` for quota-aware dispatch.
+
+## Schedule work on one machine
+
+Use Git, the build tools above and authenticated worker CLIs. The following Linux setup builds both checkouts, so use copies separate from any running bundles. Each machine keeps its own tasks and history. Share code through Git. No toolkit or central scheduler is required.
+
+```sh
+# From the tabane-work checkout
+git clone https://github.com/connect24h/tabane.git ../tabane
+./scripts/install.sh --with-tabane ../tabane --user-units
+export PATH="$HOME/.local/bin:$PATH"
+
+# Initialize tabane only on a new machine
+tabane init --env demo --storage folder --path "$HOME/.local/share/tabane-ledger" --time-zone UTC
+tabane collect
+tabane status --json
+tabane-work project add --id demo --repo /path/to/demo --test 'npm test'
+tabane-work task add --project demo --title 'Add a boundary test' --risk low --require test
+tabane-work dispatch --dry-run
+tabane-work morning --save
+```
+
+Omit `--user-units` on macOS or with a custom prefix. Installation preserves existing config and units and leaves timers disabled on a new machine. Check the systemd user manager's PATH for Node.js and your worker CLIs, and check for duplicate jobs before starting timers.
+
+```sh
+systemctl --user daemon-reload
+systemctl --user enable --now tabane-work-collect.timer tabane-work-dispatch.timer tabane-work-morning.timer
+systemctl --user list-timers 'tabane-work-*'
+```
+
+Collection runs hourly. Sync, dispatch and board generation run every 30 minutes. The morning timer runs at 07:00 machine time. It writes private (0600) copies to `morning/YYYY-MM-DD.md` and `morning/latest.md` beside the task DB, using the configured time zone for dates. Use `morning --json --save` for JSON files.
+
+### Integrate reviewed changes locally
+
+This feature defaults to off. Use a dedicated checkout with Git author identity configured. Implementation and review need two distinct CLIs with available quota. Import the following project settings before running tasks, for example in `manifests/demo.yaml`.
+
+```yaml
+id: demo
+repo_path: /path/to/demo
+test_command: npm test
+autonomy:
+  local_commit: auto
+  local_merge: auto
+```
+
+```sh
+tabane-work project import --dir ./manifests
+tabane-work merge-local --project demo
+# After inspection, choose a single run or the 30-minute timer
+tabane-work merge-local --project demo --apply
+systemctl --user enable --now tabane-work-merge@demo.timer
+```
+
+Only low-risk implementations with `--require test` or `--require both` qualify. The built-in runner requires passing tests and approval by a different CLI. It creates one commit from the reviewed patch and fast-forwards the local default branch. It skips Git hooks and does not push, manage PRs or deploy.
+
+Preview shows `ready` and successful integration reports `merged`. Changes to the patch between verification, review and integration, a moved base or a dirty checkout result in `held`. Inspect with `task diff <id>`. Stop the timer with `systemctl --user disable --now tabane-work-merge@demo.timer`.
 
 ## Start with a local project
 
@@ -100,7 +176,7 @@ It keeps checkouts with changes and branches that are not merged into the defaul
 You can opt into a compatible external `pardev` executable with `PARDEV_BIN`.
 Tasks of kind `research`, `audit` and `review` use the built-in runner's read-only mode even when `PARDEV_BIN` is set.
 With `edit_worktree: deny` or `edit_worktree: approval`, implementation and scan tasks use the built-in runner's read-only mode.
-The autonomy fields `local_commit`, `push_branch`, `open_pr`, `merge_pr`, `deploy`, `run_migration`, `delete_external_resource` and `send_external_message` are reserved. The orchestrator itself never performs those actions. Provider permissions govern what workers can do.
+The autonomy fields `push_branch`, `open_pr`, `merge_pr`, `deploy`, `run_migration`, `delete_external_resource` and `send_external_message` are reserved. The orchestrator itself never performs those actions. Provider permissions govern what workers can do.
 
 ## Command options
 

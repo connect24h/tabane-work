@@ -1,0 +1,8 @@
+[Unit]
+Description=Run tabane collect
+
+[Service]
+Type=oneshot
+UMask=0077
+ExecStart=%h/.local/bin/tabane collect
+TimeoutStartSec=300

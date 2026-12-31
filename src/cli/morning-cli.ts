@@ -1,3 +1,6 @@
+import { dirname, join } from 'node:path';
+import { loadLocalConfig } from '../config/local-config.ts';
+import { writePrivateState } from '../store/private-state.ts';
 import { parseArgs } from 'node:util';
 import { DEFAULT_WINDOW_DAYS, inWindow, listInbox } from '../services/inbox.ts';
 import { readMorningTasks, type TaskRecord } from '../store/work-db.ts';
@@ -33,7 +36,7 @@ function row(label: string, items: readonly { id: number }[]): string {
 }
 
 export function handleMorning(args: readonly string[], dbPath: string, rt: CliRuntime): number {
-  const { values } = parseArgs({ args: [...args], options: { json: { type: 'boolean' } } });
+  const { values } = parseArgs({ args: [...args], options: { save: { type: 'boolean' }, json: { type: 'boolean' } } });
   const report = morningReport(readMorningTasks(dbPath), rt.now?.() ?? new Date());
   const { done, rework, verificationSkipped } = report.last24h;
   const text = values.json ? JSON.stringify(report, null, 2) : [
@@ -45,6 +48,13 @@ export function handleMorning(args: readonly string[], dbPath: string, rt: CliRu
     row('再作業履歴のある更新タスク', rework),
     row('検証スキップ', verificationSkipped),
   ].join('\n');
+  if (values.save) {
+    const day = new Intl.DateTimeFormat('sv-SE', { timeZone: loadLocalConfig().timeZone }).format(new Date(report.generatedAt));
+    const dir = join(dirname(dbPath), 'morning');
+    const ext = values.json ? 'json' : 'md';
+    const body = values.json ? text : `# ${day}\n\n${text.replaceAll('\n', '  \n')}`;
+    for (const name of [day, 'latest']) writePrivateState(join(dir, `${name}.${ext}`), `${body}\n`);
+  }
   rt.stdout.write(`${text}\n`);
   return 0;
 }

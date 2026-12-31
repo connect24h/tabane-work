@@ -29,6 +29,7 @@ import { renderWorkBoard } from '../render/work-board.ts';
 import { handleProjectAllocate } from './allocation-cli.ts';
 import { handleGoal, handleTaskLink, parseGoalId } from './goal-cli.ts';
 import { requiredCheckSchema } from '../domain/required-check.ts';
+import { mergeLocal } from '../services/local-merge.ts';
 import { handleMorning } from './morning-cli.ts';
 import { handleInbox } from './inbox-cli.ts';
 import { handleResults } from './results-cli.ts';
@@ -136,9 +137,10 @@ Workspace commands (tabane-work):
   task diff <id>                        Print a task's changes through the trusted worktree checks
   task approve <id> [--yes]             Show the worker prompt, then confirm (--yes without a terminal)
   task link <id> <goal-id|none>         Link a task to an active goal of its project (task add --goal <id> too)
-  morning [--json]                      Show pending decisions and the last 24 hours of activity
+  merge-local --project <id> [--apply]  Preview or integrate verified low-risk changes locally
+  morning [--json] [--save]             Show pending decisions and the last 24 hours of activity
   inbox [--json]                        Show tasks waiting for a decision and recent failures
-  results [--json] [--days 7]           Summarize project outcomes and waiting tasks
+  results [--json] [--counts-only] [--days 7]  Summarize project outcomes and waiting tasks
                                        tabane-work results --json | tabane work-results publish
   goal list|add|update|close            Manage project goals: metric, baseline, target, current value, due date
   dispatch [--dry-run] [--allow-auto-scan] [--max N] [--orchestrator <cli>] [--json]
@@ -910,6 +912,15 @@ export function runCli(argv: readonly string[], rt: CliRuntime): number {
   const db = new WorkDb(rt.dbPath ?? defaultDbPath(), cfg.protectedPaths);
   try {
     switch (cmd) {
+      case 'merge-local': {
+        const { values } = parseArgs({ args: argv.slice(1), options: {
+          project: { type: 'string' }, apply: { type: 'boolean' },
+        } });
+        if (!values.project || !db.getProject(values.project)) throw new Error('Expected a registered --project <id>');
+        const results = mergeLocal(db, values.project, Boolean(values.apply));
+        rt.stdout.write(`${JSON.stringify(results)}\n`);
+        return 0;
+      }
       case 'project':
         return handleProject(argv.slice(1), db, { cfg, rt });
       case 'site':

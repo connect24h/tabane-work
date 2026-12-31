@@ -33,6 +33,7 @@ import {
 } from './limits.ts';
 import { canDispatchReview, MISSING_WORKTREE_REASON } from './pardev-dispatch.ts';
 import { checkBlocker } from '../domain/required-check.ts';
+import { verifiedPatch } from './local-merge.ts';
 import { verifyWorktree } from './worktree-verification.ts';
 
 export { executeDispatchPlan, type ExecutedTask } from './pardev-dispatch.ts';
@@ -563,6 +564,7 @@ function syncFinishedTask(
   let verificationSummary = deadPid === null ? `worker exited ${exitCode}` : `worker PID ${deadPid} no longer exists`;
   let verificationOutput = '';
   let verifyPassed = exitCode === 0;
+  let verifiedDigest: string | undefined;
   let diffStat = '';
   let tree: TrustedWorktree | null = null;
   if (task.worktreePath && existsSync(task.worktreePath)) {
@@ -586,6 +588,9 @@ function syncFinishedTask(
     verificationSummary = 'required verification failed: no changes';
   }
   if (verifyPassed && task.kind !== 'propose' && project && tree && diffStat.length > 0) {
+    if (project.autonomy.local_merge === 'auto' && task.requiredCheck && task.baseCommit) {
+      verifiedDigest = verifiedPatch(tree, task.baseCommit);
+    }
     const verification = verifyWorktree(project, tree, task.requiredCheck);
     verifyPassed = verification.passed;
     verificationSummary = verification.summary;
@@ -605,6 +610,7 @@ function syncFinishedTask(
     return {
       status: nextStatus,
       resultSummary: successfulScan ? summary : fullResultText.slice(0, 1500) || summary,
+      ...(verifiedDigest && { verifiedDigest }),
       verificationSummary: summary,
       verificationOutput,
       exitCode,

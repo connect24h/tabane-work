@@ -1,3 +1,4 @@
+import { patchDigest } from './local-merge.ts';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, realpathSync, writeFileSync } from 'node:fs';
@@ -295,7 +296,14 @@ function launchReview(db: WorkDb, item: PlannedAssignment, context: LaunchContex
     const base = implementationBase(project, task, tree);
     const reviewContext = { ...ctx, artifactDir: join(ctx.artifactDir, slug) };
     mkdirSync(reviewContext.artifactDir, { mode: 0o700 });
-    const patch = writeArtifact(reviewContext, `${slug}.patch`, readWorktreePatch(tree, base, { forReview: true }));
+    const content = readWorktreePatch(tree, base, { forReview: true });
+    const patch = writeArtifact(reviewContext, `${slug}.patch`, content);
+    const ref = latestReviewBase({ ...project, repoPath: repo });
+    const canMerge = ctx.pardevBin === undefined && project.autonomy.local_merge === 'auto';
+    const reviewBase = canMerge ? resolveBaseCommit(repo, ref) : ref;
+    if (canMerge && reviewBase === base) {
+      db.bindReviewPatch(task.id, run, patchDigest(content));
+    }
     const reviewInput = ctx.pardevBin === undefined ? LOCAL_REVIEW_PATCH : patch;
     const prompt = [
       ...crossReviewPreface(base, reviewInput, ctx.lang),
@@ -304,7 +312,7 @@ function launchReview(db: WorkDb, item: PlannedAssignment, context: LaunchContex
     ].join('\n');
     const safeItem = { ...item, project: { ...project, repoPath: repo } };
     return startPardev(safeItem, reviewContext, {
-      slug, base: latestReviewBase(safeItem.project), prompt, readOnly: true,
+      slug, base: reviewBase, prompt, readOnly: true,
       env: ctx.pardevBin === undefined ? {} : reviewEnvironment(worker, reviewContext, slug),
       ...(ctx.pardevBin === undefined ? { reviewPatch: patch } : {}),
     });

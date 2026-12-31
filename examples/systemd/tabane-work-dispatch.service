@@ -1,11 +1,13 @@
 [Unit]
-Description=tabane-work: sync finished workers and dispatch tasks within 95% pacing cap
+Description=tabane-work: sync finished workers and dispatch tasks
 After=network-online.target
 
 [Service]
 Type=oneshot
 KillMode=process
-ExecStart=/usr/bin/flock -n %t/tabane-work.lock /bin/bash -c '%h/.local/bin/tabane-work sync && %h/.local/bin/tabane-work dispatch --orchestrator timer && %h/.local/bin/tabane-work board -o %h/.local/state/tabane/work.html'
+UMask=0077
+Environment=TABANE_CORE_BIN=%h/.local/bin/tabane
+ExecStart=/usr/bin/flock -n %t/tabane-work.lock /bin/bash -c '"%h/.local/bin/tabane-work" sync && "%h/.local/bin/tabane-work" dispatch --orchestrator timer && "%h/.local/bin/tabane-work" board'
 TimeoutStartSec=600
 StandardOutput=journal
 StandardError=journal

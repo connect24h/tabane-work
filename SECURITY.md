@@ -35,3 +35,9 @@ An external runner selected with `PARDEV_BIN` is trusted local code and needs it
 Run `pnpm check` for type checks, lint, repository privacy checks and tests.
 Run `pnpm audit` against the lockfile to check direct, bundled and build dependency advisories.
 Keep tokens, private keys, prompts, SQLite files, system-specific paths and rendered boards outside Git.
+
+## Optional publication and integration
+
+The results timer sends encrypted project IDs and counts to the configured ledger only when enabled. Review IDs before sharing. Without `--counts-only`, recent task titles, identifiers and timestamps are also included. Keep dashboard HTML private.
+
+Local integration is disabled by default. Use a dedicated checkout, trusted test commands and separate worker accounts. Automated integration creates a local commit without Git hooks. If hooks or manual approvals are required, leave `local_merge` disabled. After an interruption check Git history before resolving a task because Git and SQLite cannot commit atomically.

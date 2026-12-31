@@ -31,6 +31,50 @@ function git(args) {
   });
 }
 
+async function waitForTask(id, matches) {
+  for (let attempt = 0; attempt < 40; attempt++) {
+    run(['sync']);
+    const task = JSON.parse(run(['task', 'list', '--json'])).find(item => item.id === id);
+    if (matches(task)) return;
+    if (task.status === 'failed' || task.reviewStatus === 'error') throw new Error('Fixture worker failed');
+    await delay(100);
+  }
+  throw new Error('Fixture worker did not finish');
+}
+
+async function smokeIntegration() {
+  git(['config', 'user.name', 'Fixture']);
+  git(['config', 'user.email', 'fixture@example.invalid']);
+  const dir = join(root, 'manifests');
+  mkdirSync(dir);
+  writeFileSync(join(dir, 'demo.yaml'), JSON.stringify({
+    id: 'demo', repo_path: repo, test_command: 'grep -q verified fixture.txt', autonomy: { local_merge: 'auto' },
+  }));
+  run(['project', 'import', '--dir', dir]);
+  writeFileSync(env.TABANE_CORE_SCRIPT, [
+    "const windows = ['codex', 'claude'].map(source => ({source, window:'7d', observedAt:new Date().toISOString(),",
+    "resetsAt:new Date(Date.now()+86400000).toISOString(), level:'ok', usedPercent:10, elapsed:0.8,",
+    "projectedPercent:13, unusedPercent:87, stale:false}));",
+    "process.stdout.write(JSON.stringify({ windows, failures:[], warning:false }));",
+  ].join('\n'));
+  writeFileSync(join(bin, 'codex'), '#!/bin/sh\ncat >/dev/null\necho verified >fixture.txt\n', { mode: 0o700 });
+  writeFileSync(join(bin, 'claude'), [
+    '#!/bin/sh', 'cat >/dev/null', 'grep -q "^+verified" .tabane-review.patch || exit 1',
+    `echo '{"verdict":"PASS","summary":"Fixture checked","issues":[]}'`,
+  ].join('\n'), { mode: 0o700 });
+  const { id } = JSON.parse(run(['task', 'add', '--project', 'demo', '--title', 'Add fixture', '--risk', 'low',
+    '--worker', 'codex', '--require', 'test', '--json']));
+  for (const matches of [task => task.status === 'review', task => task.reviewStatus === 'passed']) {
+    assert.equal(JSON.parse(run(['dispatch', '--json'])).executed[0]?.taskId, id);
+    await waitForTask(id, matches);
+  }
+  const args = ['merge-local', '--project', 'demo'];
+  assert.deepEqual(JSON.parse(run(args)), [{ id, state: 'ready' }]);
+  assert.deepEqual(JSON.parse(run([...args, '--apply'])), [{ id, state: 'merged' }]);
+  assert.equal(git(['show', 'HEAD:fixture.txt']).trim(), 'verified');
+  assert.equal(git(['status', '--porcelain']), '');
+}
+
 try {
   // The tiny synthetic checkout must fit on a small tmpfs, independently of the production disk reserve.
   writeFileSync(env.TABANE_WORK_CONFIG, JSON.stringify({ limits: { minFreeDiskGB: 0.1 } }), { mode: 0o600 });
@@ -76,7 +120,8 @@ try {
   const tasks = JSON.parse(run(['task', 'list', '--json']));
   assert.equal(tasks.find((item) => item.id === task.id)?.status, 'done');
   assert.equal(git(['status', '--porcelain']).trim(), '');
-  process.stdout.write('Packaged tabane-work: local board, fail-closed dispatch and built-in worker passed.\n');
+  await smokeIntegration();
+  process.stdout.write('Packaged tabane-work: board, dispatch, cross-review and local integration passed.\n');
 } finally {
   rmSync(root, { recursive: true, force: true });
 }

@@ -4,7 +4,34 @@ tabane-workは、プロジェクトとタスク、実行履歴をローカルの
 [tabane](https://github.com/connect24h/tabane)と組み合わせると、Claude、Codex、Geminiの残量に応じてワーカーを割り当てられます。
 プロジェクト管理、タスク管理、HTMLボードはNode.jsだけで動きます。
 
-![tabane-workのボード：Claude、Codex、agyの残量のペースと、状態ごとの列に並んだタスク（架空のデータ）](docs/images/board.png)
+
+## 複数の環境を1画面で確認する
+
+![架空の開発環境の残量とタスクボード](docs/images/board.ja.png)
+
+```mermaid
+flowchart LR
+  A[タスク登録] --> B[残量を確認]
+  B --> C[作業用ブランチで実装]
+  C --> D[テストと相互レビュー]
+  D --> E[ローカルで取り込み]
+  E --> F[環境ごとの実績を集約]
+```
+
+[GitHub・Google Drive・OneDrive の設定と3環境の画面例](https://github.com/connect24h/tabane/blob/main/docs/SETUP.ja.md) に沿って、各端末で同じ非公開台帳を設定します。
+各環境のタスク DB はその端末に残ります。
+次の例はプロジェクト ID と件数を共有します。
+同じ ID の実績は合算されます。
+ID に機密情報がないことを確認してから送信してください。
+
+```sh
+tabane-work results --json --counts-only
+tabane-work results --json --counts-only | tabane work-results publish
+```
+
+ダッシュボードの端末で `tabane build -o "$HOME/tabane-report.html"` を実行します。
+`--counts-only` を省くと直近のタスク名、番号、終了時刻も送られます。
+Linux で件数の共有を毎時実行する場合だけ、ユニット導入後に `systemctl --user enable --now tabane-work-results.timer` を実行します。
 
 ## インストール
 
@@ -23,6 +50,61 @@ tabane-work --version
 このスクリプトは、`~/.config/tabane-work/config.json` がなければ設定の例をそこへ複写します。
 導入先の `bin` ディレクトリを `PATH` に加えます。インストール済みのCLIは、Gitのチェックアウトを消しても使えます。
 残量に応じて割り当てるには、[tabaneをGitから導入](https://github.com/connect24h/tabane#install)し、`tabane status --json` で残量が取得できることを確認します。
+
+## 1台のマシンで定期実行する
+
+Git と上記のビルド環境、ログイン済みのワーカー CLI を用意します。以下は Linux で、2つのリポジトリを隣に置いた例です。両方のチェックアウトでビルドするため、稼働中の CLI が直接参照するディレクトリは避けてください。ワーカーのツールキットや中央サーバーは不要です。別のマシンとは Git でコードを共有し、タスクと実行履歴は各マシンに残します。
+
+```sh
+# tabane-work のルートで実行
+git clone https://github.com/connect24h/tabane.git ../tabane
+./scripts/install.sh --with-tabane ../tabane --user-units
+export PATH="$HOME/.local/bin:$PATH"
+
+# tabane の初期設定は新規環境で1回だけ実行
+tabane init --env demo --storage folder --path "$HOME/.local/share/tabane-ledger" --time-zone Asia/Tokyo
+tabane collect
+tabane status --json
+tabane-work project add --id demo --repo /path/to/demo --test 'npm test'
+tabane-work task add --project demo --title '境界値テストを追加する' --risk low --require test
+tabane-work dispatch --dry-run
+tabane-work morning --save
+```
+
+`--user-units` は既定の導入先で使えます。既存の設定やユニットは残し、タイマーは起動しません。macOS ではこのオプションを省きます。systemd のユーザー環境から Node.js と各 CLI が見えること、同じ処理を実行中のジョブがないことを確認してから、必要なタイマーだけを起動します。
+
+```sh
+systemctl --user daemon-reload
+systemctl --user enable --now tabane-work-collect.timer tabane-work-dispatch.timer tabane-work-morning.timer
+systemctl --user list-timers 'tabane-work-*'
+```
+
+毎時の利用量収集に加え、30分ごとに完了確認、割り当て、ボード更新を行います。朝報はマシンの現地時刻で毎朝7時に保存します。保存先はタスク DB と同じディレクトリの `morning/YYYY-MM-DD.md` と `morning/latest.md` です。日付は設定の `timeZone` に従います。`morning --json --save` なら拡張子は `.json` です。どちらも権限は 0600 です。
+
+### レビューを通過した変更をローカルに取り込む
+
+既定では無効です。専用の作業コピーを使い、Git のコミット作成者を設定します。実装とレビューには別々の CLI と残量が必要です。対象のマニフェスト（例は `manifests/demo.yaml`）に次の設定を加え、タスクを実行する前に取り込みます。
+
+```yaml
+id: demo
+repo_path: /path/to/demo
+test_command: npm test
+autonomy:
+  local_commit: auto
+  local_merge: auto
+```
+
+```sh
+tabane-work project import --dir ./manifests
+tabane-work merge-local --project demo
+# 内容を確認してから、単発実行か定期実行を選択
+tabane-work merge-local --project demo --apply
+systemctl --user enable --now tabane-work-merge@demo.timer
+```
+
+対象は `--risk low` で `--require test` または `--require both` を指定した実装です。テストに合格し、内蔵ランナーで別の CLI が承認した差分だけを1コミットにまとめ、既定ブランチを早送りします。Git フックは実行しません。push、PR 操作、デプロイは行いません。
+
+確認時は `ready`、取り込み成功時は `merged` と表示します。テスト前とレビュー時と現在の差分が異なる場合、既定ブランチが進んだ場合、手元に変更がある場合などは `held` になります。`task diff <id>` で確認してください。定期実行は30分ごとです。`systemctl --user disable --now tabane-work-merge@demo.timer` で停止できます。
 
 ## 初回の操作
 
@@ -106,7 +188,7 @@ tabane-work board
 互換性のある外部の `pardev` を使う場合は、`PARDEV_BIN` で指定します。
 `research`、`audit`、`review` には、`PARDEV_BIN` の設定時も内蔵ランナーの読み取り専用モードを使います。
 `edit_worktree: deny` または `edit_worktree: approval` の場合、実装とスキャンには内蔵ランナーの読み取り専用モードを使います。
-`local_commit`、`push_branch`、`open_pr`、`merge_pr`、`deploy`、`run_migration`、`delete_external_resource`、`send_external_message` は予約項目です。tabane-work 本体はこれらの操作を行いません。ワーカーが実行できる操作はプロバイダーの権限設定に従います。
+`push_branch`、`open_pr`、`merge_pr`、`deploy`、`run_migration`、`delete_external_resource`、`send_external_message` は予約項目です。tabane-work 本体はこれらの操作を行いません。ワーカーが実行できる操作はプロバイダーの権限設定に従います。
 
 ## コマンドのオプション
 
