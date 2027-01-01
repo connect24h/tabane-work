@@ -7,7 +7,7 @@ import {
 import { isAbsolute, join, resolve } from 'node:path';
 import { z } from 'zod';
 import { defaultStateDir } from '../config/local-config.ts';
-import { COMMAND_TIMEOUT_MS, verificationEnvironment } from './verification-environment.ts';
+import { COMMAND_TIMEOUT_MS, verificationEnvironment, verificationProcessEnvironment } from './verification-environment.ts';
 
 const DAY_MS = 86_400_000;
 const dependencies = z.record(z.string(), z.string()).optional();
@@ -107,7 +107,7 @@ function fill(entry: string, { json, lock, npmrc }: InstallInputs) {
     writeFileSync(join(temp, 'package-lock.json'), lock);
     if (npmrc) writeFileSync(join(temp, '.npmrc'), npmrc, { mode: 0o600 });
     const result = spawnSync('npm', ['ci'], {
-      cwd: temp, env: verificationEnvironment(), timeout: COMMAND_TIMEOUT_MS, killSignal: 'SIGKILL', stdio: 'ignore',
+      cwd: temp, env: verificationProcessEnvironment(), timeout: COMMAND_TIMEOUT_MS, killSignal: 'SIGKILL', stdio: 'ignore',
     });
     // Lifecycle scripts ran in this directory. Recheck its boundaries before publishing.
     if (!directory(root) || !directory(temp) || result.error || result.status !== 0 || !directory(join(temp, 'node_modules'))) {

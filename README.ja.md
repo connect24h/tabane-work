@@ -209,6 +209,12 @@ tabane-work board
 検証は信頼できるリポジトリでのみ有効にしてください。
 どちらのコマンドにも、既定では `PATH`、`HOME`、`USER`、`LOGNAME`、`SHELL`、`LANG`、`LC_*`、`TZ`、`TERM`、`TMPDIR`、`CI` だけを渡します。
 追加の環境変数が必要なら、その名前を `TABANE_WORK_VERIFY_ENV_PASSTHROUGH` にカンマ区切りで指定します。
+ワーカー、レビュー、検証、依存の準備は、一時ファイルとキャッシュを `~/.cache/tabane-work` に置きます。システムの一時ディレクトリは、メモリ上の小さなファイルシステムであることが多いためです。
+ワーカーとレビューには `worker/` の下を指す `TMPDIR`、`NODE_COMPILE_CACHE`、`XDG_CACHE_HOME`（Prisma などが使います）を渡します。検証と依存の準備には、サンドボックス内のワーカーのファイルと分けた `verify/` の下を指す `TMPDIR` と `NODE_COMPILE_CACHE` を渡します。
+tsx にはキャッシュの場所の設定がないため、`TMPDIR` に従います。`PLAYWRIGHT_BROWSERS_PATH` は、利用者自身のキャッシュにあるブラウザを指したままにします。
+`cleanup --yes` は、7日より古いファイルを消し、続いてフォルダが2 GB に収まるまで古い順に消します。直近1時間のファイルは容量を理由には消しません。
+フォルダは `TABANE_WORK_CACHE_DIR`、上限は `TABANE_WORK_CACHE_MAX_AGE_DAYS` と `TABANE_WORK_CACHE_MAX_GB` で変更できます（0 で上限なし）。`TABANE_WORK_CACHE=0` にすると環境変数を変更しません。
+サンドボックスがこのフォルダへの書き込みを許さないワーカーや、ワーカーが自分で `/tmp` の下を指定した場合は対象外です。
 更新時、過去に取り込んだ標準テストコマンドは自動検出された可能性があるため解除されます。
 検証を再開するには、`test_command` を明示したマニフェストを再取り込みしてください。
 既定では、担当者が差分と検証結果を確認してから変更を取り込みます。
@@ -550,6 +556,8 @@ Markdown では0件や対象データのない指標を「該当なし」、容�
 | `TABANE_WORK_PROTECTED_PATHS` | `protectedPaths` に加える保護対象のパス。`:` で区切ります。 |
 | `TABANE_WORK_PACE` | `pace` より優先します。許されない値の場合は、使える値を示してコマンドを止めます。 |
 | `TABANE_WORK_VERIFY_ENV_PASSTHROUGH` | 検証のコマンドに追加で渡す環境変数（`NODE_OPTIONS` など）の名前。カンマで区切ります。 |
+| `TABANE_WORK_CACHE_DIR` | ワーカーと検証の一時ファイルとキャッシュを置くフォルダ。既定値は `~/.cache/tabane-work`。`TABANE_WORK_CACHE=0` で無効にします。 |
+| `TABANE_WORK_CACHE_MAX_AGE_DAYS`、`TABANE_WORK_CACHE_MAX_GB` | `cleanup --yes` がそのフォルダに適用する上限。既定値は7日と2 GB。0 で上限なし。 |
 | `TABANE_ORCHESTRATOR` | `dispatch --orchestrator` の既定値。開始したタスクに記録する名前です（未設定なら `cli`）。 |
 | `TABANE_CORE_BIN`、`TABANE_CORE_SCRIPT` | `tabane` を `PATH` の外に置いた場合の場所。 |
 | `PARDEV_HOME` | ランナーの実行ディレクトリ。既定は `~/.local/state/pardev`。 |

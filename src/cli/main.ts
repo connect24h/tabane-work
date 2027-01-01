@@ -45,6 +45,7 @@ import {
   syncRunningTasks,
 } from '../services/dispatcher.ts';
 import { boardActionToken, createBoardActionsServer, loadBoardActionsSecret } from '../services/board-actions.ts';
+import { pruneCache } from '../services/cache-dirs.ts';
 import { describeCleanupItem, planCleanup, runCleanup, summarizeCleanup } from '../services/cleanup.ts';
 import { buildTaskPrompt } from '../services/dispatch-prompts.ts';
 import { MAX_GIT_OUTPUT_BYTES, SAFE_GIT_ARGS } from '../services/git-safety.ts';
@@ -490,6 +491,18 @@ function handleTaskDiff(rest: readonly string[], db: WorkDb, rt: CliRuntime): nu
   return 0;
 }
 
+/** Applies the age and size limits to the folder of worker and verification caches. It holds nothing that cannot be rebuilt. */
+function pruneCacheFolder(rt: CliRuntime, json: boolean): void {
+  try {
+    const { files, bytes } = pruneCache();
+    if (files > 0 && !json) {
+      rt.stdout.write(`Removed ${files} file${files === 1 ? '' : 's'} (${Math.round(bytes / 1024)} KiB) from the cache folder.\n`);
+    }
+  } catch (error) {
+    rt.stderr.write(`Could not prune the cache folder: ${error instanceof Error ? error.message : String(error)}\n`);
+  }
+}
+
 /** Removes eligible checkouts and their merged runner branches after confirmation. */
 function handleCleanup(args: readonly string[], db: WorkDb, rt: CliRuntime): number {
   const { values } = parseArgs({
@@ -497,6 +510,7 @@ function handleCleanup(args: readonly string[], db: WorkDb, rt: CliRuntime): num
     options: { yes: { type: 'boolean' }, json: { type: 'boolean' }, 'archive-dirty': { type: 'boolean' }, 'archive-dir': { type: 'string' } },
   });
   const options = { archiveDirty: Boolean(values['archive-dirty']), ...(values['archive-dir'] === undefined ? {} : { archiveDir: values['archive-dir'] }) };
+  if (values.yes) pruneCacheFolder(rt, Boolean(values.json));
   const plan = planCleanup(db, options);
   const lines = plan.map(describeCleanupItem);
   const removable = plan.some((item) => item.removeWorktree);

@@ -163,6 +163,7 @@ Use sharing only for trusted projects. Install scripts run outside the worker sa
 
 Both commands can execute code the worker modified, outside the worker sandbox and with your user's privileges. Enable verification only for trusted repositories.
 Both commands receive only `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `LANG`, `LC_*`, `TZ`, `TERM`, `TMPDIR` and `CI` from the environment by default. List further names in `TABANE_WORK_VERIFY_ENV_PASSTHROUGH` (comma-separated) only if the commands need them.
+Workers, reviews, verification and dependency preparation keep temporary files and caches in `~/.cache/tabane-work`, not in the system temporary directory, which is often a small memory-backed filesystem. Workers and reviews get `TMPDIR`, `NODE_COMPILE_CACHE` and `XDG_CACHE_HOME` (used by Prisma, among others) under `worker/`; verification and dependency preparation get `TMPDIR` and `NODE_COMPILE_CACHE` under `verify/`, apart from the files of sandboxed workers. tsx has no setting for its cache and follows `TMPDIR`. `PLAYWRIGHT_BROWSERS_PATH` keeps pointing at the browsers in your own cache. `cleanup --yes` removes files older than 7 days, then the oldest files until the folder is under 2 GB, sparing files of the last hour. Change the folder with `TABANE_WORK_CACHE_DIR` and the limits with `TABANE_WORK_CACHE_MAX_AGE_DAYS` and `TABANE_WORK_CACHE_MAX_GB` (0 turns a limit off), or set `TABANE_WORK_CACHE=0` to leave the environment as it is. A worker whose sandbox cannot write to the folder, or that chooses a path under `/tmp` itself, is not covered.
 On upgrade, previously imported standard test commands are cleared because they may have been inferred. Reimport a manifest with an explicit `test_command` to restore verification.
 By default, maintainers review the diff and test results before merging. Enabling local integration still leaves pushes and deployments to the maintainer.
 `tabane-work task diff <id>` prints a task's changes without following the worker-controlled `.git` in its checkout.
@@ -409,6 +410,8 @@ Environment variables override these defaults:
 | `TABANE_WORK_PROTECTED_PATHS` | More protected paths, separated by `:`, added to `protectedPaths`. |
 | `TABANE_WORK_PACE` | Overrides `pace`. An unknown value stops the command with the list of allowed values. |
 | `TABANE_WORK_VERIFY_ENV_PASSTHROUGH` | Comma-separated names of extra variables, such as `NODE_OPTIONS`, that the verification command receives. |
+| `TABANE_WORK_CACHE_DIR` | The folder for temporary files and caches of workers and verification. The default is `~/.cache/tabane-work`. `TABANE_WORK_CACHE=0` turns it off. |
+| `TABANE_WORK_CACHE_MAX_AGE_DAYS`, `TABANE_WORK_CACHE_MAX_GB` | The limits that `cleanup --yes` applies to that folder. The defaults are 7 days and 2 GB; 0 turns a limit off. |
 | `TABANE_ORCHESTRATOR` | The default of `dispatch --orchestrator`, a label recorded with each started task (`cli` if unset). |
 | `TABANE_CORE_BIN`, `TABANE_CORE_SCRIPT` | Where `tabane` is, if it is installed outside `PATH`. |
 | `PARDEV_HOME` | The runner's run directory. The default is `~/.local/state/pardev`. |

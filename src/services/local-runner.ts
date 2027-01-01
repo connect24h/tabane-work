@@ -3,6 +3,7 @@ import { constants, copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpath
 import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path';
 import { z } from 'zod';
 import { WORKER_NAMES, type WorkerName } from '../domain/budget.ts';
+import { cacheEnvironment } from './cache-dirs.ts';
 import { ExecutableNotFoundError, resolveExecutable } from './executable.ts';
 import { assertPrivateDirectory, ensurePrivateDirectory } from '../store/private-state.ts';
 import { MAX_GIT_OUTPUT_BYTES, SAFE_GIT_ARGS } from './git-safety.ts';
@@ -140,6 +141,11 @@ export function localWorkerEnv(worker: WorkerName, env: NodeJS.ProcessEnv = proc
   return { ...env, PATH: env.PATH ? `${bin}${delimiter}${env.PATH}` : bin };
 }
 
+/** What a launched worker runs with: temporary files and caches go to disk instead of the system temporary directory. */
+export function localWorkerProcessEnv(worker: WorkerName, env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  return { ...localWorkerEnv(worker, env), ...cacheEnvironment('worker', env) };
+}
+
 // agy reads its prompt only from --print (standard input needs stream-json). The task stays in its private
 // file, because a command line is visible to every local user; agy gets the path and read access to it.
 const AGY_PROMPT_PLACEHOLDER = 'Follow the task provided on standard input.';
@@ -178,7 +184,7 @@ const CODEX_SANDBOX_NOTE = [
   '', '',
   '## Command sandbox',
   '- Commands have no external network, and Codex stops a command whose request its proxy refuses. Prefix test commands so that localhost requests skip the proxy: `env NODE_USE_ENV_PROXY=0 NO_PROXY=localhost,127.0.0.1,::1 no_proxy=localhost,127.0.0.1,::1 <test command>`.',
-  '- Only this checkout and the temporary directory are writable. Point tests that write elsewhere, such as the state directory, to a temporary directory (for example with `XDG_STATE_HOME`).',
+  '- Only this checkout and the temporary directory are writable. Point tests that write elsewhere, such as the state directory, to a directory under `$TMPDIR` (for example with `XDG_STATE_HOME`). `$TMPDIR` is on disk; `/tmp` is small, so keep caches and large files out of it.',
   '',
 ].join('\n');
 
@@ -229,7 +235,7 @@ export function handleLocalWorker(argv: readonly string[]): boolean {
       : [...(codexWriter ? CODEX_PROXIED_NETWORK : []), ...baseArgs];
     const result = spawnSync(resolveExecutable(job.worker), [...args], {
       cwd: job.worktree,
-      env: localWorkerEnv(job.worker),
+      env: localWorkerProcessEnv(job.worker),
       input: agy ? '' : codexWriter ? Buffer.concat([prompt, Buffer.from(CODEX_SANDBOX_NOTE)]) : prompt,
       encoding: 'utf-8',
       stdio: ['pipe', 'pipe', 'ignore'],

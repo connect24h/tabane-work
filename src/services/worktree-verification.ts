@@ -8,7 +8,7 @@ import type { ProjectRecord } from '../store/work-db.ts';
 import type { TrustedWorktree } from './pardev-worktree.ts';
 import { prepareSiblingFileDeps } from './sibling-file-deps.ts';
 import { prepareSharedDependencies } from './shared-deps.ts';
-import { COMMAND_TIMEOUT_MS, isBasicEnvironmentName, verificationEnvironment } from './verification-environment.ts';
+import { COMMAND_TIMEOUT_MS, isBasicEnvironmentName, verificationProcessEnvironment } from './verification-environment.ts';
 
 export { verificationEnvironment } from './verification-environment.ts';
 
@@ -43,7 +43,7 @@ export function verifyWorktree(project: ProjectRecord, tree: TrustedWorktree, re
   if (!required && !project.testCommand?.trim()) return { passed: true, summary: 'verification skipped: no configured test command' };
 
   const cwd = tree.path;
-  const options = { cwd, env: verificationEnvironment() };
+  const options = { cwd, env: verificationProcessEnvironment() };
   const output = prepareSiblingFileDeps(project.repoPath, cwd);
   output.push(...prepareSharedDependencies(cwd));
   if (existsSync(join(cwd, 'package.json')) && !existsSync(join(cwd, 'node_modules'))) {

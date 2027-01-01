@@ -1189,6 +1189,31 @@ describe('tabane-work CLI', () => {
     expect(exec(['cleanup']).out).toContain('Nothing to clean up.');
   });
 
+  it('prunes the worker cache folder only with --yes and keeps JSON output unchanged', () => {
+    const cache = join(dir, 'cache');
+    const old = join(cache, 'worker', 'old');
+    const reset = () => {
+      mkdirSync(join(cache, 'worker'), { recursive: true });
+      writeFileSync(old, 'x'.repeat(2048));
+      utimesSync(old, new Date('2020-01-01T00:00:00Z'), new Date('2020-01-01T00:00:00Z'));
+    };
+    vi.stubEnv('TABANE_WORK_CACHE', '');
+    vi.stubEnv('TABANE_WORK_CACHE_DIR', cache);
+    reset();
+
+    expect(exec(['cleanup']).out).not.toContain('cache');
+    expect(existsSync(old)).toBe(true);
+
+    const applied = exec(['cleanup', '--yes']);
+    expect(applied.code).toBe(0);
+    expect(applied.out).toContain('Removed 1 file (2 KiB) from the cache folder.');
+    expect(existsSync(old)).toBe(false);
+
+    reset();
+    expect(JSON.parse(exec(['cleanup', '--yes', '--json']).out)).toEqual([]);
+    expect(existsSync(old)).toBe(false);
+  });
+
   it('prints the kept branch and the reason when branch deletion fails after removal', () => {
     const { id, worktree } = implementationInReview();
     writeFileSync(join(worktree, 'tracked'), 'original\n');
