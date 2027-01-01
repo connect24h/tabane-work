@@ -6,7 +6,7 @@ import type { LimitScope, LimitStop } from '../services/limits.ts';
 import { summarizeResults } from '../services/results.ts';
 import type { GoalRecord } from '../store/goals.ts';
 import type { ProjectRecord, TaskRecord, TaskStart } from '../store/work-db.ts';
-import { environmentIdentity, environmentLabel, renderEnvironments, stratumTaskLink, taskIdentity } from './environment-results.ts';
+import { environmentIdentity, environmentLabel, environmentSnapshots, renderEnvironments, stratumTaskLink, taskIdentity } from './environment-results.ts';
 import { renderGoalSections } from './board-goals.ts';
 
 /** Approve and reject buttons, posted to `tabane-work serve` on the same origin as the board. */
@@ -50,6 +50,9 @@ interface BoardMessages {
   readonly generated: (at: string) => string;
   readonly mode: string;
   readonly environment: string;
+  readonly allEnvironments: string;
+  readonly liveCounts: string;
+  readonly sharedAt: (time: string) => string;
   readonly totalConcurrency: string;
   readonly navigation: string;
   readonly elapsed: (minutes: number) => string;
@@ -102,6 +105,9 @@ const MESSAGES: Readonly<Record<Lang, BoardMessages>> = {
     generated: (at) => `Generated ${at}`,
     mode: 'Mode',
     environment: 'Environment',
+    allEnvironments: 'All environments',
+    liveCounts: 'live',
+    sharedAt: (time) => `shared ${time} UTC`,
     totalConcurrency: 'Recommended concurrency',
     navigation: 'Dashboards',
     elapsed: (minutes) => minutes < 60 ? `${minutes}m` : minutes < 48 * 60 ? `${Math.floor(minutes / 60)}h` : `${Math.floor(minutes / 1440)}d`,
@@ -160,6 +166,9 @@ const MESSAGES: Readonly<Record<Lang, BoardMessages>> = {
     generated: (at) => `${at} 生成`,
     mode: 'モード',
     environment: '環境',
+    allEnvironments: '全環境',
+    liveCounts: '現在',
+    sharedAt: (time) => `${time} UTC に共有`,
     totalConcurrency: '推奨並列計',
     navigation: 'ダッシュボード',
     elapsed: (minutes) => minutes < 60 ? `${minutes}分` : minutes < 48 * 60 ? `${Math.floor(minutes / 60)}時間` : `${Math.floor(minutes / 1440)}日`,
@@ -521,21 +530,57 @@ function renderLimitStops(stops: readonly LimitStop[], now: Date, t: BoardMessag
 }
 
 function renderResults(input: BoardInput, t: BoardMessages): string {
-  const identity = input.environments ? environmentIdentity(input.environments) : undefined;
   const { projects, tasks, generatedAt: now } = input;
-  const rows = summarizeResults(projects, tasks, { now }).map(({ id, done, failed, rejected, waiting }) => {
-    const counts = [done, failed, rejected, waiting.merge, waiting.proposals, waiting.attention];
-    return `<tr><th scope="row">${escapeHtml(id)}</th>${counts.map((n) => `<td>${n}</td>`).join('')}</tr>`;
-  });
-  return `<section aria-labelledby="results-heading">
-    <h2 id="results-heading">${t.resultsHeading}${identity ? ` <span class="sub">${t.environment}: ${environmentLabel(identity.local, identity.displayName)}</span>` : ''}</h2>
-    <p class="sub">${t.inboxHint}</p>
-    <div class="scroll-x" role="region" aria-labelledby="results-heading" tabindex="0">
+  const shared = input.environments ? environmentSnapshots(input.environments) : undefined;
+  const cells = (counts: readonly number[]): string => counts.map((n) => `<td>${n}</td>`).join('');
+  const local = summarizeResults(projects, tasks, { now }).map(({ id, done, failed, rejected, waiting }) => ({
+    id: escapeHtml(id),
+    counts: [done, failed, rejected, waiting.merge, waiting.proposals, waiting.attention],
+  }));
+  // Other environments come from their shared summaries. The local one is read from its own database, so it is current.
+  const others = (shared?.snapshots ?? []).filter(({ env }) => env !== shared?.local).map(({ env, results }) => ({
+    label: `${environmentLabel(env, results.displayName)} <span class="sub">${escapeHtml(
+      t.sharedAt(new Date(results.generatedAt).toISOString().slice(0, 16).replace('T', ' ')))}</span>`,
+    choice: environmentLabel(env, results.displayName),
+    rows: results.projects.map((p) => ({
+      id: p.id,
+      counts: [p.done, p.failed, p.rejected, p.waiting.merge, p.waiting.proposals, p.waiting.attention],
+    })),
+  }));
+  const heading = `<h2 id="results-heading">${t.resultsHeading}${shared && !others.length
+    ? ` <span class="sub">${t.environment}: ${environmentLabel(shared.local, shared.displayName)}</span>` : ''}</h2>
+    <p class="sub">${t.inboxHint}</p>`;
+  const table = (head: string, body: string, columns: number): string => `<div class="scroll-x" role="region" aria-labelledby="results-heading" tabindex="0">
       <table>
-        <thead><tr>${t.resultsHeaders.map((label) => `<th scope="col">${escapeHtml(label)}</th>`).join('')}</tr></thead>
-        <tbody>${rows.join('') || `<tr><td colspan="7" class="meta">${t.noProjects}</td></tr>`}</tbody>
+        <thead><tr>${head}${t.resultsHeaders.map((label) => `<th scope="col">${escapeHtml(label)}</th>`).join('')}</tr></thead>
+        <tbody>${body || `<tr><td colspan="${columns}" class="meta">${t.noProjects}</td></tr>`}</tbody>
       </table>
-    </div>
+    </div>`;
+  if (!shared || !others.length) {
+    const rows = local.map(({ id, counts }) => `<tr><th scope="row">${id}</th>${cells(counts)}</tr>`);
+    return `<section aria-labelledby="results-heading">
+    ${heading}
+    ${table('', rows.join(''), 7)}
+  </section>`;
+  }
+  const localName = environmentLabel(shared.local, shared.displayName);
+  const groups = [
+    { label: `${localName} <span class="badge good">${t.liveCounts}</span>`, choice: localName, rows: local },
+    ...others,
+  ];
+  const rows = groups.flatMap(({ label, rows: list }, index) =>
+    list.map(({ id, counts }) => `<tr class="res-env-${index}"><td class="res-env">${label}</td><th scope="row">${id}</th>${cells(counts)}</tr>`));
+  const choices = groups
+    .map(({ choice }, index) => `<input type="radio" name="res-env" id="res-env-${index}"><label for="res-env-${index}">${choice}</label>`)
+    .join('');
+  const rules = groups
+    .map((_, index) => `#res-env-${index}:checked ~ .scroll-x tbody tr:not(.res-env-${index}){display:none}`)
+    .join('');
+  return `<section class="environments results-all" aria-labelledby="results-heading">
+    ${heading}
+    <style>${rules}</style><input type="radio" name="res-env" id="res-env-all" checked><label for="res-env-all">${t.allEnvironments}</label>
+    ${choices}
+    ${table(`<th scope="col">${t.environment}</th>`, rows.join(''), 8)}
   </section>`;
 }
 
@@ -606,6 +651,8 @@ const BOARD_STYLE = `<style>
   .environments input:checked + label { background:var(--accent); color:var(--accent-text); }
   .environments input:focus-visible + label { outline:2px solid var(--focus); }
   .environments h3 { font-size:var(--text-md, 1rem); margin:4px 0 6px; }
+  .results-all td.res-env { text-align:left; white-space:nowrap; }
+  .results-all .scroll-x { margin-top:8px; }
   .env-matrix { margin:0 0 16px; background:var(--surface); box-shadow:var(--shadow-card); border-radius:var(--radius-lg); }
   .env-matrix th,.env-matrix td { padding:7px 10px; text-align:right; white-space:nowrap; }
   .env-matrix th:first-child { text-align:left; color:var(--text); }

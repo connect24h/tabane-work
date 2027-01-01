@@ -259,4 +259,27 @@ describe('renderWorkBoard', () => {
       expect(html).toContain('フォーカス中');
     });
   });
+  it('lists the projects of every environment in the results table, with a filter per environment', () => {
+    const shared = (id: string, done: number) => ({ id, done, failed: 1, rejected: 0, waiting: { merge: 2, proposals: 0, attention: 3 } });
+    const snapshot = (env: string, ids: string[], displayName?: string) => ({
+      env, results: { generatedAt: '2026-01-02T03:04:00Z', days: 7, projects: ids.map((id, n) => shared(id, n + 4)), ...(displayName ? { displayName } : {}) },
+    });
+    const environments = { local: 'east', displayName: 'Home', snapshots: [snapshot('east', ['stale-local']), snapshot('west', ['demo', 'tool'], 'West <lab>')] };
+    const html = renderWorkBoard(board({ boardMode: 'results', lang: 'ja', environments }));
+    const results = html.slice(html.indexOf('id="results-heading"'), html.indexOf('</section>', html.indexOf('id="results-heading"')));
+    expect(results).toContain('<label for="res-env-all">全環境</label>');
+    expect(results).toContain('<label for="res-env-0">Home (east)</label>');
+    expect(results).toContain('<label for="res-env-1">West &lt;lab&gt; (west)</label>');
+    expect(results).toContain('#res-env-1:checked ~ .scroll-x tbody tr:not(.res-env-1){display:none}');
+    expect(results).toContain('<th scope="col">環境</th><th scope="col">プロジェクト</th>');
+    expect(results).toContain('<tr class="res-env-1"><td class="res-env">West &lt;lab&gt; (west) <span class="sub">2026-01-02 03:04 UTC に共有</span></td><th scope="row">tool</th><td>5</td><td>1</td><td>0</td><td>2</td><td>0</td><td>3</td></tr>');
+    // The local environment is read from its own database, not from its shared summary.
+    expect(results).not.toContain('stale-local');
+    expect(results).not.toMatch(/<script|<lab>/);
+
+    const alone = renderWorkBoard(board({ boardMode: 'results', environments: { local: 'east', snapshots: [snapshot('east', ['x'])] } }));
+    expect(alone).not.toContain('res-env-all');
+    expect(alone).toContain('Environment: east');
+    expect(renderWorkBoard(board({ boardMode: 'results' }))).not.toContain('res-env-all');
+  });
 });

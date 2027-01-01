@@ -73,6 +73,13 @@ function renderTasks(envId: string, results: z.infer<typeof document>['snapshots
 
 type Snapshot = z.infer<typeof document>['snapshots'][number];
 
+/** Validated shared results, for callers that lay the environments out themselves. */
+export function environmentSnapshots(input: unknown): z.infer<typeof document> {
+  const parsed = document.safeParse(input);
+  if (!parsed.success) throw new Error('Invalid work-results export');
+  return parsed.data;
+}
+
 /** One row per project and one column per environment, so a reader sees where each project is developed. */
 function renderProjectMatrix(snapshots: readonly Snapshot[], local: string, localName: string | undefined, ja: boolean): string {
   // The local environment comes first, then the others in the order they were shared.
