@@ -210,9 +210,9 @@ tabane-work board
 どちらのコマンドにも、既定では `PATH`、`HOME`、`USER`、`LOGNAME`、`SHELL`、`LANG`、`LC_*`、`TZ`、`TERM`、`TMPDIR`、`CI` だけを渡します。
 追加の環境変数が必要なら、その名前を `TABANE_WORK_VERIFY_ENV_PASSTHROUGH` にカンマ区切りで指定します。
 ワーカー、レビュー、検証、依存の準備は、一時ファイルとキャッシュを `~/.cache/tabane-work` に置きます。システムの一時ディレクトリは、メモリ上の小さなファイルシステムであることが多いためです。
-ワーカーとレビューには `worker/` の下を指す `TMPDIR`、`NODE_COMPILE_CACHE`、`XDG_CACHE_HOME`（Prisma などが使います）を渡します。検証と依存の準備には、サンドボックス内のワーカーのファイルと分けた `verify/` の下を指す `TMPDIR` と `NODE_COMPILE_CACHE` を渡します。
+ワーカーとレビューには `worker/` の下を指す `TMPDIR` と `XDG_CACHE_HOME`（Prisma などが使います）を渡し、`NODE_DISABLE_COMPILE_CACHE=1` で Node のコンパイルキャッシュを無効にします。このフォルダにはサンドボックス内のコマンドが書き込めるので、サンドボックスの外で動くワーカー本体がそこからコンパイル済みのコードを読み込まないようにするためです。検証と依存の準備には、サンドボックス内のワーカーのファイルと分けた `verify/` の下を指す `TMPDIR` と `NODE_COMPILE_CACHE` を渡します。
 tsx にはキャッシュの場所の設定がないため、`TMPDIR` に従います。`PLAYWRIGHT_BROWSERS_PATH` は、利用者自身のキャッシュにあるブラウザを指したままにします。
-`cleanup --yes` は、7日より古いファイルを消し、続いてフォルダが2 GB に収まるまで古い順に消します。直近1時間のファイルは容量を理由には消しません。
+`cleanup --yes` は、7日より古いファイルを消し、続いてフォルダが2 GB に収まるまで古い順に消します。直近1時間のファイルは容量を理由には消しません。フォルダの中のリンクはたどりません。`/proc/self/fd` がない環境では `worker/` を整理しません。
 フォルダは `TABANE_WORK_CACHE_DIR`、上限は `TABANE_WORK_CACHE_MAX_AGE_DAYS` と `TABANE_WORK_CACHE_MAX_GB` で変更できます（0 で上限なし）。`TABANE_WORK_CACHE=0` にすると環境変数を変更しません。
 サンドボックスがこのフォルダへの書き込みを許さないワーカーや、ワーカーが自分で `/tmp` の下を指定した場合は対象外です。
 更新時、過去に取り込んだ標準テストコマンドは自動検出された可能性があるため解除されます。

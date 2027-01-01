@@ -17,7 +17,7 @@ import {
 import {
   CLAUDE_SANDBOX_SETTINGS, claudeWorkerArgs, CODEX_NEVER_APPROVE, LOCAL_REVIEW_PATCH, localWorkerEnv, startLocalWorker,
 } from './local-runner.ts';
-import { cacheEnvironment } from './cache-dirs.ts';
+import { withCacheEnvironment } from './cache-dirs.ts';
 import { ExecutableNotFoundError, resolveExecutable } from './executable.ts';
 import { SAFE_GIT_ARGS } from './git-safety.ts';
 import { checkoutRoot, externalCheckoutRoot } from './limits.ts';
@@ -394,7 +394,7 @@ function writeArtifact(ctx: LaunchContext, name: string, content: string, mode =
 function implementationEnvironment(
   worker: WorkerName, ctx: LaunchContext, slug: string, readOnly: boolean,
 ): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { ...process.env, ...cacheEnvironment('worker'), PARDEV_HOME: ctx.pardevHome };
+  const env: NodeJS.ProcessEnv = { ...withCacheEnvironment('worker'), PARDEV_HOME: ctx.pardevHome };
   delete env.PARDEV_AGY_YOLO;
   if (worker !== 'claude' || ctx.pardevBin === undefined) return env;
   const settings = writeArtifact(ctx, `${slug}-claude-settings.json`, CLAUDE_SANDBOX_SETTINGS);
@@ -404,8 +404,7 @@ function implementationEnvironment(
 
 function reviewEnvironment(worker: WorkerName, ctx: LaunchContext, slug: string): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {
-    ...process.env,
-    ...cacheEnvironment('worker'),
+    ...withCacheEnvironment('worker'),
     PARDEV_HOME: ctx.pardevHome,
     PARDEV_SETUP: '',
     TABANE_REVIEW_ARTIFACTS: ctx.artifactDir,

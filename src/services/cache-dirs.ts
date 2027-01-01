@@ -1,4 +1,4 @@
-import { lstatSync, readdirSync, rmdirSync, unlinkSync } from 'node:fs';
+import { closeSync, constants, existsSync, lstatSync, openSync, readdirSync, rmdirSync, unlinkSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
 import { ensurePrivateDirectory } from '../store/private-state.ts';
@@ -32,8 +32,11 @@ export function cachePaths(
   scope: CacheScope, root: string, env: NodeJS.ProcessEnv = process.env, home: string = homedir(),
 ): NodeJS.ProcessEnv {
   const dir = join(root, scope);
-  const paths: NodeJS.ProcessEnv = { TMPDIR: dir, NODE_COMPILE_CACHE: join(dir, 'node-compile-cache') };
-  if (scope !== 'worker') return paths;
+  if (scope !== 'worker') return { TMPDIR: dir, NODE_COMPILE_CACHE: join(dir, 'node-compile-cache') };
+  // A sandboxed command can write to the worker folder, and the worker's own launcher runs outside the sandbox.
+  // It must not load compiled code from there, so workers run without a compile cache (this overrides an
+  // inherited NODE_COMPILE_CACHE).
+  const paths: NodeJS.ProcessEnv = { TMPDIR: dir, NODE_DISABLE_COMPILE_CACHE: '1' };
   paths.XDG_CACHE_HOME = join(dir, 'xdg-cache');
   // Playwright looks for installed browsers in the cache home, so keep it on the user's own.
   if (!env.PLAYWRIGHT_BROWSERS_PATH) paths.PLAYWRIGHT_BROWSERS_PATH = join(home, '.cache', 'ms-playwright');
@@ -61,37 +64,115 @@ export function cacheEnvironment(
   return paths;
 }
 
-interface CachedFile {
+/** Adds the cache variables to `env`. A worker also loses an inherited compile cache, which a sandboxed command might be able to write. */
+export function withCacheEnvironment(
+  scope: CacheScope, env: NodeJS.ProcessEnv = process.env, home: string = homedir(),
+): NodeJS.ProcessEnv {
+  const added = cacheEnvironment(scope, env, home);
+  const merged = { ...env, ...added };
+  if (scope === 'worker' && added.NODE_DISABLE_COMPILE_CACHE !== undefined) delete merged.NODE_COMPILE_CACHE;
+  return merged;
+}
+
+export interface CachedFile {
+  /** Path below the scope folder, with `/` between the names. */
   readonly path: string;
   readonly mtimeMs: number;
   readonly size: number;
 }
 
-/** Lists everything that is not a directory, without following links. */
-function listFiles(dir: string, found: CachedFile[]): void {
-  for (const item of readdirSync(dir, { withFileTypes: true })) {
-    const path = join(dir, item.name);
-    if (item.isDirectory()) {
-      listFiles(path, found);
-      continue;
+// A worker can replace a folder in its tree with a link at any moment, so a path that was listed earlier may lead
+// outside the tree by the time it is used. Each folder is therefore opened without following links, and its entries
+// are reached through the open descriptor, which stays on that folder whatever happens to its name.
+const FD_ROOT = '/proc/self/fd';
+
+/** Whether folders can be pinned by descriptor. Without it, only the folder that workers cannot write to is pruned. */
+export function canPinDirectories(): boolean {
+  return existsSync(FD_ROOT);
+}
+
+interface PinnedDirectory {
+  readonly base: string;
+  readonly names: readonly string[];
+  close(): void;
+}
+
+/** Opens one folder for listing, or returns undefined if it is a link, unreadable or gone; the rest of the tree is still handled. */
+function pinDirectory(path: string): PinnedDirectory | undefined {
+  if (!canPinDirectories()) {
+    try {
+      return lstatSync(path).isDirectory() ? { base: path, names: readdirSync(path), close: () => undefined } : undefined;
+    } catch {
+      return undefined;
     }
-    const stat = lstatSync(path, { throwIfNoEntry: false });
-    if (stat && !stat.isDirectory()) found.push({ path, mtimeMs: stat.mtimeMs, size: stat.size });
+  }
+  let fd: number | undefined;
+  try {
+    fd = openSync(path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+    const base = `${FD_ROOT}/${fd}`;
+    const pinned = fd;
+    return { base, names: readdirSync(base), close: () => closeSync(pinned) };
+  } catch {
+    if (fd !== undefined) closeSync(fd);
+    return undefined;
   }
 }
 
-/** Removes directories left empty, deepest first. `dir` itself stays: running processes use it as TMPDIR. */
-function removeEmptyDirectories(dir: string): void {
-  for (const item of readdirSync(dir, { withFileTypes: true })) {
-    if (!item.isDirectory()) continue;
-    const path = join(dir, item.name);
-    removeEmptyDirectories(path);
-    try {
-      rmdirSync(path);
-    } catch {
-      // Not empty, or already gone.
+/** Lists everything below `dir` that is not a directory, without following links. */
+export function listCacheFiles(dir: string, prefix = '', found: CachedFile[] = []): CachedFile[] {
+  const pinned = pinDirectory(dir);
+  if (!pinned) return found;
+  try {
+    for (const name of pinned.names) {
+      const child = `${pinned.base}/${name}`;
+      try {
+        const stat = lstatSync(child, { throwIfNoEntry: false });
+        if (stat?.isDirectory()) listCacheFiles(child, `${prefix}${name}/`, found);
+        else if (stat) found.push({ path: prefix + name, mtimeMs: stat.mtimeMs, size: stat.size });
+      } catch {
+        // One unreadable entry must not stop the limits from applying to the rest.
+      }
     }
+  } finally {
+    pinned.close();
   }
+  return found;
+}
+
+/**
+ * Removes the listed files, and the directories left empty, deepest first. `dir` itself stays: running processes
+ * use it as TMPDIR. The tree is walked again, so a folder that became a link since the listing is not entered.
+ */
+export function removeCacheFiles(dir: string, doomed: ReadonlyMap<string, number>, prefix = ''): PruneResult {
+  const pinned = pinDirectory(dir);
+  let files = 0;
+  let bytes = 0;
+  if (!pinned) return { files, bytes };
+  try {
+    for (const name of pinned.names) {
+      const child = `${pinned.base}/${name}`;
+      const path = prefix + name;
+      try {
+        if (lstatSync(child, { throwIfNoEntry: false })?.isDirectory()) {
+          const below = removeCacheFiles(child, doomed, `${path}/`);
+          files += below.files;
+          bytes += below.bytes;
+          // Fails on a folder that is not empty, and on a link that took its place.
+          rmdirSync(child);
+        } else if (doomed.has(path)) {
+          // Removes a link itself, never what it points to.
+          unlinkSync(child);
+          files += 1;
+          bytes += doomed.get(path) ?? 0;
+        }
+      } catch {
+        // Not empty, already gone or not permitted.
+      }
+    }
+  } finally {
+    pinned.close();
+  }
+  return { files, bytes };
 }
 
 function limit(raw: string | undefined, fallback: number): number {
@@ -121,28 +202,22 @@ export function pruneCache(
   const maxAgeMs = limit(env.TABANE_WORK_CACHE_MAX_AGE_DAYS, DEFAULT_MAX_AGE_DAYS) * 24 * HOUR_MS;
   const maxBytes = limit(env.TABANE_WORK_CACHE_MAX_GB, DEFAULT_MAX_GB) * 1024 ** 3;
 
-  const dirs = SCOPES.map((scope) => join(root, scope)).filter(scopeDirectory);
-  const files: CachedFile[] = [];
-  for (const dir of dirs) listFiles(dir, files);
+  // Sandboxed workers write to their folder, so it is pruned only where its folders can be pinned.
+  const dirs = SCOPES.filter((scope) => scope === 'verify' || canPinDirectories())
+    .map((scope) => join(root, scope)).filter(scopeDirectory);
+  const files = dirs.flatMap((dir) => listCacheFiles(dir).map((file) => ({ ...file, dir })));
   files.sort((a, b) => a.mtimeMs - b.mtimeMs);
 
   let total = files.reduce((sum, file) => sum + file.size, 0);
-  let removedFiles = 0;
-  let removedBytes = 0;
+  const doomed = new Map(dirs.map((dir) => [dir, new Map<string, number>()]));
   for (const file of files) {
     const age = now - file.mtimeMs;
     const tooOld = maxAgeMs > 0 && age > maxAgeMs;
     const tooMuch = maxBytes > 0 && total > maxBytes && age > HOUR_MS;
     if (!tooOld && !tooMuch) continue;
-    try {
-      unlinkSync(file.path);
-    } catch {
-      continue;
-    }
+    doomed.get(file.dir)?.set(file.path, file.size);
     total -= file.size;
-    removedFiles += 1;
-    removedBytes += file.size;
   }
-  for (const dir of dirs) removeEmptyDirectories(dir);
-  return { files: removedFiles, bytes: removedBytes };
+  const removed = dirs.map((dir) => removeCacheFiles(dir, doomed.get(dir) ?? new Map()));
+  return { files: removed.reduce((sum, r) => sum + r.files, 0), bytes: removed.reduce((sum, r) => sum + r.bytes, 0) };
 }

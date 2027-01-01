@@ -3,7 +3,7 @@ import { constants, copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpath
 import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path';
 import { z } from 'zod';
 import { WORKER_NAMES, type WorkerName } from '../domain/budget.ts';
-import { cacheEnvironment } from './cache-dirs.ts';
+import { withCacheEnvironment } from './cache-dirs.ts';
 import { ExecutableNotFoundError, resolveExecutable } from './executable.ts';
 import { assertPrivateDirectory, ensurePrivateDirectory } from '../store/private-state.ts';
 import { MAX_GIT_OUTPUT_BYTES, SAFE_GIT_ARGS } from './git-safety.ts';
@@ -143,7 +143,7 @@ export function localWorkerEnv(worker: WorkerName, env: NodeJS.ProcessEnv = proc
 
 /** What a launched worker runs with: temporary files and caches go to disk instead of the system temporary directory. */
 export function localWorkerProcessEnv(worker: WorkerName, env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
-  return { ...localWorkerEnv(worker, env), ...cacheEnvironment('worker', env) };
+  return withCacheEnvironment('worker', localWorkerEnv(worker, env));
 }
 
 // agy reads its prompt only from --print (standard input needs stream-json). The task stays in its private

@@ -1,8 +1,10 @@
 import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { cacheEnvironment, cachePaths, cacheRoot, pruneCache } from './cache-dirs.ts';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  cacheEnvironment, cachePaths, cacheRoot, canPinDirectories, listCacheFiles, pruneCache, removeCacheFiles, withCacheEnvironment,
+} from './cache-dirs.ts';
 import { localWorkerProcessEnv } from './local-runner.ts';
 import { verificationProcessEnvironment } from './verification-environment.ts';
 
@@ -12,13 +14,35 @@ const DAY_MS = 24 * HOUR_MS;
 const INHERITED = {
   PATH: '/usr/bin', TMPDIR: '/tmp', NODE_COMPILE_CACHE: '/tmp/node-compile-cache', XDG_CACHE_HOME: '/tmp/fixture-cache-root',
 };
-const CACHE_NAMES = ['TMPDIR', 'NODE_COMPILE_CACHE', 'XDG_CACHE_HOME', 'PLAYWRIGHT_BROWSERS_PATH'];
+
+// Lets one test make a folder unreadable, which file modes cannot do for a privileged user.
+const unreadable = vi.hoisted(() => ({ suffix: undefined as string | undefined }));
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs')>();
+  const refuse = (path: unknown): void => {
+    if (unreadable.suffix !== undefined && String(path).endsWith(unreadable.suffix)) {
+      throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' });
+    }
+  };
+  return {
+    ...actual,
+    openSync: ((...args: Parameters<typeof actual.openSync>) => {
+      refuse(args[0]);
+      return actual.openSync(...args);
+    }) as typeof actual.openSync,
+    readdirSync: ((...args: Parameters<typeof actual.readdirSync>) => {
+      refuse(args[0]);
+      return actual.readdirSync(...args);
+    }) as typeof actual.readdirSync,
+  };
+});
 
 let dir: string;
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'tabane-work-cache-'));
 });
 afterEach(() => {
+  unreadable.suffix = undefined;
   rmSync(dir, { recursive: true, force: true });
 });
 
@@ -33,8 +57,16 @@ describe('cache locations', () => {
         expect(value!.startsWith(tmpdir() + '/')).toBe(false);
       }
       expect(paths.TMPDIR).toBe(`/srv/fixture-home/.cache/tabane-work/${scope}`);
-      expect(paths.NODE_COMPILE_CACHE).toBe(`/srv/fixture-home/.cache/tabane-work/${scope}/node-compile-cache`);
     }
+  });
+
+  it('keeps a compile cache for verification only, so a worker launcher never loads code a sandboxed command wrote', () => {
+    const verify = cachePaths('verify', '/srv/cache', {}, '/srv/fixture-home');
+    expect(verify.NODE_COMPILE_CACHE).toBe('/srv/cache/verify/node-compile-cache');
+    expect(verify).not.toHaveProperty('NODE_DISABLE_COMPILE_CACHE');
+    const worker = cachePaths('worker', '/srv/cache', {}, '/srv/fixture-home');
+    expect(worker).not.toHaveProperty('NODE_COMPILE_CACHE');
+    expect(worker.NODE_DISABLE_COMPILE_CACHE).toBe('1');
   });
 
   it('gives sandboxed workers their own cache home and keeps installed browsers reachable', () => {
@@ -58,7 +90,7 @@ describe('cache locations', () => {
 
   it('creates private folders before handing them out', () => {
     const env = cacheEnvironment('worker', { TABANE_WORK_CACHE_DIR: dir });
-    for (const name of ['TMPDIR', 'NODE_COMPILE_CACHE', 'XDG_CACHE_HOME']) {
+    for (const name of ['TMPDIR', 'XDG_CACHE_HOME']) {
       const stat = statSync(env[name]!);
       expect(stat.isDirectory()).toBe(true);
       expect(stat.mode & 0o077).toBe(0);
@@ -76,10 +108,24 @@ describe('process environments', () => {
   it('replaces inherited temporary and cache locations for workers', () => {
     for (const worker of ['codex', 'claude', 'agy'] as const) {
       const env = localWorkerProcessEnv(worker, { ...INHERITED, TABANE_WORK_CACHE_DIR: dir });
-      for (const name of CACHE_NAMES) expect(dirname(env[name]!).startsWith(dir) || name === 'PLAYWRIGHT_BROWSERS_PATH').toBe(true);
       expect(env.TMPDIR).toBe(join(dir, 'worker'));
+      expect(env.XDG_CACHE_HOME).toBe(join(dir, 'worker', 'xdg-cache'));
       expect(env.PATH).toBe('/usr/bin');
+      // The inherited compile cache may be writable from the sandbox, so it is dropped as well as disabled.
+      expect(env).not.toHaveProperty('NODE_COMPILE_CACHE');
+      expect(env.NODE_DISABLE_COMPILE_CACHE).toBe('1');
     }
+  });
+
+  it('drops an inherited compile cache for workers only, and leaves the caller\'s environment untouched', () => {
+    const source = { ...INHERITED, TABANE_WORK_CACHE_DIR: dir };
+    const worker = withCacheEnvironment('worker', source);
+    expect(worker).not.toHaveProperty('NODE_COMPILE_CACHE');
+    expect(worker.NODE_DISABLE_COMPILE_CACHE).toBe('1');
+    expect(source.NODE_COMPILE_CACHE).toBe('/tmp/node-compile-cache');
+    const verify = withCacheEnvironment('verify', source);
+    expect(verify.NODE_COMPILE_CACHE).toBe(join(dir, 'verify', 'node-compile-cache'));
+    expect(verify).not.toHaveProperty('NODE_DISABLE_COMPILE_CACHE');
   });
 
   it('replaces the temporary directory for verification and keeps the allowlist', () => {
@@ -155,6 +201,51 @@ describe('pruneCache', () => {
 
     pruneCache({ env: env({ TABANE_WORK_CACHE_MAX_AGE_DAYS: '0', TABANE_WORK_CACHE_MAX_GB: '0.000001' }), now });
     expect(existsSync(target)).toBe(true);
+  });
+
+  it.runIf(canPinDirectories())('does not follow a folder that a worker swapped for a link after the listing', () => {
+    const scope = join(dir, 'worker');
+    file('worker/sub/old', 30 * DAY_MS);
+    file('worker/sub/deeper/old', 30 * DAY_MS);
+    const outside = file('outside/old', 30 * DAY_MS);
+    const outsideDeep = file('outside/deeper/old', 30 * DAY_MS);
+    mkdirSync(join(dir, 'outside', 'empty'));
+    const listed = listCacheFiles(scope);
+    expect(listed.map(({ path }) => path).sort()).toEqual(['sub/deeper/old', 'sub/old']);
+
+    // The swap happens between the listing and the removal.
+    rmSync(join(scope, 'sub'), { recursive: true });
+    symlinkSync(join(dir, 'outside'), join(scope, 'sub'));
+    const removed = removeCacheFiles(scope, new Map(listed.map(({ path, size }) => [path, size])));
+
+    expect(removed).toEqual({ files: 0, bytes: 0 });
+    expect(existsSync(outside)).toBe(true);
+    expect(existsSync(outsideDeep)).toBe(true);
+    expect(existsSync(join(dir, 'outside', 'empty'))).toBe(true);
+  });
+
+  it.runIf(canPinDirectories())('does not enter a linked folder when listing or removing empty folders', () => {
+    const outside = file('outside/old', 30 * DAY_MS);
+    mkdirSync(join(dir, 'outside', 'empty'));
+    mkdirSync(join(dir, 'worker'), { recursive: true });
+    symlinkSync(join(dir, 'outside'), join(dir, 'worker', 'sub'));
+
+    expect(listCacheFiles(join(dir, 'worker')).map(({ path }) => path)).toEqual(['sub']);
+    pruneCache({ env: env({ TABANE_WORK_CACHE_MAX_AGE_DAYS: '1' }), now });
+    expect(existsSync(outside)).toBe(true);
+    expect(existsSync(join(dir, 'outside', 'empty'))).toBe(true);
+  });
+
+  it('keeps applying the limits when one folder cannot be read', () => {
+    const hidden = file('worker/locked/old', 30 * DAY_MS);
+    const old = file('worker/open/old', 30 * DAY_MS);
+    const other = file('verify/old', 30 * DAY_MS);
+    unreadable.suffix = '/locked';
+
+    expect(pruneCache({ env: env(), now })).toEqual({ files: 2, bytes: 20 });
+    expect(existsSync(old)).toBe(false);
+    expect(existsSync(other)).toBe(false);
+    expect(existsSync(hidden)).toBe(true);
   });
 
   it('does nothing when the folders do not exist or the cache is off', () => {

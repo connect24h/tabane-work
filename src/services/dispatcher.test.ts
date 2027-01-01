@@ -1237,6 +1237,7 @@ function fakePardev() {
     'printf "%s" "${PARDEV_AGY_YOLO-unset}" > "$meta/yolo"',
     'printf "%s" "${PARDEV_CLAUDE_ARGS-unset}" > "$meta/claude-args"',
     'printf "%s" "$PATH" > "$meta/path"',
+    'printf "%s|%s|%s" "${NODE_COMPILE_CACHE-unset}" "${NODE_DISABLE_COMPILE_CACHE-unset}" "${TMPDIR-unset}" > "$meta/cache-env"',
     'printf "%s" "$5" > "$meta/worker"',
     'printf "%s" "$7" > "$meta/base"',
     'worktree="$PARDEV_HOME/worktree-$4"', 'git -C "$2" worktree add -q --detach "$worktree" "$7"',
@@ -1284,12 +1285,16 @@ it('starts an external Claude implementation inside the Bash sandbox', () => {
   const { fake } = fakePardev();
   vi.stubEnv('PARDEV_CLAUDE_ARGS', '--permission-mode bypassPermissions');
   vi.stubEnv('TABANE_WORK_CLAUDE_SANDBOX_BIN', '/tmp/fixture-sandbox-bin');
+  vi.stubEnv('TABANE_WORK_CACHE', '');
+  vi.stubEnv('TABANE_WORK_CACHE_DIR', join(dir, 'tool-cache'));
+  vi.stubEnv('NODE_COMPILE_CACHE', '/tmp/fixture-compile-cache');
   const plan = planDispatch(db, roomyBudget(), { now: NOW });
   expect(plan.assignments).toMatchObject([{ task: { id: task.id }, worker: 'claude' }]);
   const [started] = executeDispatchPlan(db, plan, {
     orchestrator: 'test', pardevBin: fake, pardevHome: dir, stateDir: dir, now: NOW,
   });
   const meta = join(dir, started!.pardevRun, started!.pardevTask);
+  expect(readFileSync(join(meta, 'cache-env'), 'utf-8')).toBe(`unset|1|${join(dir, 'tool-cache', 'worker')}`);
   const args = readFileSync(join(meta, 'claude-args'), 'utf-8').split(' ');
   expect(args).not.toContain('bypassPermissions');
   expect(args).toEqual(expect.arrayContaining(['--restricted', '--setting-sources', 'user', 'acceptEdits']));
@@ -1361,6 +1366,9 @@ it.each([
     vi.stubEnv('PARDEV_CLAUDE', cli);
     vi.stubEnv('PARDEV_AGY_YOLO', '1');
     vi.stubEnv('PARDEV_SETUP', ':');
+    vi.stubEnv('TABANE_WORK_CACHE', '');
+    vi.stubEnv('TABANE_WORK_CACHE_DIR', join(dir, 'tool-cache'));
+    vi.stubEnv('NODE_COMPILE_CACHE', '/tmp/fixture-compile-cache');
     const options = { orchestrator: 'test', pardevBin: fake, pardevHome: dir, stateDir, now: NOW };
     const budget = roomyBudget();
     const other = WORKER_NAMES.find((name) => name !== author && name !== worker)!;
@@ -1374,6 +1382,7 @@ it.each([
     expect(recorded).toMatchObject({ reviewStatus: 'running', reviewWorker: worker, worktreePath: worktree });
     const meta = join(dir, recorded.reviewPardevRun!, recorded.reviewPardevTask!);
     expect(readFileSync(join(meta, 'yolo'), 'utf-8')).toBe('unset');
+    expect(readFileSync(join(meta, 'cache-env'), 'utf-8')).toBe(`unset|1|${join(dir, 'tool-cache', 'worker')}`);
     expect(readFileSync(join(meta, 'worker'), 'utf-8')).toBe(worker);
     expect(readFileSync(join(meta, 'base'), 'utf-8')).toBe('refs/remotes/origin/main');
     const args = readFileSync(join(meta, 'args'), 'utf-8').split('\n');

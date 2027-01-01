@@ -1214,6 +1214,18 @@ describe('tabane-work CLI', () => {
     expect(existsSync(old)).toBe(false);
   });
 
+  it('reports a cache pruning failure without passing control characters to the terminal', () => {
+    vi.stubEnv('TABANE_WORK_CACHE', '');
+    vi.stubEnv('TABANE_WORK_CACHE_DIR', join(dir, 'cache'));
+    vi.stubEnv('TABANE_WORK_CACHE_MAX_GB', '\u001b[2Jtwo');
+
+    const result = exec(['cleanup', '--yes']);
+    expect(result.code).toBe(0);
+    expect(result.err).toContain('Could not prune the cache folder: Expected a number, got "\\x1b[2Jtwo".');
+    expect(result.err).not.toContain('\u001b');
+    expect(result.out).toContain('Nothing to clean up.');
+  });
+
   it('prints the kept branch and the reason when branch deletion fails after removal', () => {
     const { id, worktree } = implementationInReview();
     writeFileSync(join(worktree, 'tracked'), 'original\n');

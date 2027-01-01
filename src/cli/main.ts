@@ -499,7 +499,7 @@ function pruneCacheFolder(rt: CliRuntime, json: boolean): void {
       rt.stdout.write(`Removed ${files} file${files === 1 ? '' : 's'} (${Math.round(bytes / 1024)} KiB) from the cache folder.\n`);
     }
   } catch (error) {
-    rt.stderr.write(`Could not prune the cache folder: ${error instanceof Error ? error.message : String(error)}\n`);
+    rt.stderr.write(`Could not prune the cache folder: ${terminalSafe(error instanceof Error ? error.message : String(error))}\n`);
   }
 }
 
