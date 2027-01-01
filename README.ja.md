@@ -8,6 +8,13 @@ tabane-work は、開発環境ごとにタスクを管理し、Claude、Codex、
 
 ![架空の開発環境での残量とタスクの進み具合](docs/images/board.ja.png)
 
+## タスクの実行履歴を調べる
+
+[一括導入の手順](docs/STRATUM.ja.md)に沿って3つのツールを導入すると、環境やエージェントを切り替えて、タスクごとの所要時間とツールエラーを確認できます。
+次の画面は架空のデータを使用しています。
+
+![Stratum の実行履歴](docs/images/stratum.ja.png)
+
 ## 複数の環境の実績をまとめて見る
 
 ```mermaid

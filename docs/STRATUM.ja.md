@@ -4,16 +4,18 @@
 公式のデスクトップアプリは不要です。
 タスクは登録した環境で実行し、ほかの環境とは集計結果だけを共有できます。
 
+![架空の3環境を集計したセッション分析](images/stratum.ja.png)
+
 ## 3つのリポジトリを一括で導入する
 
 空の作業ディレクトリで実行します。
 Git、Node.js 22.13 以上（23 系は 23.4 以上）、npm、pnpm 10、Rust の安定版、Cargo、C コンパイラを用意してください。
-非公開のリポジトリを取得するには、読み取り権限のある GitHub アカウントと SSH の設定が必要です。
+非公開のリポジトリを取得するには、読み取り権限のある GitHub アカウントでの認証が必要です。
 
 ```bash
-git clone -b feat/stratum-environments git@github.com:connect24h/tabane.git
-git clone -b feat/stratum-environments git@github.com:connect24h/tabane-work.git
-git clone -b stable git@github.com:connect24h/stratum-trace.git
+git clone -b main https://github.com/connect24h/tabane.git
+git clone -b main https://github.com/connect24h/tabane-work.git
+git clone -b stable https://github.com/connect24h/stratum-trace.git
 cd tabane-work
 ./scripts/install.sh --all
 export PATH="$HOME/.local/bin:$PATH"
@@ -54,7 +56,7 @@ tabane-stratum -o stratum.html > report.json
 
 ## ほかの環境の結果も見る
 
-[tabane の台帳設定](https://github.com/connect24h/tabane/blob/feat/stratum-environments/docs/STRATUM.ja.md)に従い、環境ごとに異なる名前と共通のダッシュボード公開鍵を設定します。
+[tabane の台帳設定](https://github.com/connect24h/tabane/blob/main/docs/STRATUM.ja.md)に従い、環境ごとに異なる名前と共通のダッシュボード公開鍵を設定します。
 すでに設定済みなら初期化は不要です。
 先に表示側を更新してから、各環境で送信する内容を確認します。
 
@@ -111,3 +113,15 @@ tabane-work の設定の `boardLinks` には `{"label":"tabane","href":"./index.
 文字列の自動除外だけで機密情報をすべて取り除くことはできません。
 HTML、CSV、復号した JSON、秘密鍵、タスク DB は台帳やソースコードのリポジトリに置かないでください。
 Web 配信する場合は認証を有効にしてください。
+
+
+## 画面例
+
+次の画面は架空のデータで作成しています。
+タスクを選ぶと、実装とレビューの開始時刻、所要時間、ツールエラーを確認できます。
+
+![タスクの概要と実行履歴](images/task.ja.png)
+
+スマートフォンでも環境を選んで比較できます。
+
+<img src="images/mobile.ja.png" alt="スマートフォンでの集計表示" width="320">

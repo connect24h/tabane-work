@@ -9,6 +9,8 @@ dispatches coding CLIs (Codex, Claude Code, agy) to separate git worktrees withi
 
 ### Added
 
+- Install the independent Stratum CLI with `scripts/install.sh --all`. Generate a private session explorer and compare read-only environment snapshots on the board.
+
 - Task instructions tell workers not to install packages outside the worktree. npm installs into the nearest
   parent folder that has a `package.json` or `node_modules`, so a scratch install could change a folder above
   the worktree.

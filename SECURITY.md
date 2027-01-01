@@ -43,3 +43,7 @@ Manual publication without `--counts-only` also includes recent task titles, ide
 Keep the generated HTML private.
 
 Local integration is disabled by default. Use a dedicated checkout, trusted test commands and separate worker accounts. Automated integration creates a local commit without Git hooks. If hooks or manual approvals are required, leave `local_merge` disabled. After an interruption check Git history before resolving a task because Git and SQLite cannot commit atomically.
+
+## Session explorer
+
+The explorer includes local task titles and excerpts. Even filtered excerpts may contain confidential text. Keep HTML, CSV and decrypted exports private. Require authentication on every page and never serve a task database or private keys. Sharing with `tabane-stratum-sync publish` includes IDs, timing and numeric activity, not local task text. Exported sessions from another environment do not authorize actions there.

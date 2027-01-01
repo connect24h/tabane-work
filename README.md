@@ -8,6 +8,12 @@ You can manage the queue and generate an HTML board with Node.js alone.
 
 ![tabane-work board: quota pacing for Claude, Codex and agy, and tasks in status lanes (fictitious data)](docs/images/board.png)
 
+## Inspect task sessions
+
+[Install the three tools](docs/STRATUM.md) to compare agents and environments, then select a task to inspect its execution history. The Japanese viewer below uses synthetic data.
+
+![Stratum session timeline](docs/images/stratum.ja.png)
+
 ## See outcomes across development environments
 
 ```mermaid
