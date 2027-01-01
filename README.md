@@ -168,6 +168,7 @@ By default, maintainers review the diff and test results before merging. Enablin
 `tabane-work task diff <id>` prints a task's changes without following the worker-controlled `.git` in its checkout.
 New files are found with the ignore rules committed in the task's base commit, not the checkout's own `.gitignore` files, so a worker cannot hide them.
 More than 1,000 new files, more than 16 MiB of new content, or a nested Git repository fails the task before verification. Commit ignore rules for generated output to the default branch.
+
 ### Clean up worktrees
 
 Run `tabane-work cleanup` to review the list of worktrees and branches before removal.

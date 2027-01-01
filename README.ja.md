@@ -26,7 +26,7 @@ flowchart LR
   E --> F[環境ごとの実績を集約]
 ```
 
-[GitHub・Google Drive・OneDrive の設定と3環境の画面例](https://github.com/connect24h/tabane/blob/main/docs/SETUP.ja.md) に沿って、各端末で同じ非公開台帳を設定します。
+[GitHub、Google Drive、OneDrive の設定と3環境の画面例](https://github.com/connect24h/tabane/blob/main/docs/SETUP.ja.md) に沿って、各端末で同じ非公開台帳を設定します。
 各環境のタスク DB はその環境に残ります。
 次の例はプロジェクト ID と件数を共有します。
 同じ ID の実績は合算されます。
@@ -43,7 +43,7 @@ Linux で件数の共有を毎時実行する場合だけ、ユニット導入�
 
 ## インストール
 
-[Stratum の一括導入と複数環境の設定](docs/STRATUM.ja.md)では、タスクごとの実行履歴をブラウザで確認する手順を説明します。
+[Stratum の一括導入と複数環境の設定](docs/STRATUM.ja.md)では、タスクごとの実行履歴をブラウザーで確認する手順を説明します。
 
 Linux または macOS で Git、pnpm 10、npm、Node.js を用意します。
 `node:sqlite` をフラグなしで使える Node.js が必要です。
@@ -64,7 +64,7 @@ tabane-work --version
 インストール後は導入先の `bin` を `PATH` に追加してください。
 元のリポジトリを削除しても CLI は使えます。
 
-残量に応じて作業を割り当てるには、[tabane をインストール](https://github.com/connect24h/tabane#install)し、`tabane status --json` で残量を確認してください。
+残量に応じて作業を割り当てるには、[tabane をインストール](https://github.com/connect24h/tabane/blob/main/README.ja.md#インストール)し、`tabane status --json` で残量を確認してください。
 
 ## Linux で定期実行する
 
@@ -156,13 +156,13 @@ tabane-work task list
 tabane-work board
 ```
 
-`--repo` には既存のGitの作業ツリーを指定します。
-`board` が表示したHTMLファイルをブラウザーで開きます。
+`--repo` には既存の Git の作業ツリーを指定します。
+`board` が表示した HTML ファイルをブラウザーで開きます。
 ボードにはプロジェクトのパスやタスクの内容が含まれるため、本人だけが読める権限で書き出します。
 
 ## ワーカーを実行する
 
-Gitと、ワーカーのCLI（`claude`、`codex`、`agy` のどれか1つ以上）を `PATH` に置き、ログインしてから実行します。
+Git と、ワーカーの CLI（`claude`、`codex`、`agy` のどれか1つ以上）を `PATH` に置き、ログインしてから実行します。
 
 ```sh
 tabane-work budget
@@ -174,10 +174,10 @@ tabane-work board
 
 内蔵ランナーは別の Git 作業ツリーで作業を開始します。
 残量を確認できないときは起動を保留します。
-すべての CLIが止まっている（モードが `stop`）場合、`budget` は終了コード2で終わります。
+すべての CLI が止まっている（モードが `stop`）場合、`budget` は終了コード2で終わります。
 直近15分以内にコミットか、未コミットのファイルの変更があったリポジトリには、手元の作業と重ならないよう割り当てません。
 15分を超えて割り当てを止めるには `project focus <id>` を使います。
-同じ CLIに複数のアカウントがある場合は、ローカルでログイン中の名前を設定の `workerAccounts` に指定します。
+同じ CLI に複数のアカウントがある場合は、ローカルでログイン中の名前を設定の `workerAccounts` に指定します。
 ワーカーの提案は `tabane-work task approve <id>` で承認してから実行します。
 このコマンドは、現在のプロジェクトの設定から割り当て時と同じ手順で組み立てたプロンプトをそのまま表示し、対話端末では `y/N` で承認を求めます。
 プロンプトには、プロジェクトのパス、許可範囲、依頼内容、再作業ではレビューの指摘、完了条件が含まれます。
@@ -218,6 +218,7 @@ tabane-work board
 ワーカーが `.gitignore` を書いてもファイルを隠せません。
 新規ファイルが1,000件または合計16 MiB を超えた場合や、作業ツリー内に別の Git リポジトリがある場合、検証の前にタスクを `failed` にします。
 生成物の ignore の規則は既定のブランチにコミットしてください。
+
 ### 作業ツリーを整理する
 
 `tabane-work cleanup` を実行すると、完了したタスクの作業ツリーとブランチが一覧に表示されます。
@@ -293,7 +294,7 @@ tabane-work 本体はこれらの操作を行いません。
 | コマンド | オプション |
 | --- | --- |
 | `project add` | `--id` と `--repo`（必須）、`--branch`（既定は `main`）、`--priority`（既定は50）、`--concurrency`（既定は1）、`--test`、`--lint`、`--paused`。登録済みの `--id` では指定したオプションだけを変更し、`--repo` は省略できます。 |
-| `project site-only <id> on\|off` | プロジェクトの書き込みタスク（implement、verify、design）を 拠点でのみ実行します。登録時は `project add --site-only` で有効にできます。 |
+| `project site-only <id> on\|off` | プロジェクトの書き込みタスク（implement、verify、design）を拠点でのみ実行します。登録時は `project add --site-only` で有効にできます。 |
 | `project import` | `--dir`（既定は `manifestsDir`）、`--disable <id,...>`（指定したプロジェクトを一時停止の状態で登録） |
 | `site add <id>` | `--os <linux\|wsl\|macos>` と `--worker <name>`（必須）、登録済みプロジェクトを指定する `--project <id>`、`--account <worker>=<label>`。`--worker`、`--project`、`--account` は繰り返し指定できます。発行したトークンは1回だけ表示します。 |
 | `site list` | `--json` |
@@ -311,7 +312,7 @@ tabane-work 本体はこれらの操作を行いません。
 | `task done <id> [--] [summary]` | タスクを完了にします。要約は省略できます。 |
 | `task done <id> --resolved [--] <理由>` | 重複先が完了した場合などに、却下したタスクを完了に変えます。理由は必須で、却下の理由を置き換えます。却下した日時は残ります。 |
 | `results` | プロジェクトごとの結果と待機中のタスクを集計します。`--days N` で既定の7日間を変更し、`--json` で台帳用の JSON を出力します。 |
-| `budget` | `--kind`（既定は `implement`）、`--preferred <worker>`（推奨でそのCLIを優先） |
+| `budget` | `--kind`（既定は `implement`）、`--preferred <worker>`（推奨でその CLI を優先） |
 | `dispatch` | `--dry-run`、`--max <n>`、`--allow-auto-scan`（始めるタスクがなく残量に余裕があるとき、タスクを提案する読み取り専用のスキャンを実行）、`--orchestrator <label>` |
 
 種別は `implement`、`research`、`verify`、`audit`、`design`、`review`、`propose` です。
@@ -326,7 +327,7 @@ tabane-work 本体はこれらの操作を行いません。
 | POST エンドポイント | JSON 本文と成功時の応答 |
 | --- | --- |
 | `/v1/heartbeat` | 任意の `freeDiskGb`。拠点の最終通信時刻を更新し、実行中の試行の期限を受信時刻から10分後に設定します。`204` を返します。 |
-| `/v1/claim` | 任意の `worker` と `baseRef` を指定できます。`baseRef` の既定値は `tw/base/<project>` です。休止時間中、`project focus` の期間中、`maxReviewWaitingPerProject` の上限到達中は新しい割り当てを止めますが、実行中の試行は再取得できます。担当と異なる `worker` を指定すると `204` を返します。タスクと試行の ID・世代・期限を含む `200` を返します。取得できるタスクがなければ `204` を返します。 |
+| `/v1/claim` | 任意の `worker` と `baseRef` を指定できます。`baseRef` の既定値は `tw/base/<project>` です。休止時間中、`project focus` の期間中、`maxReviewWaitingPerProject` の上限到達中は新しい割り当てを止めますが、実行中の試行は再取得できます。担当と異なる `worker` を指定すると `204` を返します。タスクと試行の ID、世代、期限を含む `200` を返します。取得できるタスクがなければ `204` を返します。 |
 | `/v1/attempts/<id>/progress` | `generation` と `note`。報告時刻を更新し、監査ログにメモを記録します。`204` を返します。 |
 | `/v1/attempts/<id>/result` | `generation`、`status`（`succeeded` または `failed`）、`branch`、`commit`、`summary`（最大2,000字）。結果を保存し、`204` を返します。 |
 
@@ -364,6 +365,10 @@ tabane-work 本体はこれらの操作を行いません。
 
 承認後の再作業でレビュー済みの変更を引き継ぐのは、その変更を作成した拠点が再び担当するときだけです。
 別の拠点は公開済みの `tw/base/<project>` から作業を始めます。
+
+一時作業ツリーはシステムの一時ディレクトリに作成し、中央 API の空き容量の下限もそのディレクトリで測ります。
+システムの一時ディレクトリが小容量のメモリ上のファイルシステムである場合は、ディスク上の既存ディレクトリを `workDir` に指定します。
+`workDir` の相対パスは、設定ファイルのディレクトリを基準に解決します。
 
 ## 環境ごとの作業結果を台帳に登録する
 
@@ -446,6 +451,20 @@ Markdown では0件や対象データのない指標を「該当なし」、容�
 `--json` では時間をミリ秒、容量をバイト、率を0から1の数値で返します。
 該当件数が0件のときは `0`、計測値や率を算出できないときは `null` です。
 
+### セッションのトレース（任意）
+
+別途インストールした `stratum-trace` 実行ファイルの絶対パスを `TABANE_WORK_STRATUM_TRACE` に指定します。
+`tabane-work trace 12` または `tabane-work trace 12 --json` で、セッションごとの指標と合計を表示します。
+このコマンドは、Claude と Codex から該当するタスクのログを更新日時の新しい順に最大50件読みます。
+`~/.claude/projects` は `TABANE_WORK_CLAUDE_PROJECTS_DIR` で、`~/.codex/sessions` は `TABANE_WORK_CODEX_SESSIONS_DIR` で変更できます。
+
+実行ファイルが設定されている場合、`report` は集計期間にかかわらず、直近7日間に更新されたタスクの Trace セクション（JSON では `trace`）を追加します。
+収集は30秒で打ち切り、途中で終わった場合はその旨を示します。
+集計では `repeated_shell_failure`、`edit_test_loop`、`error_burst` を表示し、`implement` タスクの実装実行に限って `unverified_edit` も含めます。
+`exploration_stall` は省き、Codex では異常検知がない旨を注記します。
+トレースのデータは表示専用です。
+保存せず、割り当て、レビュー、取り込み、予算の判断には使いません。
+
 ## 設定と保存先
 
 [設定の例](examples/config.example.json)を `~/.config/tabane-work/config.json` に置きます。
@@ -465,7 +484,7 @@ Markdown では0件や対象データのない指標を「該当なし」、容�
 - `workerAccounts`：ローカルのワーカーがログインしているアカウントを CLI ごとに指定します。
 - `quotaSource` の既定値は `"local"` で、この環境の使用量を参照します。
   `"ledger"` にすると、tabane の共有台帳から、同じアカウントを使う他の環境の使用量も反映します。
-  `tabane status --ledger --json` がサポートされていない場合や使用枠を取得できない場合は、`tabane status --json` に切り替え、その旨を報告します。
+  `tabane status --ledger --json` がサポートされていない場合や利用枠を取得できない場合は、`tabane status --json` に切り替え、その旨を報告します。
   `budget` と `dispatch --dry-run` に台帳の読み取り状態、キャッシュ補完、観測時刻、次のリセット予定を表示します。
   取得元ごとにキャッシュを分けるため、更新直後は旧キャッシュを使わずに観測を始めます。
 - `pace`：残りの利用枠をどのペースで使うかを設定します。
@@ -473,22 +492,20 @@ Markdown では0件や対象データのない指標を「該当なし」、容�
   `"turbo"` は同じ配分で、週の枠ごとに90%で止め、10%を残します。
   5時間の枠の上限は変わりません。
   `"conserve"` では `dispatch` が新しいタスクと自動スキャンを始めません。
-  終わった実装のクロスレビューは続け、
-  `sync` と `board` はふだんどおり動きます。
+  終わった実装の相互レビューは続け、`sync` と `board` はふだんどおり動きます。
 - `weeklyUsageCapPercent` でローカルの割り当てに週の使用率上限を設定できます。
   指定できるのは 10〜95 の整数です。
-  停止しきい値には `pace` の値とこの上限のうち小さい方を使います。
+  `weeklyUsageCapPercentByWorker` を使うと、同じ範囲でワーカーごと（`claude`、`codex`、`agy`）に上限を上書きできます。
+  各ワーカーの停止閾値には、設定した上限と `pace` の値のうち小さい方を使います。
   週の配分目標は `pace` のままです。
-  停止しきい値に達したワーカーは、週の枠がリセットされるまで新たな作業を始めません。
+  停止閾値に達したワーカーは、週の枠がリセットされるまで新たな作業を始めません。
 - 同時実行：ワーカーごとに最大3件です。
   余裕の大きさで決まります。
-  余裕は、使用率が週の配分目標を下回っている幅と、
-  5時間の枠の目標（85%）までの残りの60%のうち、大きい方です。
-  5時間の枠が60分以内にリセットされ、
-  残りが15ポイント以上あれば、20ポイントを足します。
+  余裕は、使用率が週の配分目標を下回っている幅と、5時間の枠の目標（85%）までの残りの60%のうち、大きい方です。
+  5時間の枠が60分以内にリセットされ、残りが15ポイント以上あれば、20ポイントを足します。
   40ポイント以上で3件、18ポイント以上で2件、それ未満は1件です。
   余裕がなければ0件ですが、5時間の枠のリセットが近い時は動かします。
-  停止しておらず、週の使用率が分かっていて停止しきい値の半分未満のワーカーは、余裕がなくても2件は動かします。
+  停止しておらず、週の使用率が分かっていて停止閾値の半分未満のワーカーは、余裕がなくても2件は動かします。
   期間の初めにレビューが1件ずつしか進まないのを防ぐためです。
   この下限が効いた時は `budget` の理由に表示されます。
 - `boardOutputPath` で HTML の出力先を指定します。
@@ -498,7 +515,7 @@ Markdown では0件や対象データのない指標を「該当なし」、容�
   - `maxProposedPerProject`（既定 `5`）：承認待ちの提案がこの件数以上あるプロジェクトは、自動スキャンしません。
   - `maxProposedTotal`（既定 `20`）：全体の承認待ちの提案がこの件数以上なら、自動スキャンをすべて止めます。
   - `maxReviewWaitingPerProject`（既定 `3`）は、`review` のタスクがこの件数以上あるプロジェクトの `implement`、`verify`、`design` の着手を止めます。
-    サイトへの新しい割り当てにも適用します。
+    拠点への新しい割り当てにも適用します。
     変更後は `site serve` を再起動してください。
     読み取り専用のタスクと相互レビューは引き続き起動できます。
   - `minFreeDiskGB`（既定 `15`、1 GB = 1024³ バイト）は、作業ツリーの作成先の空き容量が一箇所でも下限未満か、`statfs` で測定できなければ、新規着手、自動スキャン、相互レビューをすべて止めます。
@@ -512,8 +529,16 @@ Markdown では0件や対象データのない指標を「該当なし」、容�
   `tabane-work limits --json` は上限値、現在の件数、停止項目、`current.disks` に各測定先の容量、`current.availableMemoryMB` に空きメモリ（不明なら `null`）を返します。
   空きメモリによる停止は `scope: "new-work"` で、`acceptingProposals` は変えません。
   外部の取り込みスクリプトは、`acceptingProposals` で全体の提案件数と空き容量の制限を確認し、`acceptingProposalsByProject[projectId]` で取り込み先の制限も確認します。
-  `stopped` を直接読む場合は、`scope: "all"` に加え、`scope: "auto-scan"` かつ `project` が `null`（全体）か取り込み先のプロジェクトIDの項目を確認します。
+  `stopped` を直接読む場合は、`scope: "all"` に加え、`scope: "auto-scan"` かつ `project` が `null`（全体）か取り込み先のプロジェクト ID の項目を確認します。
   上限で提案を却下したり、既存のタスクの状態を変えたりはしません。
+- `boardActions`：提案カードに却下ボタンを、低リスクの提案カードには実装ボタンを追加します。
+  認証付きリバースプロキシの背後にある `127.0.0.1` で、`tabane-work serve` が処理します。
+  中リスクと高リスクの提案は、ワーカーに渡すプロンプトの全文を先に確認できる `task approve` で承認します。
+- `autoApprove`：`true` にすると、`dispatch` のたびに有効なプロジェクトの提案をすべて確認なしで承認します。
+  既定は無効です。
+- `workers`、`preferredWorker`、`interactiveCap`：`dispatch` が使えるワーカー、優先して割り当てるワーカー、端末で開いているワーカーの自動タスクを1件に制限するかどうか（`false` で制限を解除）を指定します。
+  ローカルの `implement` タスクはテストを実行できる Codex を常に使います。
+  これらのタスクでは Claude や agy の優先指定は無視されます。
 
 次の環境変数で既定の動作を変えられます。
 
@@ -521,7 +546,7 @@ Markdown では0件や対象データのない指標を「該当なし」、容�
 | --- | --- |
 | `TABANE_WORK_CONFIG` | 設定ファイル。既定は `XDG_CONFIG_HOME`（`~/.config`）の下の `tabane-work/config.json`。 |
 | `TABANE_WORK_STATE_DIR` | 保存先のディレクトリ。既定は `XDG_STATE_HOME`（`~/.local/state`）の下の `tabane`。 |
-| `TABANE_WORK_DB` | SQLiteのデータベース。既定は保存先の `work.db`。 |
+| `TABANE_WORK_DB` | SQLite のデータベース。既定は保存先の `work.db`。 |
 | `TABANE_WORK_PROTECTED_PATHS` | `protectedPaths` に加える保護対象のパス。`:` で区切ります。 |
 | `TABANE_WORK_PACE` | `pace` より優先します。許されない値の場合は、使える値を示してコマンドを止めます。 |
 | `TABANE_WORK_VERIFY_ENV_PASSTHROUGH` | 検証のコマンドに追加で渡す環境変数（`NODE_OPTIONS` など）の名前。カンマで区切ります。 |
@@ -531,20 +556,19 @@ Markdown では0件や対象データのない指標を「該当なし」、容�
 | `PARDEV_BIN` | 内蔵ランナーの代わりに使う、互換性のある外部の `pardev`。 |
 
 `budget` は使っている pace とその出どころ（`default`、`config`、`env`）を表示します。
-`budget --json` と
-`dispatch --json` には `pace` と `paceSource` として含まれます。
-週の上限を設定すると `budget` に表示されます。
-`budget --json` の `weeklyUsageCapPercent` は、設定を省略した場合は `null` です。
+`budget --json` と `dispatch --json` には `pace` と `paceSource` として含まれます。
+週の上限とワーカーごとの上書きを設定している場合、`budget` に表示されます。
+`budget --json` の `weeklyUsageCapPercent` と `weeklyUsageCapPercentByWorker` は、設定を省略した場合はそれぞれ `null` です。
 保存先には、データベース、既定のボード、ワーカーに渡したプロンプトを置きます。
 内蔵ランナーは、外部の `pardev` と同じく、実行の記録、ワーカーの出力、worktree の checkout を `PARDEV_HOME` に置きます。
-tabane-work はどちらのディレクトリもモード0700で作ります。
+tabane-work はどちらのディレクトリもモード `0700` で作ります。
 ほかのユーザーが所有している場合や、sticky bit なしでグループかほかのユーザーが書き込める場合は、使わずに止めます。
-両方のディレクトリ、プロジェクトのマニフェスト、HTMLのボードは本人だけが読める状態に保ちます。
+両方のディレクトリ、プロジェクトのマニフェスト、HTML のボードは本人だけが読める状態に保ちます。
 
-[systemdの例](examples/systemd/)は任意です。
+[systemd の例](examples/systemd/)は任意です。
 例は `./scripts/install.sh` の既定の導入先にある `%h/.local/bin/tabane-work` を実行します。
 別の場所に導入した場合は `ExecStart` を書き換えます。
-サービスは `node`、`tabane`、ワーカーのCLIを、シェルではなく systemd のユーザーマネージャーの `PATH` から探します。
+サービスは `node`、`tabane`、ワーカーの CLI を、シェルではなく systemd のユーザーマネージャーの `PATH` から探します。
 まず手動でコマンドを実行し、裏で動かすワーカーには権限を絞った専用のアカウントを使います。
 
 ## 開発への参加

@@ -36,9 +36,9 @@ describe('worker prompts', () => {
 
   it('are written in Japanese when configured', () => {
     const [implement, scan, review] = prompts('ja');
-    expect(implement).toMatch(/## 依頼内容\nCover the empty case\n\n## クロスレビューの指摘/);
+    expect(implement).toMatch(/## 依頼内容\nCover the empty case\n\n## 相互レビューの指摘/);
     expect(scan).toContain('# 改善スキャンと新規タスク提案 (demo)');
-    expect(review).toContain('# クロスレビュー #7: Add a test');
+    expect(review).toContain('# 相互レビュー #7: Add a test');
   });
 });
 
@@ -111,6 +111,6 @@ describe('auto-scan goals', () => {
   it('omits the goal section and the goalId field without goals', () => {
     const scan = buildAutoScanPrompt(project, 'en', {});
     expect(scan).not.toContain('goal');
-    expect(buildAutoScanPrompt(project, 'ja', { goals: [goal] })).toContain('## 進行中の目的');
+    expect(buildAutoScanPrompt(project, 'ja', { goals: [goal] })).toContain('## 進行中の目標');
   });
 });

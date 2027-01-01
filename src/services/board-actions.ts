@@ -89,9 +89,9 @@ const MESSAGES = {
     tooLarge: 'フォームが大きすぎます。',
     noTask: 'タスクがありません。',
     handled: 'このタスクはもう承認待ちではありません。ほかで処理された可能性があります。',
-    needsCli: '中・高リスクの提案は端末で承認してください。tabane-work task approve <id> で、作業役に渡す指示の全文を確かめてからです。',
+    needsCli: '中・高リスクの提案は端末で承認してください。tabane-work task approve <id> で、ワーカーに渡す指示の全文を確かめてからです。',
     failed: '処理に失敗しました。サーバーのログを確認してください。',
-    defaultReason: 'ボードで拒否',
+    defaultReason: 'ボードで却下',
   },
 } as const satisfies Record<Lang, Record<string, string>>;
 

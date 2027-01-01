@@ -91,7 +91,7 @@ describe('board goals and allocation', () => {
     const allocated = { ...project, allocation: { feature: 50, maintenance: 30, cost: 20 } };
     const html = renderWorkBoard(board({ lang: 'ja', projects: [allocated], goals: [goal] }));
     expect(html).toContain('2026-12-15（あと10日）');
-    expect(html).toContain('>目的 <span');
+    expect(html).toContain('>目標 <span');
     expect(html).toContain('>配分（直近7日の着手） <span');
   });
 });
