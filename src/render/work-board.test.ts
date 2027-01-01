@@ -123,7 +123,7 @@ describe('renderWorkBoard', () => {
     expect(off).not.toContain('<form');
     expect(off).toContain("form-action 'none'");
 
-    const html = renderWorkBoard(board({ tasks, actions, lang: 'ja' }));
+    const html = renderWorkBoard(board({ tasks, actions, lang: 'ja', links: [{ label: 'Stratum', href: './stratum.html' }], environments: { local: 'east', displayName: 'Home', snapshots: [] } }));
     expect(html).toContain("form-action 'self'");
     expect(html).not.toContain('<script');
     expect(html).toContain('<form method="post" action="/tabane/work-api/tasks/7/approve"><input type="hidden" name="token" value="tok&quot;&lt;approve-7&gt;">');
@@ -133,6 +133,9 @@ describe('renderWorkBoard', () => {
     expect(html.match(/<form /g)).toHaveLength(2);
     expect(html).not.toContain('/tasks/8/');
     expect(html).not.toContain('results-heading');
+    expect(html).toContain('href="./stratum.html#task-east:7">east:7</a>');
+    expect(html).toContain('href="./stratum.html#task-east:8">east:8</a>');
+    expect(html).toContain('Home (east)');
   });
 
   it('offers the approve button for low-risk proposals only and points riskier ones to the CLI', () => {

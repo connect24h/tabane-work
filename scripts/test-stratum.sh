@@ -18,7 +18,7 @@ key=()
 for env in east west; do
   use_env "$env"
   git clone -q "$scratch/remote" ledger
-  tabane init --env "$env" --storage git --path "$HOME/ledger" --time-zone UTC --account claude=demo "${key[@]}" > init.log
+  tabane init --env "$env" --display-name "Demo $env" --storage git --path "$HOME/ledger" --time-zone UTC --account claude=demo "${key[@]}" > init.log
   if [[ "$env" == east ]]; then
     recipient="$(sed -n 's/^Dashboard public key: //p' init.log)"
     [[ "$recipient" == age1* ]]
@@ -65,3 +65,25 @@ for page in index work stratum; do test -s "views/$page.html"; done
 grep -q demo-west views/work.html
 grep -q '"env":"west"' views/stratum.html
 echo 'Installed publish/dashboard commands passed.'
+
+# A second writer opts in and out. The reader must never substitute its own title.
+use_env west
+tabane-stratum-sync publish --share-task-text
+use_env east
+TABANE_VIEW_DIR="$HOME/views" tabane-stratum-sync dashboard
+node <<'JS'
+const fs=require('node:fs'),assert=require('node:assert/strict');
+const html=fs.readFileSync('views/stratum.html','utf8');
+const snapshot=JSON.parse(html.split('id="data">')[1].split('</script>')[0]);
+assert.equal(snapshot.tasks.east[1].title,'PRIVATE-east');
+assert.equal(snapshot.tasks.west[1].title,'PRIVATE-west');
+assert.doesNotMatch(html,/PRIVATE-prompt/);
+const board=fs.readFileSync('views/work.html','utf8');
+for (const text of ['Demo west','west:1','PRIVATE-west']) assert.ok(board.includes(text),text);
+JS
+use_env west
+tabane-stratum-sync publish
+use_env east
+TABANE_VIEW_DIR="$HOME/views" tabane-stratum-sync dashboard
+if grep -q PRIVATE-west views/{work,stratum}.html; then exit 1; fi
+echo 'Environment labels, task keys and opt-in preview replacement passed.'

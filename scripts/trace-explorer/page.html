@@ -7,7 +7,7 @@
 <div class="headline"><div><h1>セッション分析</h1><p>各環境で直近7日間に更新したタスクが対象です。時刻は端末の現地時間で表示します。</p></div><button id="save">CSV を保存 ↓</button></div>
 <p id="notice" hidden></p>
 <form id="filters" role="search">
-<select id="env" aria-label="環境" hidden><option value="">全環境</option></select><input id="query" placeholder="番号やタスク名で検索" aria-label="番号やタスク名" type="search">
+<select id="env" aria-label="環境" hidden><option value="">全環境</option></select><input id="query" placeholder="番号・env:id・タスク名で検索" aria-label="番号やタスク名" type="search">
 <select id="agent" aria-label="エージェント"><option value="">全エージェント</option><option value="claude">Claude Code</option><option value="codex">Codex</option></select>
 <select id="role" aria-label="工程"><option value="">すべての工程</option><option value="work">実装</option><option value="review">レビュー</option></select>
 <select id="issue" aria-label="絞り込み"><option value="">すべての状態</option><option value="errors">ツールエラーあり</option><option value="any">異常検知あり</option><option value="repeated_shell_failure">コマンド失敗の繰り返し</option><option value="edit_test_loop">編集とテストの反復</option><option value="error_burst">エラー集中</option><option value="unverified_edit">未検証の編集</option></select>

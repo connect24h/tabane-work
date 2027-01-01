@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { snapshot, render } from './snapshot.mjs';
+import { snapshot, render, combine, share } from './snapshot.mjs';
 const run = {
   taskId: 12,
   review: null,
@@ -54,8 +54,7 @@ test('excludes private addresses, paths, credentials and code from summaries', (
   assert.match(data.tasks[12].summary, /Update docs/);
 });
 
-test('keeps overlapping task numbers separate and never republishes imported rows', async () => {
-  const { combine, share } = await import('./snapshot.mjs');
+test('keeps overlapping task numbers separate and never republishes imported rows', () => {
   const local = snapshot([run], 1234, false, [{ id: 12, title: 'local title', description: 'local text' }]);
   const remote = { until: 1200, partial: true, rows: [run], tasks: local.tasks };
   const all = combine(local, {
@@ -76,4 +75,40 @@ test('keeps overlapping task numbers separate and never republishes imported row
   assert.throws(() =>
     combine(local, { local: 'east', snapshots: [{ env: '<script>', results: { trace: remote } }] }),
   );
+});
+
+test('keeps environment names and task text scoped to their fixed IDs', () => {
+  const local = snapshot([run], 1234, false, [{ id: 12, title: 'East title', description: 'East summary' }]);
+  const remote = share(snapshot([run], 1200, false, [{ id: 12, title: 'West title', description: 'West summary' }]), true);
+  const all = combine(local, {
+    local: 'east', displayName: 'Home',
+    snapshots: [{ env: 'west', results: { displayName: 'Office', trace: remote } }],
+  });
+  assert.deepEqual(all.sources.map(({ env, displayName }) => ({ env, displayName })), [
+    { env: 'east', displayName: 'Home' }, { env: 'west', displayName: 'Office' },
+  ]);
+  assert.equal(all.tasks.east[12].title, 'East title');
+  assert.equal(all.tasks.west[12].title, 'West title');
+  assert.doesNotMatch(JSON.stringify(share(local)), /East title|East summary/);
+  assert.equal(share(local, true).tasks[12].summary, 'East summary');
+});
+
+test('bounds and sanitizes imported task text and rejects unsafe environment names', () => {
+  const local = snapshot([run], 1234, false);
+  const remote = { ...share(local), tasks: {
+    12: { title: '<img> ' + 'x '.repeat(240), summary: 'safe\nkey=PRIVATE\n\nPRIVATE' },
+  } };
+  const all = combine(local, { local: 'east', snapshots: [
+    { env: 'west', results: { displayName: 'Office </script><img>', trace: remote } },
+  ] });
+  assert.equal(all.tasks.west[12].title.length, 201);
+  assert.equal(all.tasks.west[12].summary, 'safe');
+  assert.doesNotMatch(render(all), /<\/script><img>/);
+  assert.throws(() => combine(local, { local: 'east', displayName: 'bad\nname', snapshots: [] }));
+  assert.throws(() => combine(local, { local: 'east', snapshots: [
+    { env: 'west', results: { displayName: 'x'.repeat(49), trace: remote } },
+  ] }));
+  assert.throws(() => combine(local, { local: 'east', snapshots: [
+    { env: 'west', results: { trace: { ...remote, tasks: { nope: remote.tasks[12] } } } },
+  ] }));
 });

@@ -409,6 +409,10 @@ footer {
   margin: 5px 0;
   font-weight: 500;
 }
+.task-id,
+#detail h2 {
+  overflow-wrap: anywhere;
+}
 .task-info {
   padding: 16px 18px;
   overflow-wrap: anywhere;

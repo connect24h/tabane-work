@@ -6,7 +6,7 @@ import type { LimitScope, LimitStop } from '../services/limits.ts';
 import { summarizeResults } from '../services/results.ts';
 import type { GoalRecord } from '../store/goals.ts';
 import type { ProjectRecord, TaskRecord, TaskStart } from '../store/work-db.ts';
-import { renderEnvironments } from './environment-results.ts';
+import { environmentIdentity, renderEnvironments, stratumTaskLink, taskIdentity } from './environment-results.ts';
 import { renderGoalSections } from './board-goals.ts';
 
 /** Approve and reject buttons, posted to `tabane-work serve` on the same origin as the board. */
@@ -423,10 +423,11 @@ function nextCommand(task: TaskRecord): string {
   return '';
 }
 
-function renderTaskRow(task: TaskRecord, t: BoardMessages): string {
+function renderTaskRow(task: TaskRecord, t: BoardMessages, local?: string, stratumHref?: string): string {
   const cmd = nextCommand(task);
+  const id = local ? taskIdentity(local, task.id, stratumHref) : `#${task.id}`;
   return `<tr>
-    <td class="nowrap">#${task.id}</td>
+    <td class="nowrap">${id}</td>
     <td class="nowrap">${escapeHtml(task.projectId)}</td>
     <td class="nowrap"><span class="pill">${escapeHtml(task.status)}</span></td>
     <td><strong>${escapeHtml(task.title)}</strong>${approvalRequest(task)}${task.verificationSummary ? `<div class="sub">${escapeHtml(task.verificationSummary)}</div>` : ''}</td>
@@ -469,12 +470,14 @@ function renderTaskCard(task: TaskRecord, lane: Lane, input: BoardInput, t: Boar
   const at = taskTimestamp(task);
   const cmd = nextCommand(task);
   const worker = task.assignedWorker ?? task.preferredWorker;
+  const local = input.environments ? environmentIdentity(input.environments).local : undefined;
+  const id = local ? taskIdentity(local, task.id, stratumTaskLink(input.links)) : `#${task.id}`;
   const review = task.status === 'review' || task.reviewWorker
     ? `<div class="review"><span class="badge ${REVIEW_CLASS[task.reviewStatus] ?? ''}">${escapeHtml(t.review[task.reviewStatus] ?? task.reviewStatus)}</span>${task.reviewWorker ? `<span class="sub">${escapeHtml(task.reviewWorker)}</span>` : ''}</div>
       ${task.reviewNotes ? `<div class="review-notes sub">${escapeHtml(task.reviewNotes)}</div>` : ''}`
     : '';
   return `<li><article class="task" aria-labelledby="task-${task.id}">
-    <div class="task-top"><span class="task-id">#${task.id}</span><span class="prio${task.priority >= 70 ? ' hi' : ''}" title="${escapeHtml(t.priority)}">P${task.priority}</span></div>
+    <div class="task-top"><span class="task-id">${id}</span><span class="prio${task.priority >= 70 ? ' hi' : ''}" title="${escapeHtml(t.priority)}">P${task.priority}</span></div>
     <h4 id="task-${task.id}">${escapeHtml(task.title)}</h4>
     <div class="task-meta"><span class="repo">${escapeHtml(task.projectId)}</span><span>${escapeHtml(task.category)} / ${escapeHtml(task.risk)}</span></div>
     ${approvalRequest(task)}
@@ -607,6 +610,10 @@ const BOARD_STYLE = `<style>
   .env-grid th,.env-grid td { padding:7px 10px; text-align:right; }
   .env-grid th:first-child { text-align:left; color:var(--text); }
   .env-grid thead { background:var(--surface-2); }
+  .env-tasks { border-top:1px solid var(--border); }
+  .env-tasks ul { margin:0; padding:0 14px 14px 34px; }
+  .env-tasks li { padding:3px 0; }
+  .env-tasks .sub { display:block; white-space:pre-wrap; }
   .board-scroll { max-width:100%; overflow-x:auto; padding-bottom:var(--space-2); scroll-snap-type:x proximity; }
   .kanban { display:grid; grid-template-columns:repeat(${MESSAGES.en.lanes.length},minmax(192px,1fr)); gap:12px; align-items:start; }
   .lane { min-width:0; background:var(--control-track); border-radius:var(--radius-lg); padding:12px var(--space-2) var(--space-2); scroll-snap-align:start; }
@@ -679,6 +686,8 @@ const BRAND_MARK = `<svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="tru
 export function renderWorkBoard(input: BoardInput): string {
   const lang = input.lang ?? 'en';
   const t = MESSAGES[lang];
+  const local = input.environments ? environmentIdentity(input.environments).local : undefined;
+  const stratumHref = stratumTaskLink(input.links);
   const workers = [input.budget.workers.claude, input.budget.workers.codex, input.budget.workers.agy];
   const activeTasks = input.tasks.filter((t) => t.status !== 'done' && t.status !== 'rejected');
 
@@ -703,8 +712,8 @@ ${BOARD_STYLE}
 </header>
 
 <main>
-  ${input.environments ? renderEnvironments(input.environments, input.lang ?? 'en') : ''}
   ${input.boardMode === 'results' ? renderResults(input, t) : ''}
+  ${input.environments ? renderEnvironments(input.environments, lang, stratumHref) : ''}
   ${renderLimitStops(input.limitStops ?? [], input.generatedAt, t)}
   <section aria-labelledby="pacing-heading">
     <h2 id="pacing-heading">${t.pacingHeading}</h2>
@@ -721,7 +730,7 @@ ${BOARD_STYLE}
       <div class="scroll-x" role="region" aria-label="${t.tableRegion}" tabindex="0">
       <table>
       <thead><tr>${t.taskHeaders.map((header) => `<th>${header}</th>`).join('')}</tr></thead>
-      <tbody>${activeTasks.length > 0 ? activeTasks.map((task) => renderTaskRow(task, t)).join('') : `<tr><td colspan="8" class="meta">${t.noActiveTasks}</td></tr>`}</tbody>
+      <tbody>${activeTasks.length > 0 ? activeTasks.map((task) => renderTaskRow(task, t, local, stratumHref)).join('') : `<tr><td colspan="8" class="meta">${t.noActiveTasks}</td></tr>`}</tbody>
       </table>
       </div>
     </details>

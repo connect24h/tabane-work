@@ -29,6 +29,16 @@ Follow the [private ledger guide](https://github.com/connect24h/tabane/blob/main
 
 Use the environment controls to switch between all writers and one writer. Remote task numbers are scoped to their environment and have no action controls. An environment sending counts alone appears on the board but has no trace option. Keep plaintext JSON, CSV, HTML and task databases outside Git. Protect all three pages with authentication. Local descriptions can contain sensitive information even after filtering.
 
+### Identify tasks across environments
+
+Keep the existing tabane `env` as the stable ID. On first setup, omit `--env` to generate an ID. Initialize each writer separately. Reusing an ID overwrites the same snapshot. Set an optional shared label with `--display-name` or edit only the top-level `displayName` in tabane's config.json. Publish again and refresh the dashboard.
+
+With all environments selected, search Stratum for `#12` to see both `east:12` and `west:12`. Search for `west:12` to isolate one task. Its URL ends in `#task-west:12` and its CSV key is `taskKey`.
+
+![Searching three sample environments for #80 and opening laptop:80](images/compare.ja.png)
+
+Upgrade both reader tools first. Only run `tabane-stratum-sync publish --share-task-text` after reviewing local titles and description excerpts for sensitive content. This includes previews for traced tasks in encrypted storage, decrypted exports and HTML. A normal publication replaces the latest snapshot without previews. Previous ciphertext and generated files persist.
+
 ## Task and mobile views
 
 These screenshots show synthetic task data in the Japanese interface.

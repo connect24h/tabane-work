@@ -9,12 +9,22 @@ const {
   tasks: taskInfo = {},
 } = JSON.parse($('data').textContent);
 const keyOf = (r) => (r.env ?? local) + ':' + r.taskId;
-const localId = (key) => (key.split(':')[0] === local ? key.split(':')[1] : undefined);
+const task = (key) => {
+  const [env, id] = key.split(':');
+  return sources.length ? taskInfo[env]?.[id] : env === local ? taskInfo[id] : undefined;
+};
 const title = (key) =>
-  localId(key) ? taskInfo[localId(key)]?.title || 'タイトル未登録' : 'ほかの環境から共有された集計';
-const label = (key) => key.replace(':', ' #');
+  task(key)?.title || (key.startsWith(local + ':') ? 'タイトル未登録' : 'タスク名は共有されていません');
+const envName = (id) => {
+  const name = sources.find((s) => s.env === id)?.displayName;
+  return name ? name + ' (' + id + ')' : id;
+};
+const label = (key) => {
+  const name = sources.find((s) => s.env === key.split(':')[0])?.displayName;
+  return name ? name + ' (' + key + ')' : key;
+};
 for (const source of sources) {
-  $('env').add(new Option(source.env + ' · ' + date(source.until), source.env));
+  $('env').add(new Option(envName(source.env) + ' · ' + date(source.until), source.env));
 }
 $('env').hidden = !sources.length;
 
@@ -135,9 +145,7 @@ function detail() {
     end = Math.max(...rs.map((r) => r.startedAt + r.durationMs));
   const pos = (n) => (100 * n) / Math.max(1, end - start);
   $('detail').innerHTML =
-    '<div class="bar"><h2>' +
-    label(selected) +
-    '　実行履歴</h2><small>' +
+    '<div class="bar"><h2></h2><small>' +
     rs.length +
     ' セッション</small></div><div class="task-info"><h3></h3><p></p></div><div class="summary line"><b>' +
     fmt(sum(rs, 'tokens')) +
@@ -184,23 +192,28 @@ function detail() {
           '件</b></div></article>',
       )
       .join('');
+  $('detail').querySelector('h2').textContent = label(selected) + '　実行履歴';
   $('detail').querySelector('h3').textContent = title(selected);
   const summary = $('detail').querySelector('.task-info p');
-  summary.textContent = taskInfo[localId(selected)]?.summary ?? '';
+  summary.textContent = task(selected)?.summary ?? '';
   summary.hidden = !summary.textContent || summary.textContent === title(selected);
   $('detail').scrollTop = 0;
 }
 function render() {
   const q = $('query').value.trim().toLowerCase(),
+    exact = /^([a-z0-9-]+):#?(\d+)$/.exec(q),
     agent = $('agent').value,
     issue = $('issue').value,
     phase = $('role').value;
   const rs = rows.filter(
     (r) =>
       (!$('env').value || r.env === $('env').value) &&
-      (q.startsWith('#')
+      (exact
+        ? keyOf(r) === exact[1] + ':' + exact[2]
+        : q.startsWith('#')
         ? String(r.taskId) === q.slice(1)
-        : String(r.taskId).includes(q) || title(keyOf(r)).toLowerCase().includes(q)) &&
+        : String(r.taskId).includes(q) || title(keyOf(r)).toLowerCase().includes(q) ||
+          envName(r.env ?? local).toLowerCase().includes(q)) &&
       (!agent || r.harness === agent) &&
       (!phase || (phase === 'work') === (r.review === null)) &&
       (!issue ||
@@ -234,9 +247,7 @@ function render() {
           id +
           '" aria-pressed="' +
           (selected === id) +
-          '"><span class="line"><b>' +
-          label(id) +
-          '</b><span class="' +
+          '"><span class="line"><b class="task-id"></b><span class="' +
           (errors ? 'err' : '') +
           '">エラー ' +
           errors +
@@ -261,15 +272,17 @@ function render() {
         );
       })
       .join('') || empty;
-  for (const el of $('list').querySelectorAll('.task-name'))
-    el.textContent = title(el.parentElement.dataset.id);
+  for (const el of $('list').querySelectorAll('button')) {
+    el.querySelector('.task-id').textContent = label(el.dataset.id);
+    el.querySelector('.task-name').textContent = title(el.dataset.id);
+  }
   detail();
 }
 $('list').onclick = (e) => {
   const b = e.target.closest('button');
   if (!b) return;
   selected = b.dataset.id;
-  history.replaceState(null, '', '#task-' + (localId(selected) ?? selected));
+  history.replaceState(null, '', '#task-' + selected);
   for (const a of $('list').querySelectorAll('button')) a.setAttribute('aria-pressed', String(a === b));
   detail();
   if (innerWidth <= 980) $('focus').scrollIntoView();
@@ -311,6 +324,7 @@ $('save').onclick = () => {
   const keys = [
     'env',
     'taskId',
+    'taskKey',
     'harness',
     'review',
     'startedAt',
@@ -325,7 +339,8 @@ $('save').onclick = () => {
     ...visible.map((r) =>
       keys
         .map((k) =>
-          k === 'env' ? (r.env ?? local) : k === 'startedAt' ? new Date(r[k]).toISOString() : r[k],
+          k === 'env' ? (r.env ?? local) : k === 'taskKey' ? keyOf(r) :
+            k === 'startedAt' ? new Date(r[k]).toISOString() : r[k],
         )
         .join(','),
     ),
@@ -339,11 +354,13 @@ $('save').onclick = () => {
 function openTask() {
   const match = /^#task-(?:([a-z0-9-]+):)?(\d+)$/.exec(location.hash);
   if (match) {
-    selected = (match[1] ?? local) + ':' + match[2];
-    if (sources.length) $('env').value = match[1] ?? local;
-    $('query').value = '#' + match[2];
+    const env = match[1] ?? local;
+    selected = env + ':' + match[2];
+    $('env').value = sources.some((source) => source.env === env) ? env : '';
+    $('query').value = selected;
   }
   render();
   if (match && visible.length) $('focus').scrollIntoView();
 }
 openTask();
+window.addEventListener('hashchange', openTask);

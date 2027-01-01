@@ -25,6 +25,7 @@ import {
   type TaskKind,
   type WorkerName,
 } from '../domain/budget.ts';
+import { taskEnvironment, verifyEnvironment } from '../config/task-environment.ts';
 import { renderWorkBoard } from '../render/work-board.ts';
 import { handleProjectAllocate } from './allocation-cli.ts';
 import { handleGoal, handleTaskLink, parseGoalId } from './goal-cli.ts';
@@ -807,14 +808,16 @@ function handleReport(args: readonly string[], rt: CliRuntime): number {
 }
 
 function environmentResults(path: string | undefined): unknown {
-  if (!path) return undefined;
+  if (!path) return taskEnvironment();
   const info = statSync(path);
   if (!info.isFile() || info.size > 32 * 1024 * 1024) throw new Error('Expected a work-results export up to 32 MiB');
+  let input: unknown;
   try {
-    return JSON.parse(readFileSync(path, 'utf8'));
+    input = JSON.parse(readFileSync(path, 'utf8'));
   } catch {
     throw new Error('Cannot read work-results export');
   }
+  return verifyEnvironment(input);
 }
 
 function writeBoard(db: WorkDb, cfg: LocalConfig, rt: CliRuntime, output: string): void {

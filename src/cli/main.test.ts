@@ -76,6 +76,8 @@ describe('tabane-work CLI', () => {
     dir = mkdtempSync(join(tmpdir(), 'tabane-work-cli-'));
     dbPath = join(dir, 'work.db');
     vi.stubEnv('TABANE_WORK_CONFIG', join(dir, 'config.json'));
+    vi.stubEnv('TABANE_CONFIG_DIR', join(dir, 'tabane'));
+    vi.stubEnv('TABANE_WORK_ENVIRONMENTS', undefined);
     vi.stubEnv('PARDEV_BIN', undefined);
     vi.stubEnv('PARDEV_HOME', join(dir, 'runs'));
     vi.stubEnv('TABANE_WORK_PACE', '');
@@ -624,6 +626,8 @@ describe('tabane-work CLI', () => {
   });
 
   it('renders a results-only board from local config with per-project counts and the latest start', () => {
+    mkdirSync(join(dir, 'tabane'));
+    writeFileSync(join(dir, 'tabane', 'config.json'), JSON.stringify({ env: 'east', displayName: 'Studio' }));
     decisionTasks();
     const boardPath = join(dir, 'work.html');
     writeFileSync(join(dir, 'config.json'), JSON.stringify({
@@ -633,6 +637,7 @@ describe('tabane-work CLI', () => {
     expect(exec(['board', '-o', boardPath]).code).toBe(0);
     const html = readFileSync(boardPath, 'utf-8');
     expect(html).toMatch(/<main>\s*<section[^>]*results-heading/);
+    expect(html).toContain('Studio (east)');
     expect(html).toContain('tabane-work inbox で確認');
     expect(html).toContain('<th scope="row">demo</th><td>1</td><td>1</td><td>1</td><td>1</td><td>1</td><td>3</td>');
     expect(html).toContain('<th scope="row">other</th><td>0</td><td>0</td><td>0</td><td>0</td><td>1</td><td>0</td>');

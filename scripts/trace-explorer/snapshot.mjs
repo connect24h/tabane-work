@@ -65,23 +65,40 @@ export function render(data) {
 }
 
 const env = z.string().regex(/^[a-z0-9][a-z0-9-]{0,31}$/);
+const displayName = z.string().min(1).max(48).regex(/^[^\p{Cc}]+$/u);
+const taskText = z.record(
+  z.string().regex(/^\d+$/),
+  z.object({ title: z.string(), summary: z.string() }),
+);
+function safeTasks(tasks, rows) {
+  const ids = new Set(rows.map((r) => String(r.taskId)));
+  return Object.fromEntries(
+    Object.entries(tasks ?? {})
+      .filter(([id]) => ids.has(id))
+      .map(([id, task]) => [id, { title: preview(task.title, 200), summary: preview(task.summary, 360) }]),
+  );
+}
 const metrics = z.object({
   until: count.max(8640000000000000),
   partial: z.boolean(),
   rows: z.array(row).max(16000),
 });
-export function share(data) {
-  return metrics.parse(data);
+const sharedTrace = metrics.extend({ tasks: taskText.optional() });
+export function share(data, includeTaskText = false) {
+  const parsed = sharedTrace.parse(data);
+  const counters = metrics.parse(parsed);
+  return includeTaskText ? { ...counters, tasks: safeTasks(parsed.tasks, counters.rows) } : counters;
 }
 export function combine(data, input) {
-  const { local, snapshots } = z
+  const { local, displayName: localName, snapshots } = z
     .object({
       local: env,
+      displayName: displayName.optional(),
       snapshots: z
         .array(
           z.object({
             env,
-            results: z.object({ trace: metrics.optional() }),
+            results: z.object({ displayName: displayName.optional(), trace: sharedTrace.optional() }),
           }),
         )
         .max(64),
@@ -91,7 +108,8 @@ export function combine(data, input) {
     ...data,
     local,
     rows: data.rows.map((r) => ({ ...r, env: local })),
-    sources: [{ env: local, until: data.until }],
+    sources: [{ env: local, displayName: localName, until: data.until }],
+    tasks: { [local]: safeTasks(taskText.parse(data.tasks ?? {}), data.rows) },
   };
   const seen = new Set();
   for (const item of snapshots) {
@@ -101,8 +119,9 @@ export function combine(data, input) {
     if (item.env === local || !trace) continue;
     if (combined.rows.length + trace.rows.length > 64000)
       throw Error('Combined trace exceeds 64000 sessions');
-    combined.sources.push({ env: item.env, until: trace.until });
+    combined.sources.push({ env: item.env, displayName: item.results.displayName, until: trace.until });
     combined.rows.push(...trace.rows.map((r) => ({ ...r, env: item.env })));
+    combined.tasks[item.env] = safeTasks(trace.tasks, trace.rows);
     combined.partial ||= trace.partial;
   }
   return combined;
