@@ -663,7 +663,7 @@ export class WorkDb {
 
   /**
    * Atomically takes the project's scan right and queues its scan. Returns null when another dispatcher took the
-   * right after `plannedFrom` was read, or a queued scan still holds it. A queued scan holds the right while
+   * right after `plannedFrom` was read, the project was paused, or a queued scan still holds it. A queued scan holds the right while
    * last_scanned_at equals its creation time, and a claimed one while it equals its start time.
    */
   createScanTask(input: CreateTaskInput, plannedFrom: string | null, now: Date = new Date()): TaskRecord | null {
@@ -671,8 +671,8 @@ export class WorkDb {
     this.db.exec('BEGIN IMMEDIATE');
     try {
       const taken = this.db
-        .prepare(`UPDATE projects SET last_scanned_at = ?, updated_at = ? WHERE id = ? AND last_scanned_at IS ?
-          AND NOT EXISTS (SELECT 1 FROM tasks WHERE project_id = projects.id AND kind = 'propose'
+        .prepare(`UPDATE projects SET last_scanned_at = ?, updated_at = ? WHERE id = ? AND enabled = 1
+          AND last_scanned_at IS ? AND NOT EXISTS (SELECT 1 FROM tasks WHERE project_id = projects.id AND kind = 'propose'
             AND status = 'ready' AND created_at = projects.last_scanned_at)`)
         .run(ts, ts, input.projectId, plannedFrom).changes === 1;
       const task = taken ? this.createTask(input, now) : null;
@@ -950,7 +950,8 @@ export class WorkDb {
 
   /**
    * Atomically takes a ready task for one launch, so concurrent dispatchers cannot start it twice or exceed the
-   * project's concurrency between planning and launch. A queued scan's cooldown restarts in the same transaction,
+   * project's concurrency between planning and launch, or start it in a project paused since planning.
+   * A queued scan's cooldown restarts in the same transaction,
    * so no dispatcher can plan another scan while this one is launching.
    */
   claimTask(id: number, claim: TaskClaim, now: Date = new Date()): boolean {
@@ -961,7 +962,7 @@ export class WorkDb {
           status = 'running', assigned_worker = ?, orchestrator = ?, pardev_run = ?, pardev_task = ?,
           started_at = ?, finished_at = NULL, updated_at = ?
         WHERE id = ? AND status = 'ready'
-          AND (SELECT (${PROJECT_SLOT_COUNT_SQL}) < project.concurrency
+          AND (SELECT project.enabled = 1 AND (${PROJECT_SLOT_COUNT_SQL}) < project.concurrency
             AND (project.site_only = 0 OR tasks.kind NOT IN (SELECT value FROM json_each(?)))
             FROM projects AS project WHERE project.id = tasks.project_id)`)
         .run(claim.worker, claim.orchestrator, claim.pardevRun, claim.pardevTask, ts, ts, id,
@@ -1102,7 +1103,7 @@ export class WorkDb {
       .run(summary, at, at, id, claim.pardevRun, claim.pardevTask).changes === 1;
   }
 
-  /** Reserves the review and its project slot in the same SQLite update. */
+  /** Reserves the review and its project slot in the same SQLite update; a paused project has no slot to give. */
   markReviewRunning(
     id: number,
     meta: ReviewRun & {
@@ -1125,7 +1126,7 @@ export class WorkDb {
           OR (? = 1 AND review_status IN ('error', 'needs_fix') AND review_pardev_run IS ?
             AND review_pardev_task IS ? AND review_notes IS ?))
         AND assigned_worker <> ? AND review_rounds = COALESCE(?, review_rounds)
-        AND (SELECT (${PROJECT_SLOT_COUNT_SQL}) < project.concurrency
+        AND (SELECT project.enabled = 1 AND (${PROJECT_SLOT_COUNT_SQL}) < project.concurrency
           FROM projects AS project WHERE project.id = tasks.project_id)
       RETURNING *
     `).get(meta.worker, meta.pardevRun, meta.pardevTask, now.toISOString(), id,

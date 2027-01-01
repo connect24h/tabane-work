@@ -2351,6 +2351,109 @@ it.each([
   }
 });
 
+describe('project paused after planning', () => {
+  let other: WorkDb;
+
+  beforeEach(() => {
+    other = new WorkDb(join(dir, 'work.db'));
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+    other.close();
+  });
+
+  const execute = (plan: ReturnType<typeof planDispatch>) =>
+    executeDispatchPlan(db, plan, { orchestrator: 'test', pardevHome: dir, stateDir: dir, now: NOW });
+
+  const planScan = (now = NOW) => planDispatch(db, roomyBudget(), { now, allowAutoScan: true });
+  const pause = () => other.setProjectEnabled('demo', false, new Date(NOW.getTime() + 1_000));
+
+  it('starts no implementation or review', () => {
+    const runner = vi.spyOn(localRunner, 'startLocalWorker').mockImplementation(() => {});
+    prepareRepo();
+    vi.stubEnv('PARDEV_BIN', undefined);
+    const review = taskInReview();
+    const ready = addTask('demo');
+    const plan = planDispatch(db, roomyBudget(), { now: NOW });
+    expect(plan.assignments.map((item) => item.task.id)).toEqual([ready.id]);
+    expect(plan.reviewAssignments.map((item) => item.task.id)).toEqual([review.id]);
+    const tasksBefore = db.listTasks();
+    // Another CLI pauses the project between planning and launch.
+    const paused = pause();
+
+    expect(execute(plan)).toEqual([]);
+
+    expect(runner).not.toHaveBeenCalled();
+    expect(db.listTasks()).toEqual(tasksBefore);
+    expect(db.getTask(ready.id)).toMatchObject({ status: 'ready', assignedWorker: null, pardevRun: null });
+    expect(db.getTask(review.id)).toMatchObject({ status: 'review', reviewStatus: 'pending', reviewWorker: null });
+    expect(db.countRunningTasksByProject('demo')).toBe(0);
+    expect(db.getProject('demo')).toEqual(paused);
+  });
+
+  it.each([false, true])('queues no scan and keeps the last scan time (scanned before=%s)', (scannedBefore) => {
+    const runner = vi.spyOn(localRunner, 'startLocalWorker').mockImplementation(() => {});
+    prepareRepo();
+    vi.stubEnv('PARDEV_BIN', undefined);
+    if (scannedBefore) {
+      const [first] = execute(planScan());
+      db.markTaskDone(first!.taskId, 'done', NOW);
+      runner.mockClear();
+    }
+    const plan = planScan(new Date(NOW.getTime() + 6 * 3_600_000));
+    expect(plan.autoScanProjects).toEqual(['demo']);
+    const tasksBefore = db.listTasks();
+    const paused = pause();
+
+    expect(execute(plan)).toEqual([]);
+
+    expect(runner).not.toHaveBeenCalled();
+    expect(db.listTasks()).toEqual(tasksBefore);
+    expect(db.getProject('demo')).toEqual(paused);
+    expect(paused.lastScannedAt).toBe(scannedBefore ? NOW.toISOString() : null);
+  });
+
+  it('starts planned work once the project is resumed before launch', () => {
+    const runner = vi.spyOn(localRunner, 'startLocalWorker').mockImplementation(() => {});
+    prepareRepo();
+    vi.stubEnv('PARDEV_BIN', undefined);
+    const ready = addTask('demo');
+    const resume = () => { pause(); other.setProjectEnabled('demo', true, NOW); };
+
+    const work = planDispatch(db, roomyBudget(), { now: NOW });
+    resume();
+    expect(execute(work)).toMatchObject([{ taskId: ready.id }]);
+    const scan = planScan();
+    expect(scan.autoScanProjects).toEqual(['demo']);
+    resume();
+    expect(execute(scan)).toHaveLength(1);
+
+    expect(runner).toHaveBeenCalledTimes(2);
+    expect(db.countRunningTasksByProject('demo')).toBe(2);
+    expect(db.getProject('demo')?.lastScannedAt).toBe(NOW.toISOString());
+  });
+
+  it('keeps a queued scan and its scan time when the project pauses before the retry', () => {
+    prepareRepo();
+    vi.stubEnv('PARDEV_BIN', undefined);
+    const runner = vi.spyOn(localRunner, 'startLocalWorker').mockImplementationOnce(() => { throw new Error('spawn failed'); });
+    expect(execute(planScan())).toEqual([]);
+    const [queued] = db.listTasks();
+    const retry = planScan();
+    expect(retry.assignments.map((item) => item.task.id)).toEqual([queued!.id]);
+    const paused = pause();
+
+    expect(execute(retry)).toEqual([]);
+
+    expect(runner).toHaveBeenCalledTimes(1);
+    expect(db.listTasks()).toEqual([queued]);
+    expect(db.getProject('demo')).toEqual(paused);
+    expect(paused.lastScannedAt).toBe(queued!.createdAt);
+  });
+});
+
 describe('worker policy and auto-approval', () => {
   function addOpenTask(projectId: string, proposed = false, kind: TaskKind = 'implement') {
     return db.createTask({
