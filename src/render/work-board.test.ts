@@ -126,6 +126,7 @@ describe('renderWorkBoard', () => {
     const html = renderWorkBoard(board({ tasks, actions, lang: 'ja', links: [{ label: 'Stratum', href: './stratum.html' }], environments: { local: 'east', displayName: 'Home', snapshots: [] } }));
     expect(html).toContain("form-action 'self'");
     expect(html).not.toContain('<script');
+    expect(html).toContain('<span>環境: <strong>Home (east)</strong></span>');
     expect(html).toContain('<form method="post" action="/tabane/work-api/tasks/7/approve"><input type="hidden" name="token" value="tok&quot;&lt;approve-7&gt;">');
     expect(html).toContain('action="/tabane/work-api/tasks/7/reject"><input type="hidden" name="token" value="tok&quot;&lt;reject-7&gt;">');
     expect(html).toContain('>実装する</button>');

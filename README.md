@@ -35,6 +35,8 @@ tabane-work results --json --counts-only | tabane work-results publish
 
 Run `tabane build -o "$HOME/tabane-report.html"` on the dashboard host. Omitting `--counts-only` includes recent task names, IDs and finish times. Opt in to hourly counts after installing the Linux units with `systemctl --user enable --now tabane-work-results.timer`.
 
+Set `TABANE_WORK_ENVIRONMENTS` to a file written by `tabane work-results export` and run `tabane-work board`. The header then names this environment, and the "Projects and their environments" table has one row per project and one column per environment, with the number of tasks done, so you can see where each project is developed.
+
 ## Install
 
 [Install all three tools and compare environments in Stratum](docs/STRATUM.md).

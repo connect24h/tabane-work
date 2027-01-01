@@ -46,7 +46,7 @@ function escapeHtml(value: string): string {
     .replaceAll('"', '&quot;').replaceAll("'", '&#39;');
 }
 
-function label(envId: string, name?: string): string {
+export function environmentLabel(envId: string, name?: string): string {
   return name ? `${escapeHtml(name)} (${envId})` : envId;
 }
 
@@ -71,6 +71,35 @@ function renderTasks(envId: string, results: z.infer<typeof document>['snapshots
   return `<details class="env-tasks"><summary>${lang === 'ja' ? '履歴にあるタスク' : 'Tasks in history'} (${ids.length})</summary><ul>${items}</ul></details>`;
 }
 
+type Snapshot = z.infer<typeof document>['snapshots'][number];
+
+/** One row per project and one column per environment, so a reader sees where each project is developed. */
+function renderProjectMatrix(snapshots: readonly Snapshot[], local: string, localName: string | undefined, ja: boolean): string {
+  // The local environment comes first, then the others in the order they were shared.
+  const ordered = [...snapshots].sort((a, b) => Number(b.env === local) - Number(a.env === local));
+  const ids = [...new Set(ordered.flatMap(({ results }) => results.projects.map((p) => p.id)))];
+  if (!ids.length) return '';
+  const head = ordered
+    .map(({ env, results }) => `<th scope="col">${environmentLabel(env, env === local ? localName : results.displayName)}${
+      env === local ? ` <span class="badge good">${ja ? 'この環境' : 'this environment'}</span>` : ''}</th>`)
+    .join('');
+  const rows = ids.map((id) => {
+    const cells = ordered.map(({ results }) => {
+      const project = results.projects.find((p) => p.id === id);
+      if (!project) return '<td class="none">—</td>';
+      return `<td>${project.done}${project.failed ? ` <span class="badge bad">${ja ? '失敗' : 'failed'} ${project.failed}</span>` : ''}</td>`;
+    });
+    const count = ordered.filter(({ results }) => results.projects.some((p) => p.id === id)).length;
+    return `<tr><th scope="row">${id}</th>${cells.join('')}<td>${count}</td></tr>`;
+  });
+  return `<h3 id="env-matrix-heading">${ja ? 'プロジェクトと開発環境' : 'Projects and their environments'}</h3>
+    <p>${ja
+      ? '数字は各環境の集計期間に完了したタスクの件数です。— はその環境で扱っていないプロジェクトです。'
+      : 'Numbers are tasks done in each environment\'s period. — marks a project the environment does not work on.'}</p>
+    <div class="board-scroll env-matrix" role="region" aria-labelledby="env-matrix-heading" tabindex="0"><table><thead><tr><th scope="col">${
+      ja ? 'プロジェクト' : 'Project'}</th>${head}<th scope="col">${ja ? '環境数' : 'Environments'}</th></tr></thead><tbody>${rows.join('')}</tbody></table></div>`;
+}
+
 /** Render only validated names, dates and counts. No actions are available on imported tasks. */
 export function renderEnvironments(input: unknown, lang: Lang, stratumHref?: string): string {
   const parsed = document.safeParse(input);
@@ -80,7 +109,7 @@ export function renderEnvironments(input: unknown, lang: Lang, stratumHref?: str
     throw new Error('Duplicate environment');
   const ja = lang === 'ja';
   if (!snapshots.length)
-    return `<section class="meta">${label(local, localName)} · ${ja ? '共有された集計はありません。' : 'No shared results yet.'}</section>`;
+    return `<section class="meta">${environmentLabel(local, localName)} · ${ja ? '共有された集計はありません。' : 'No shared results yet.'}</section>`;
   const headers = ja
     ? ['プロジェクト', '完了', '失敗', '却下', 'マージ待ち', '提案', '要確認']
     : ['Project', 'Done', 'Failed', 'Rejected', 'Merge', 'Proposals', 'Attention'];
@@ -104,7 +133,7 @@ export function renderEnvironments(input: unknown, lang: Lang, stratumHref?: str
     const failed = results.projects.reduce((n, p) => n + p.failed, 0);
     const updated = new Date(results.generatedAt).toISOString().slice(0, 16).replace('T', ' ');
     return `<article class="env-${index}"><details${results.projects.length > 4 || snapshots.length > 4 ? '' : ' open'}>
-      <summary><strong>${label(env, env === local ? localName : results.displayName)}</strong> · ${results.days}${ja ? '日間' : ' days'}
+      <summary><strong>${environmentLabel(env, env === local ? localName : results.displayName)}</strong> · ${results.days}${ja ? '日間' : ' days'}
       <span class="badge good">${headers[1]} ${done}</span> <span class="badge ${failed ? 'bad' : 'off'}">${headers[2]} ${failed}</span>
       <small>${updated} UTC</small></summary>
       <div class="board-scroll" tabindex="0"><table><thead><tr>${headers
@@ -112,13 +141,14 @@ export function renderEnvironments(input: unknown, lang: Lang, stratumHref?: str
         .join('')}</tr></thead><tbody>${rows}</tbody></table></div>${renderTasks(env, results, lang, stratumHref)}</details></article>`;
   });
   const choices = snapshots
-    .map(({ env, results }, i) => `<input type="radio" name="env" id="env-${i}"><label for="env-${i}">${label(env, env === local ? localName : results.displayName)}</label>`)
+    .map(({ env, results }, i) => `<input type="radio" name="env" id="env-${i}"><label for="env-${i}">${environmentLabel(env, env === local ? localName : results.displayName)}</label>`)
     .join('');
   const rules = snapshots
     .map((_, i) => `#env-${i}:checked ~ .env-grid article:not(.env-${i}){display:none}`)
     .join('');
   return `<section class="environments"><h2>${ja ? '環境別の作業結果' : 'Results by environment'}</h2>
-    <p>${ja ? '以下の集計は閲覧専用です。操作対象はこの環境に限ります。' : 'Read-only summaries. Actions only affect the local environment.'} ${label(local, localName)}</p>
+    <p>${ja ? '以下の集計は閲覧専用です。操作対象はこの環境に限ります。' : 'Read-only summaries. Actions only affect the local environment.'} ${environmentLabel(local, localName)}</p>
+    ${renderProjectMatrix(snapshots, local, localName, ja)}
     <style>${rules}</style><input type="radio" name="env" id="env-all" checked><label for="env-all">${ja ? '全環境' : 'All'}</label>
     ${choices}<div class="env-grid">${cards.join('')}</div></section>`;
 }

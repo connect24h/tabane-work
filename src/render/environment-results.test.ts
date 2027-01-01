@@ -76,3 +76,22 @@ it('checks display and task text bounds and omits Stratum links without configur
     } }] },
   ]) expect(() => renderEnvironments(invalid, 'en')).toThrow();
 });
+
+it('lists every project against every environment, local first, and marks where a project is absent', () => {
+  const other = { ...project, id: 'tool', done: 5, failed: 0 };
+  const html = renderEnvironments({ local: 'east', displayName: 'Home', snapshots: [
+    { env: 'west', results: { ...snapshot.results, displayName: 'West <lab>', projects: [other, project] } },
+    { env: 'east', results: { ...snapshot.results, projects: [project] } },
+  ] }, 'ja');
+  const matrix = html.slice(html.indexOf('env-matrix-heading'), html.indexOf('name="env"'));
+  expect(matrix).toContain('プロジェクトと開発環境');
+  // Local environment is the first column and is labelled as such.
+  expect(matrix.indexOf('Home (east)')).toBeLessThan(matrix.indexOf('West &lt;lab&gt; (west)'));
+  expect(matrix).toContain('この環境');
+  // demo runs in both, tool only in west.
+  expect(matrix).toContain('<tr><th scope="row">demo</th><td>2 <span class="badge bad">失敗 1</span></td><td>2 <span class="badge bad">失敗 1</span></td><td>2</td></tr>');
+  expect(matrix).toContain('<tr><th scope="row">tool</th><td class="none">—</td><td>5</td><td>1</td></tr>');
+  expect(matrix).not.toMatch(/<script|<form|<lab>/);
+  const en = renderEnvironments({ local: 'east', snapshots: [{ ...snapshot, results: { ...snapshot.results, projects: [] } }] }, 'en');
+  expect(en).not.toContain('env-matrix');
+});

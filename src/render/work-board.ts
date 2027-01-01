@@ -6,7 +6,7 @@ import type { LimitScope, LimitStop } from '../services/limits.ts';
 import { summarizeResults } from '../services/results.ts';
 import type { GoalRecord } from '../store/goals.ts';
 import type { ProjectRecord, TaskRecord, TaskStart } from '../store/work-db.ts';
-import { environmentIdentity, renderEnvironments, stratumTaskLink, taskIdentity } from './environment-results.ts';
+import { environmentIdentity, environmentLabel, renderEnvironments, stratumTaskLink, taskIdentity } from './environment-results.ts';
 import { renderGoalSections } from './board-goals.ts';
 
 /** Approve and reject buttons, posted to `tabane-work serve` on the same origin as the board. */
@@ -49,6 +49,7 @@ interface BoardMessages {
   readonly title: string;
   readonly generated: (at: string) => string;
   readonly mode: string;
+  readonly environment: string;
   readonly totalConcurrency: string;
   readonly navigation: string;
   readonly elapsed: (minutes: number) => string;
@@ -100,6 +101,7 @@ const MESSAGES: Readonly<Record<Lang, BoardMessages>> = {
     title: 'tabane-work · Projects and tasks',
     generated: (at) => `Generated ${at}`,
     mode: 'Mode',
+    environment: 'Environment',
     totalConcurrency: 'Recommended concurrency',
     navigation: 'Dashboards',
     elapsed: (minutes) => minutes < 60 ? `${minutes}m` : minutes < 48 * 60 ? `${Math.floor(minutes / 60)}h` : `${Math.floor(minutes / 1440)}d`,
@@ -157,6 +159,7 @@ const MESSAGES: Readonly<Record<Lang, BoardMessages>> = {
     title: 'tabane-work · プロジェクトとタスク管理',
     generated: (at) => `${at} 生成`,
     mode: 'モード',
+    environment: '環境',
     totalConcurrency: '推奨並列計',
     navigation: 'ダッシュボード',
     elapsed: (minutes) => minutes < 60 ? `${minutes}分` : minutes < 48 * 60 ? `${Math.floor(minutes / 60)}時間` : `${Math.floor(minutes / 1440)}日`,
@@ -518,13 +521,14 @@ function renderLimitStops(stops: readonly LimitStop[], now: Date, t: BoardMessag
 }
 
 function renderResults(input: BoardInput, t: BoardMessages): string {
+  const identity = input.environments ? environmentIdentity(input.environments) : undefined;
   const { projects, tasks, generatedAt: now } = input;
   const rows = summarizeResults(projects, tasks, { now }).map(({ id, done, failed, rejected, waiting }) => {
     const counts = [done, failed, rejected, waiting.merge, waiting.proposals, waiting.attention];
     return `<tr><th scope="row">${escapeHtml(id)}</th>${counts.map((n) => `<td>${n}</td>`).join('')}</tr>`;
   });
   return `<section aria-labelledby="results-heading">
-    <h2 id="results-heading">${t.resultsHeading}</h2>
+    <h2 id="results-heading">${t.resultsHeading}${identity ? ` <span class="sub">${t.environment}: ${environmentLabel(identity.local, identity.displayName)}</span>` : ''}</h2>
     <p class="sub">${t.inboxHint}</p>
     <div class="scroll-x" role="region" aria-labelledby="results-heading" tabindex="0">
       <table>
@@ -601,6 +605,12 @@ const BOARD_STYLE = `<style>
   .environments label { display:inline-block; margin:0 6px 6px 0; padding:5px 14px; border-radius:18px; cursor:pointer; background:var(--surface); border:1px solid var(--border); }
   .environments input:checked + label { background:var(--accent); color:var(--accent-text); }
   .environments input:focus-visible + label { outline:2px solid var(--focus); }
+  .environments h3 { font-size:var(--text-md, 1rem); margin:4px 0 6px; }
+  .env-matrix { margin:0 0 16px; background:var(--surface); box-shadow:var(--shadow-card); border-radius:var(--radius-lg); }
+  .env-matrix th,.env-matrix td { padding:7px 10px; text-align:right; white-space:nowrap; }
+  .env-matrix th:first-child { text-align:left; color:var(--text); }
+  .env-matrix thead { background:var(--surface-2); }
+  .env-matrix td.none { color:var(--muted); }
   .env-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,510px),1fr)); gap:12px; margin-top:8px; align-items:start; }
   .env-grid article { min-width:0; background:var(--surface); box-shadow:var(--shadow-card); border-radius:var(--radius-lg); }
   .env-grid summary { cursor:pointer; padding:12px 14px; font-size:var(--text-sm); }
@@ -686,7 +696,8 @@ const BRAND_MARK = `<svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="tru
 export function renderWorkBoard(input: BoardInput): string {
   const lang = input.lang ?? 'en';
   const t = MESSAGES[lang];
-  const local = input.environments ? environmentIdentity(input.environments).local : undefined;
+  const identity = input.environments ? environmentIdentity(input.environments) : undefined;
+  const local = identity?.local;
   const stratumHref = stratumTaskLink(input.links);
   const workers = [input.budget.workers.claude, input.budget.workers.codex, input.budget.workers.agy];
   const activeTasks = input.tasks.filter((t) => t.status !== 'done' && t.status !== 'rejected');
@@ -705,7 +716,7 @@ ${BOARD_STYLE}
   <div class="header-inner">
     <div class="brand">
       <h1>${BRAND_MARK}<span>tabane-work</span></h1>
-      <div class="stats"><span>${escapeHtml(t.generated(formatTime(input.generatedAt, input.timeZone, t)))}</span>${renderLastStart(input, t)}<span>${t.mode}: <strong>${escapeHtml(input.budget.mode)}</strong></span><span>${t.totalConcurrency}: <strong>${input.budget.totalConcurrency}</strong></span></div>
+      <div class="stats"><span>${escapeHtml(t.generated(formatTime(input.generatedAt, input.timeZone, t)))}</span>${renderLastStart(input, t)}${identity ? `<span>${t.environment}: <strong>${environmentLabel(identity.local, identity.displayName)}</strong></span>` : ''}<span>${t.mode}: <strong>${escapeHtml(input.budget.mode)}</strong></span><span>${t.totalConcurrency}: <strong>${input.budget.totalConcurrency}</strong></span></div>
     </div>
     ${renderBoardLinks(input.links, t)}
   </div>

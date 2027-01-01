@@ -41,6 +41,9 @@ tabane-work results --json --counts-only | tabane work-results publish
 `--counts-only` を省くと直近のタスク名、番号、終了時刻も送信します。
 Linux で件数の共有を毎時実行する場合だけ、ユニット導入後に `systemctl --user enable --now tabane-work-results.timer` を実行します。
 
+`TABANE_WORK_ENVIRONMENTS` に `tabane work-results export` の出力ファイルを指定して `tabane-work board` を実行すると、ボードの見出しにこの環境の名前が出ます。
+「プロジェクトと開発環境」の表は、プロジェクトを行、環境を列にして、どのプロジェクトをどの環境で開発しているかを完了件数で示します。
+
 ## インストール
 
 [Stratum の一括導入と複数環境の設定](docs/STRATUM.ja.md)では、タスクごとの実行履歴をブラウザーで確認する手順を説明します。
