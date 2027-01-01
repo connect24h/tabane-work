@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { DEFAULT_AUTONOMY } from '../domain/autonomy.ts';
 import { WorkDb } from '../store/work-db.ts';
 import { applyCleanup, describeCleanupItem, planCleanup, runCleanup, summarizeCleanup } from './cleanup.ts';
+import { syncRunningReviews } from './dispatcher.ts';
 import { SAFE_GIT_ARGS } from './git-safety.ts';
 import { externalCheckoutRoot } from './limits.ts';
 import { LOCAL_REVIEW_PATCH } from './local-runner.ts';
@@ -311,7 +312,7 @@ function reviewCheckout(external = false) {
   } else {
     writeFileSync(join(review, LOCAL_REVIEW_PATCH), 'review patch\n');
   }
-  return { implementation, review, branch };
+  return { implementation, review, branch, metadata };
 }
 
 function finishedReview(external = false) {
@@ -458,6 +459,70 @@ it.each(['done', 'rejected'] as const)('keeps a live external implementation wor
   expect(existsSync(worktree)).toBe(false);
   expect(db.getTask(id)?.worktreePath).toBeNull();
   expect(branches()).toEqual(['main']);
+});
+
+it.each([
+  ['done', ''], ['rejected', ''], ['done', 'running'], ['rejected', 'running'],
+] as const)('protects a review after manual %s until its PID disappears with state "%s"', (status, state) => {
+  const { implementation: { id }, review, branch, metadata } = reviewCheckout();
+  const options = { pardevHome: join(dir, 'runs') };
+  const closed = status === 'done' ? db.markTaskDone(id, 'accepted') : db.rejectTask(id, 'declined');
+  const now = new Date(Date.parse(closed.updatedAt) + 120_000);
+  const decision = { status, resultSummary: closed.resultSummary, updatedAt: closed.updatedAt, finishedAt: closed.finishedAt };
+  const removal = { taskId: id, kind: 'review', runId: 'review', worktree: review, branch, removeWorktree: true, deleteBranch: true } as const;
+  writeFileSync(join(metadata, 'pid'), String(process.pid));
+  if (state) writeFileSync(join(metadata, 'state'), state);
+  syncRunningReviews(db, { ...options, now });
+  expect(db.getTask(id)).toMatchObject({ ...decision, reviewStatus: 'running' });
+  expect(planCleanup(db, options).find(({ kind }) => kind === 'review')).toMatchObject({
+    removeWorktree: false, deleteBranch: false, reason: 'the review is still running',
+  });
+  expect(runCleanup(db, [removal])).toMatchObject([{ result: 'skipped' }]);
+  expect(existsSync(review)).toBe(true);
+  expect(branches()).toContain(branch);
+
+  const probe = vi.spyOn(process, 'kill').mockImplementation(() => {
+    throw Object.assign(new Error('No such process'), { code: 'ESRCH' });
+  });
+  try {
+    syncRunningReviews(db, { ...options, now });
+    expect(probe).toHaveBeenCalledWith(process.pid, 0);
+  } finally {
+    probe.mockRestore();
+  }
+  expect(db.getTask(id)).toMatchObject({ ...decision, reviewStatus: 'error' });
+  expect(planCleanup(db, options)).toContainEqual(expect.objectContaining(removal));
+  expect(runCleanup(db, [removal])).toMatchObject([{ result: 'removed' }]);
+  expect(existsSync(review)).toBe(false);
+  expect(branches()).not.toContain(branch);
+});
+
+it.each(['done', 'rejected'] as const)('keeps manual %s when a completed review asks for rework', (status) => {
+  const { implementation: { id }, metadata, review } = reviewCheckout();
+  const options = { pardevHome: join(dir, 'runs') };
+  const closed = status === 'done' ? db.markTaskDone(id, 'accepted') : db.rejectTask(id, 'declined');
+  const now = new Date(Date.parse(closed.updatedAt) + 120_000);
+  const expectedRun = { pardevRun: 'review', pardevTask: `r${id}-0` };
+  for (const stale of [{ ...expectedRun, pardevRun: 'other' }, { ...expectedRun, pardevTask: 'r1-1' }]) {
+    expect(db.finishClosedReview(id, { status, expectedRun: stale, reviewStatus: 'passed', reviewNotes: 'stale' })).toBe(false);
+  }
+  syncRunningReviews(db, { ...options, now });
+  expect(db.getTask(id)).toEqual(closed);
+  writeFileSync(join(metadata, 'state'), 'running');
+  writeFileSync(join(metadata, 'pid'), '0');
+  syncRunningReviews(db, { ...options, now });
+  expect(db.getTask(id)).toEqual(closed);
+
+  writeFileSync(join(metadata, 'exit'), '0');
+  writeFileSync(join(metadata, 'result.md'), JSON.stringify({ verdict: 'NEEDS_FIX', summary: 'Fix', issues: ['Add tests'] }));
+  writeFileSync(join(metadata, 'state'), 'done');
+  expect(syncRunningReviews(db, { ...options, now })).toEqual([{ taskId: id, status, reviewStatus: 'needs_fix' }]);
+  expect(db.getTask(id)).toEqual({ ...closed, reviewStatus: 'needs_fix', reviewNotes: 'Fix\n- Add tests' });
+  expect(syncRunningReviews(db, { ...options, now })).toEqual([]);
+  writeFileSync(join(review, 'notes'), 'untracked');
+  expect(planCleanup(db, options).find(({ kind }) => kind === 'review')).toMatchObject({
+    removeWorktree: false, deleteBranch: false, reason: 'the checkout has uncommitted changes or untracked files',
+  });
 });
 
 it('plans to keep a running review when its task was manually marked done', () => {

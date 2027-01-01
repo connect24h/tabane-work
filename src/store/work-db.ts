@@ -816,6 +816,12 @@ export class WorkDb {
     return rows.map(mapTask);
   }
 
+  listRunningReviews(): readonly TaskRecord[] {
+    const rows = this.db.prepare(`SELECT * FROM tasks WHERE review_status = 'running'
+      AND status IN ('review', 'done', 'rejected') ORDER BY priority DESC, id ASC`).all();
+    return rows.map(mapTask);
+  }
+
   listScanTasks(projectId: string): readonly ScanTask[] {
     // Rejection sets updated_at but may leave finished_at empty.
     const rows = this.db.prepare(`
@@ -1141,6 +1147,22 @@ export class WorkDb {
     return this.db.prepare(`UPDATE tasks SET review_status = 'error', review_notes = ?, updated_at = ?
       WHERE id = ? AND status = 'review' AND review_status = 'pending'`)
       .run(reviewNotes, now.toISOString(), id).changes === 1;
+  }
+
+  /** Only the review may change after a manual decision. Keep the decision's timestamps for reporting. */
+  finishClosedReview(
+    id: number,
+    meta: ReviewFeedback & {
+      readonly status: 'done' | 'rejected';
+      readonly expectedRun: ReviewRun;
+      readonly reviewStatus: 'passed' | 'needs_fix' | 'error';
+    },
+  ): boolean {
+    return this.db.prepare(`UPDATE tasks SET review_status = ?, review_notes = ?
+      WHERE id = ? AND status = ? AND status IN ('done', 'rejected') AND review_status = 'running'
+        AND review_pardev_run = ? AND review_pardev_task = ?`)
+      .run(meta.reviewStatus, meta.reviewNotes, id, meta.status, meta.expectedRun.pardevRun, meta.expectedRun.pardevTask)
+      .changes === 1;
   }
 
   markReviewFinished(

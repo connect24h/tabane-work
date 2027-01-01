@@ -405,7 +405,7 @@ function parseJsonArray(raw: string): readonly unknown[] | null {
 
 export interface SyncedTaskResult {
   readonly taskId: number;
-  readonly status: 'running' | 'review' | 'proposed' | 'done' | 'failed';
+  readonly status: 'running' | 'review' | 'proposed' | 'done' | 'rejected' | 'failed';
   readonly warning?: string;
   readonly reviewStatus?: 'running' | 'passed' | 'needs_fix' | 'error';
 }
@@ -442,9 +442,10 @@ export function syncRunningReviews(
   const home = checkoutRoot(options.pardevHome);
   if (existsSync(home)) assertPrivateDirectory(home);
   const results: SyncedTaskResult[] = [];
-  for (const task of db.listTasks({ status: 'review' })) {
-    if (task.reviewStatus !== 'running' || !task.reviewPardevRun || !task.reviewPardevTask) continue;
-    const meta = inspectRun(join(home, task.reviewPardevRun, task.reviewPardevTask));
+  for (const task of db.listRunningReviews()) {
+    if (!task.reviewPardevRun || !task.reviewPardevTask) continue;
+    const metaDir = join(home, task.reviewPardevRun, task.reviewPardevTask);
+    const meta = task.status === 'review' ? inspectRun(metaDir) : inspectClosedReview(metaDir);
     const result = syncReviewTask(db, task, { ...meta, now });
     if (result) results.push(result);
   }
@@ -507,12 +508,24 @@ function inspectRun(metaDir: string): RunState {
   return { metaDir, hasValidPid: pid !== undefined, deadPid, running, state };
 }
 
+function inspectClosedReview(metaDir: string): RunState {
+  const initial = readMetadata(metaDir, 'state');
+  const pid = workerPidSchema.safeParse(readMetadata(metaDir, 'pid')).data;
+  const missingPid = pid === undefined ? null : findMissingWorkerPid(pid);
+  const state = missingPid === null ? initial : readMetadata(metaDir, 'state');
+  // A manual decision tells us nothing about when the reviewer started. Never time it out.
+  const running = pid === undefined ? state !== 'done' : missingPid === null;
+  return { metaDir, state, hasValidPid: pid !== undefined, deadPid: state === 'done' ? null : missingPid, running };
+}
+
 function syncReviewTask(db: WorkDb, task: TaskRecord, run: RunState & { readonly now: Date }): SyncedTaskResult | null {
   const { metaDir, deadPid, now, state } = run;
+  const { status } = task;
+  if (status !== 'review' && status !== 'done' && status !== 'rejected') return null;
   const starting = state === '' || (state === 'running' && !run.hasValidPid);
-  const missingMetadata = starting && now.getTime() - Date.parse(task.updatedAt) >= 60_000;
+  const missingMetadata = status === 'review' && starting && now.getTime() - Date.parse(task.updatedAt) >= 60_000;
   if (run.running && !missingMetadata) {
-    return { taskId: task.id, status: 'review', reviewStatus: 'running' };
+    return { taskId: task.id, status, reviewStatus: 'running' };
   }
 
   const expectedRun = { pardevRun: task.reviewPardevRun!, pardevTask: task.reviewPardevTask! };
@@ -523,11 +536,15 @@ function syncReviewTask(db: WorkDb, task: TaskRecord, run: RunState & { readonly
   const reviewNotes = verdict
     ? [verdict.summary, ...verdict.issues.map((issue) => `- ${issue}`)].join('\n')
     : reviewFailure(deadPid, missingMetadata, exit);
+  const reviewStatus = !verdict ? 'error' : verdict.verdict === 'PASS' ? 'passed' : 'needs_fix';
+  if (status !== 'review') {
+    const updated = db.finishClosedReview(task.id, { status, reviewStatus, reviewNotes, expectedRun });
+    return updated ? { taskId: task.id, status, reviewStatus } : null;
+  }
   if (verdict?.verdict === 'NEEDS_FIX' && task.reviewRounds < 2) {
     const updated = db.proposeTaskRework(task.id, { reviewNotes, expectedRun }, now);
     return updated ? { taskId: task.id, status: 'proposed', reviewStatus: 'needs_fix' } : null;
   }
-  const reviewStatus = !verdict ? 'error' : verdict.verdict === 'PASS' ? 'passed' : 'needs_fix';
   const updated = db.markReviewFinished(task.id, { reviewStatus, reviewNotes, expectedRun }, now);
   return updated ? { taskId: task.id, status: 'review', reviewStatus } : null;
 }
