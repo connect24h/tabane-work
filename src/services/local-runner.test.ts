@@ -68,6 +68,7 @@ it.each([
     writeFileSync(join(repo, 'app', 'package.json'), '{}');
     writeFileSync(join(repo, 'app', 'package-lock.json'), '{}');
     writeFileSync(join(dir, 'npm'), '#!/bin/sh\nmkdir node_modules\n', { mode: 0o700 });
+    vi.stubEnv('TABANE_WORK_TMP_DIR', dir);
     vi.stubEnv('PATH', `${dir}:${process.env.PATH}`);
     vi.stubEnv('TABANE_WORK_SHARED_DEPS_DIR', join(dir, 'cache'));
     git('add', 'package.json', 'app');
@@ -112,9 +113,10 @@ it('looks up provider CLIs only in absolute PATH directories', () => {
     vi.stubEnv('TABANE_WORK_CACHE', '');
     vi.stubEnv('TABANE_WORK_CACHE_DIR', join(dir, 'tool-cache'));
     vi.stubEnv('PATH', `:relative-bin:${absoluteBin}`);
+    vi.stubEnv('TABANE_WORK_TMP_DIR', dir);
     handleLocalWorker(['__tabane-work-run', dir]);
     expect(readFileSync(join(dir, 'result.md'), 'utf-8')).toBe('absolute');
-    expect(readdirSync(join(dir, 'tool-cache', 'worker-tmp'))).toHaveLength(canPinDirectories() ? 0 : 2);
+    expect(readdirSync(join(dir, `tabane-work-${process.getuid?.()}`, 'worker-tmp'))).toHaveLength(canPinDirectories() ? 0 : 2);
 
     vi.stubEnv('PATH', ':relative-bin');
     handleLocalWorker(['__tabane-work-run', dir]);
@@ -165,6 +167,7 @@ it.each([true, false])('opens Codex networking only for implementers and only be
     writeFileSync(join(dir, 'job.json'), JSON.stringify({ worker: 'codex', worktree, promptPath, readOnly }));
     writeFileSync(join(dir, 'codex'), `#!/bin/sh\n/bin/cat >"${dir}/input"\nprintf "%s\\n" "$@"`, { mode: 0o700 });
     vi.stubEnv('PATH', dir);
+    vi.stubEnv('TABANE_WORK_TMP_DIR', dir);
     handleLocalWorker(['__tabane-work-run', dir]);
     const args = readFileSync(join(dir, 'result.md'), 'utf-8').trimEnd().split('\n');
     const proxied = ['--enable', 'network_proxy', '-c', 'sandbox_workspace_write.network_access=true'];
@@ -215,6 +218,7 @@ it('points agy at its private prompt file instead of putting the task on the com
     // Records the whole command line, the way another local user could see it.
     writeFileSync(join(bin, 'agy'), '#!/bin/bash\nprintf "%s\\n" "$@"', { mode: 0o700 });
     vi.stubEnv('PATH', bin);
+    vi.stubEnv('TABANE_WORK_TMP_DIR', dir);
     handleLocalWorker(['__tabane-work-run', dir]);
     const argv = readFileSync(join(dir, 'result.md'), 'utf-8').split('\n');
     expect(argv.join('\n')).not.toContain('fixture secret-free review task');

@@ -2,7 +2,6 @@ import { spawn, spawnSync, type SpawnSyncReturns } from 'node:child_process';
 import {
   existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, symlinkSync, writeFileSync,
 } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -50,10 +49,13 @@ describe.runIf(canPinDirectories())('worker-tmp', () => {
   let dir: string;
   let root: string;
   beforeEach(() => {
-    dir = mkdtempSync(join(tmpdir(), 'tabane-work-test-'));
-    root = join(dir, 'worker-tmp');
+    dir = mkdtempSync('/tmp/tabane-work-test-');
+    vi.stubEnv('TABANE_WORK_TMP_DIR', dir);
+    root = join(dir, `tabane-work-${process.getuid?.()}`, 'worker-tmp');
+    mkdirSync(join(dir, 'run', 't1'), { recursive: true });
+    mkdirSync(join(dir, 'run', 't2'), { recursive: true });
     vi.stubEnv('TABANE_WORK_CACHE', '');
-    vi.stubEnv('TABANE_WORK_CACHE_DIR', dir);
+    vi.stubEnv('TABANE_WORK_CACHE_DIR', join(dir, '.cache'));
   });
   afterEach(() => {
     vi.unstubAllEnvs();
@@ -62,8 +64,15 @@ describe.runIf(canPinDirectories())('worker-tmp', () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
+  it.skipIf(spawnSync('setfacl', ['--version']).status !== 0)('stops before launch on inherited ACLs', () => {
+    expect(spawnSync('setfacl', ['-d', '-m', 'u::rwx,g::---,o::---', dir]).status).toBe(0);
+    expect(() => createWorkerTmp(join(dir, 'run', 't1'), 'local')).toThrow(/ACL/);
+    expect(readdirSync(root)).toEqual([]);
+  });
+
   it('rejects a linked root before creation and during recovery', () => {
     const temporary = createWorkerTmp(join(dir, 'run', 't1'), 'local');
+    expect(temporary.split('/').some((part) => part.startsWith('.'))).toBe(false);
     const moved = join(dir, 'other');
     renameSync(root, moved);
     symlinkSync(moved, root);
@@ -94,6 +103,7 @@ describe.runIf(canPinDirectories())('worker-tmp', () => {
     mkdirSync(metadata, { recursive: true });
     writeFileSync(join(metadata, 'state'), 'done');
     const owned = createWorkerTmp(metadata, 'external');
+    confirmWorkerTmp(metadata, owned);
     const other = join(root, 'run-abcdef');
     mkdirSync(other);
     symlinkSync(owned + '.json', other + '.json');
@@ -107,6 +117,7 @@ describe.runIf(canPinDirectories())('worker-tmp', () => {
     mkdirSync(metadata, { recursive: true });
     writeFileSync(join(metadata, 'state'), 'running');
     const temporary = createWorkerTmp(metadata, 'external');
+    confirmWorkerTmp(metadata, temporary);
     writeFileSync(temporary + '.pid', `${process.pid} ${process.pid}`);
     syncWorkerTmp(dir);
     expect(existsSync(temporary)).toBe(true);
@@ -157,14 +168,17 @@ describe.runIf(canPinDirectories())('worker-tmp', () => {
   it('removes its folder at exit in a real detached launcher', async () => {
     const metadata = join(dir, 'run', 't1');
     const script = [
-      `import { createWorkerTmp, finishLocalTmp } from ${JSON.stringify(MODULE)};`,
+      `import ${JSON.stringify(new URL('../../test/temporary-child.mjs', import.meta.url).href)};`,
+      `const { createWorkerTmp, finishLocalTmp } = await import(${JSON.stringify(MODULE)});`,
       "import { existsSync } from 'node:fs';",
       `const temporary = createWorkerTmp(${JSON.stringify(metadata)}, 'local');`,
       `finishLocalTmp(temporary, ${JSON.stringify(metadata)});`,
       'process.kill(-process.pid, 0);',
       "process.stdout.write('leads its group, folder left: ' + existsSync(temporary));",
     ].join('\n');
-    const launcher = await runDetached(process.execPath, ['--experimental-strip-types', '--input-type=module', '-e', script]);
+    const launcher = await runDetached(process.execPath, [
+      '--experimental-strip-types', '--input-type=module', '-e', script,
+    ]);
     expect(launcher.stdout).toBe('leads its group, folder left: false');
     expect(readdirSync(root)).toEqual([]);
   }, 30_000);
@@ -173,6 +187,7 @@ describe.runIf(canPinDirectories())('worker-tmp', () => {
     const metadata = join(dir, 'run', 't1');
     mkdirSync(metadata, { recursive: true });
     const temporary = createWorkerTmp(metadata, 'external');
+    confirmWorkerTmp(metadata, temporary);
     const { leader, child } = await orphanedGroup();
     try {
       writeFileSync(join(metadata, 'pid'), String(leader));
@@ -193,6 +208,7 @@ describe.runIf(canPinDirectories())('worker-tmp', () => {
     mkdirSync(metadata, { recursive: true });
     writeFileSync(join(metadata, 'state'), 'running');
     const temporary = createWorkerTmp(metadata, 'external');
+    confirmWorkerTmp(metadata, temporary);
     const { leader, child } = await orphanedGroup();
     try {
       writeFileSync(temporary + '.pid', String(leader));
@@ -253,17 +269,18 @@ describe.runIf(canPinDirectories())('worker-tmp', () => {
     expect(readdirSync(outside)).toEqual(['keep']);
   });
 
-  describe('without the cache folder', () => {
+  describe.each(['0', '1'])('with TABANE_WORK_CACHE=%s', (cache) => {
     beforeEach(() => {
-      vi.stubEnv('TABANE_WORK_CACHE', '0');
-      vi.stubEnv('TMPDIR', dir);
-      root = join(dir, `tabane-work-${process.getuid?.()}`, 'worker-tmp');
+      vi.stubEnv('TABANE_WORK_CACHE', cache);
+      vi.stubEnv('TMPDIR', join(dir, '.cache'));
     });
 
     it('trusts only the receipt copy that the worker cannot write', () => {
       const metadata = join(dir, 'run', 't1');
       mkdirSync(metadata, { recursive: true });
       const live = createWorkerTmp(metadata, 'external');
+      expect(live.split('/').some((part) => part.startsWith('.'))).toBe(false);
+      expect(live.startsWith(join(root, 'run-'))).toBe(true);
       confirmWorkerTmp(metadata, live);
       const finished = join(dir, 'run', 't2');
       mkdirSync(finished, { recursive: true });

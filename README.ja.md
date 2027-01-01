@@ -212,16 +212,20 @@ tabane-work board
 検証は信頼できるリポジトリでのみ有効にしてください。
 どちらのコマンドにも、既定では `PATH`、`HOME`、`USER`、`LOGNAME`、`SHELL`、`LANG`、`LC_*`、`TZ`、`TERM`、`TMPDIR`、`CI` だけを渡します。
 追加の環境変数が必要なら、その名前を `TABANE_WORK_VERIFY_ENV_PASSTHROUGH` にカンマ区切りで指定します。
-ワーカー、レビュー、検証、依存の準備は、一時ファイルとキャッシュを `~/.cache/tabane-work` に置きます。システムの一時ディレクトリは、メモリ上の小さなファイルシステムであることが多いためです。
-ワーカーとレビューには、実行ごとに `worker-tmp/` の下に専用フォルダを作り、`TMPDIR` に指定します。
+
+検証と依存の準備には、`TMPDIR` として `/var/tmp/tabane-work-<uid>/verify` を渡します。ワーカーとレビューには、同じ所有者専用フォルダ（0700）の下に実行ごとに `worker-tmp/run-*` を作り、`TMPDIR` に指定します。容量の小さなメモリ上の `/tmp` を使い切るのを防ぎ、隠しフォルダを除外するテストでも一時ファイルを見つけられるようにするためです。tsx のキャッシュも `TMPDIR` に従います。
+
+保存先を変更するには、`TABANE_WORK_TMP_DIR` にディスク上の既存フォルダを絶対パスで指定します。作業ツリー、ワーカーが書き込める場所、キャッシュの外に置き、`/tmp` 配下のパス、リンク、ドットで始まるフォルダ、既定 ACL を避けてください。macOS での既定値は `/private/var/tmp` です。フォルダが安全に使えない場合や、新規ファイルの権限が指定どおりにならない場合は、理由を示して起動を止めます。ワーカーに書き込みを許すのは実行ごとの専用フォルダだけです。削除前には、実行ごとの状態フォルダに置いた記録と照合します。
+
 内蔵ランナーは実行終了時にこのフォルダを削除します。
 `sync` は外部ランナーの終了を確認して専用フォルダを削除し、内蔵ランナーが停止待ちや削除失敗で残したフォルダも再度確認します。
 ワーカーのプロセスグループに動いているプロセスが残っている間と、動いているかを判定できない間は、フォルダを残します。外部ランナーの起動に失敗し、ワーカーが起動した形跡がなければ、その場で削除します。
 削除はフォルダの中のリンクをたどりません。`/proc/self/fd` がない環境では専用フォルダを削除しません。
-`XDG_CACHE_HOME`（Prisma などが使います）は `worker/` の下を指し、`NODE_DISABLE_COMPILE_CACHE=1` で Node のコンパイルキャッシュを無効にします。このフォルダにはサンドボックス内のコマンドが書き込めるので、サンドボックスの外で動くワーカー本体がそこからコンパイル済みのコードを読み込まないようにするためです。検証と依存の準備には、サンドボックス内のワーカーのファイルと分けた `verify/` の下を指す `TMPDIR` と `NODE_COMPILE_CACHE` を渡します。
-tsx にはキャッシュの場所の設定がないため、`TMPDIR` に従います。`PLAYWRIGHT_BROWSERS_PATH` は、利用者自身のキャッシュにあるブラウザを指したままにします。
-`cleanup --yes` は、7日より古いファイルを消し、続いてフォルダが2 GB に収まるまで古い順に消します。直近1時間のファイルは容量を理由には消しません。フォルダの中のリンクはたどりません。`/proc/self/fd` がない環境では `worker/` を整理しません。
-フォルダは `TABANE_WORK_CACHE_DIR`、上限は `TABANE_WORK_CACHE_MAX_AGE_DAYS` と `TABANE_WORK_CACHE_MAX_GB` で変更できます（0 で上限なし）。`TABANE_WORK_CACHE=0` にすると、システムの一時ディレクトリにワーカーとレビューの専用フォルダを作り、ほかのキャッシュ設定は引き継ぎます。この場所にはワーカーが書き込めるため、削除するフォルダは、実行ごとの状態フォルダに置いた記録と照合して決めます。
+
+ツールのキャッシュは既定で `~/.cache/tabane-work` に置きます。`XDG_CACHE_HOME`（Prisma などが使います）は `worker/` の下を指し、`NODE_DISABLE_COMPILE_CACHE=1` で Node のコンパイルキャッシュを無効にします。このフォルダにはサンドボックス内のコマンドが書き込めるので、サンドボックスの外で動くワーカー本体がそこからコンパイル済みのコードを読み込まないようにするためです。検証と依存の準備には、サンドボックス内のワーカーのファイルと分けた `verify/` の下を指す `NODE_COMPILE_CACHE` を渡します。
+`PLAYWRIGHT_BROWSERS_PATH` は、利用者自身のキャッシュにあるブラウザを指したままにします。
+`cleanup --yes` は、7日より古いファイルを消し、続いてキャッシュと検証用の一時ファイルが合計2 GB に収まるまで古い順に消します。直近1時間のファイルは容量を理由には消しません。フォルダの中のリンクはたどりません。`/proc/self/fd` がない環境では `worker/` を整理しません。
+キャッシュの場所は `TABANE_WORK_CACHE_DIR`、上限は `TABANE_WORK_CACHE_MAX_AGE_DAYS` と `TABANE_WORK_CACHE_MAX_GB` で変更できます（0 で上限なし）。`TABANE_WORK_CACHE=0` にすると、呼び出し元のキャッシュ設定を引き継ぎます。一時フォルダには引き続き専用の場所を使います。
 サンドボックスがこのフォルダへの書き込みを許さないワーカーや、ワーカーが自分で `/tmp` の下を指定した場合は対象外です。
 更新時、過去に取り込んだ標準テストコマンドは自動検出された可能性があるため解除されます。
 検証を再開するには、`test_command` を明示したマニフェストを再取り込みしてください。
@@ -564,8 +568,9 @@ Markdown では0件や対象データのない指標を「該当なし」、容�
 | `TABANE_WORK_PROTECTED_PATHS` | `protectedPaths` に加える保護対象のパス。`:` で区切ります。 |
 | `TABANE_WORK_PACE` | `pace` より優先します。許されない値の場合は、使える値を示してコマンドを止めます。 |
 | `TABANE_WORK_VERIFY_ENV_PASSTHROUGH` | 検証のコマンドに追加で渡す環境変数（`NODE_OPTIONS` など）の名前。カンマで区切ります。 |
-| `TABANE_WORK_CACHE_DIR` | ワーカーと検証の一時ファイルとキャッシュを置くフォルダ。既定値は `~/.cache/tabane-work`。`TABANE_WORK_CACHE=0` で無効にします。 |
-| `TABANE_WORK_CACHE_MAX_AGE_DAYS`、`TABANE_WORK_CACHE_MAX_GB` | `cleanup --yes` がそのフォルダに適用する上限。既定値は7日と2 GB。0 で上限なし。 |
+| `TABANE_WORK_TMP_DIR` | 検証、ワーカー、レビュー用の `tabane-work-<uid>` を作る親フォルダ。既定値は `/var/tmp`。 |
+| `TABANE_WORK_CACHE_DIR` | ワーカーと検証のツールキャッシュを置くフォルダ。既定値は `~/.cache/tabane-work`。`TABANE_WORK_CACHE=0` で無効にします。 |
+| `TABANE_WORK_CACHE_MAX_AGE_DAYS`、`TABANE_WORK_CACHE_MAX_GB` | `cleanup --yes` がキャッシュと検証用の一時ファイルに適用する上限。既定値は7日と2 GB。0 で上限なし。 |
 | `TABANE_ORCHESTRATOR` | `dispatch --orchestrator` の既定値。開始したタスクに記録する名前です（未設定なら `cli`）。 |
 | `TABANE_CORE_BIN`、`TABANE_CORE_SCRIPT` | `tabane` を `PATH` の外に置いた場合の場所。 |
 | `PARDEV_HOME` | ランナーの実行ディレクトリ。既定は `~/.local/state/pardev`。 |

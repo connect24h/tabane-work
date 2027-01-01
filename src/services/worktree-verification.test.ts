@@ -1,4 +1,5 @@
 import { mkdtempSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_AUTONOMY } from '../domain/autonomy.ts';
 import { verificationEnvironment, verifyWorktree } from './worktree-verification.ts';
@@ -55,7 +56,8 @@ describe('verifyWorktree', () => {
     dir = mkdtempSync('/tmp/verification-test-');
     vi.stubEnv('PATH', '/usr/bin:/bin');
     vi.stubEnv('HOME', dir);
-    vi.stubEnv('TMPDIR', dir);
+    vi.stubEnv('TMPDIR', join(dir, '.cache'));
+    vi.stubEnv('TABANE_WORK_TMP_DIR', dir);
     vi.stubEnv('TABANE_WORK_VERIFY_ENV_PASSTHROUGH', undefined);
   });
 
@@ -97,6 +99,15 @@ describe('verifyWorktree', () => {
       updatedAt: '2026-01-01T00:00:00Z',
     }, { path: dir, gitDir: dir, commonDir: dir }, required);
   }
+
+  it('runs configured tests in a visible temporary directory even with caches disabled', () => {
+    expectOutput('printf "%s" "$TMPDIR"', join(dir, `tabane-work-${process.getuid?.()}`, 'verify'));
+  });
+
+  it('reports an unsafe temporary location before running the configured command', () => {
+    vi.stubEnv('TABANE_WORK_TMP_DIR', join(dir, '.cache'));
+    expect(verify('true')).toMatchObject({ passed: false, summary: expect.stringContaining('TABANE_WORK_TMP_DIR') });
+  });
 
   function expectOutput(testCommand: string, expected: string): void {
     const result = verify(testCommand);

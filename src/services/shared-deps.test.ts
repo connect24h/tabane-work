@@ -24,6 +24,7 @@ beforeEach(() => {
   dir = mkdtempSync('/tmp/shared-deps-');
   cache = join(dir, 'cache');
   checkout = project(join(dir, 'first checkout'));
+  vi.stubEnv('TABANE_WORK_TMP_DIR', dir);
   vi.stubEnv('TABANE_WORK_SHARED_DEPS', undefined);
   vi.stubEnv('TABANE_WORK_SHARED_DEPS_DIR', cache);
   vi.stubEnv('PATH', `${dir}:/usr/bin:/bin`);

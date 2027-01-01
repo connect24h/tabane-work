@@ -1,3 +1,4 @@
+import { temporaryDirectory } from './temporary-dirs.ts';
 import { cacheEnvironment } from './cache-dirs.ts';
 
 export const COMMAND_TIMEOUT_MS = 300_000;
@@ -17,6 +18,9 @@ export function verificationEnvironment(source: NodeJS.ProcessEnv = process.env)
 }
 
 /** What verification and dependency preparation run with: the allowlist, with temporary files and caches on disk. */
-export function verificationProcessEnvironment(source: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
-  return { ...verificationEnvironment(source), ...cacheEnvironment('verify', source) };
+export function verificationProcessEnvironment(source: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv & { TMPDIR: string } {
+  return {
+    ...verificationEnvironment(source), ...cacheEnvironment('verify', source),
+    TMPDIR: temporaryDirectory('verify', true, source),
+  };
 }

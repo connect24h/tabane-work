@@ -1,6 +1,5 @@
 import { spawnSync } from 'node:child_process';
 import { closeSync, existsSync, fstatSync, mkdtempSync, openSync, readSync, rmdirSync, rmSync, unlinkSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { checkBlocker, type RequiredCheck } from '../domain/required-check.ts';
 import { terminalSafe } from '../render/terminal-text.ts';
@@ -8,6 +7,7 @@ import type { ProjectRecord } from '../store/work-db.ts';
 import type { TrustedWorktree } from './pardev-worktree.ts';
 import { prepareSiblingFileDeps } from './sibling-file-deps.ts';
 import { prepareSharedDependencies } from './shared-deps.ts';
+import { TemporaryDirectoryError } from './temporary-base.ts';
 import { COMMAND_TIMEOUT_MS, isBasicEnvironmentName, verificationProcessEnvironment } from './verification-environment.ts';
 
 export { verificationEnvironment } from './verification-environment.ts';
@@ -43,7 +43,14 @@ export function verifyWorktree(project: ProjectRecord, tree: TrustedWorktree, re
   if (!required && !project.testCommand?.trim()) return { passed: true, summary: 'verification skipped: no configured test command' };
 
   const cwd = tree.path;
-  const options = { cwd, env: verificationProcessEnvironment() };
+  let env: ReturnType<typeof verificationProcessEnvironment>;
+  try {
+    env = verificationProcessEnvironment();
+  } catch (error) {
+    if (error instanceof TemporaryDirectoryError) return { passed: false, summary: error.message };
+    throw error;
+  }
+  const options = { cwd, env };
   const output = prepareSiblingFileDeps(project.repoPath, cwd);
   output.push(...prepareSharedDependencies(cwd));
   if (existsSync(join(cwd, 'package.json')) && !existsSync(join(cwd, 'node_modules'))) {
@@ -99,10 +106,10 @@ function failureSummary(stage: string, result: CommandResult): string {
 
 function runCommand(
   [program, ...args]: readonly [string, ...string[]],
-  options: { readonly cwd: string; readonly env: NodeJS.ProcessEnv },
+  options: { readonly cwd: string; readonly env: ReturnType<typeof verificationProcessEnvironment> },
 ): CommandResult {
   try {
-    const fd = openCaptureFile();
+    const fd = openCaptureFile(options.env.TMPDIR);
     try {
       const result = spawnSync(program, args, {
         ...options, stdio: ['ignore', fd, fd], timeout: COMMAND_TIMEOUT_MS, killSignal: 'SIGKILL',
@@ -120,9 +127,9 @@ function runCommand(
   }
 }
 
-function openCaptureFile(): number {
+function openCaptureFile(temporary: string): number {
   // An anonymous file lets verbose commands finish or time out without a pipe buffer limit or a raw log on disk by name.
-  const dir = mkdtempSync(join(tmpdir(), 'tabane-work-verify-'));
+  const dir = mkdtempSync(join(temporary, 'tabane-work-verify-'));
   const path = join(dir, 'output');
   let fd: number | undefined;
   try {

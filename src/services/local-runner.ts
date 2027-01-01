@@ -2,6 +2,7 @@ import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { constants, copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path';
 import { z } from 'zod';
+import { TemporaryDirectoryError } from './temporary-base.ts';
 import { WORKER_NAMES, type WorkerName } from '../domain/budget.ts';
 import { createWorkerTmp, finishLocalTmp } from './worker-tmp.ts';
 import { withCacheEnvironment } from './cache-dirs.ts';
@@ -250,7 +251,8 @@ export function handleLocalWorker(argv: readonly string[]): boolean {
     const output = result.error ? 'Worker unavailable, timed out or exceeded the output limit.' : result.stdout;
     finish(metadata, result.status ?? 1, output);
   } catch (error) {
-    finish(metadata, 1, error instanceof ExecutableNotFoundError ? error.message : 'Could not run local worker.');
+    const known = error instanceof ExecutableNotFoundError || error instanceof TemporaryDirectoryError;
+    finish(metadata, 1, known ? error.message : 'Could not run local worker.');
   } finally {
     if (temporary) finishLocalTmp(temporary, metadata);
   }

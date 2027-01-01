@@ -3,6 +3,7 @@ import {
 } from 'node:fs';
 import { homedir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
+import { temporaryDirectory } from './temporary-dirs.ts';
 import { ensurePrivateDirectory } from '../store/private-state.ts';
 
 /**
@@ -16,7 +17,7 @@ const HOUR_MS = 60 * 60 * 1000;
 const DEFAULT_MAX_AGE_DAYS = 7;
 const DEFAULT_MAX_GB = 2;
 
-/** The folder for temporary files and caches of launched processes, or undefined when `TABANE_WORK_CACHE=0`. */
+/** The cache folder for launched processes, or undefined when `TABANE_WORK_CACHE=0`. */
 export function cacheRoot(env: NodeJS.ProcessEnv = process.env, home: string = homedir()): string | undefined {
   if (env.TABANE_WORK_CACHE === '0') return undefined;
   const configured = env.TABANE_WORK_CACHE_DIR;
@@ -27,18 +28,17 @@ export function cacheRoot(env: NodeJS.ProcessEnv = process.env, home: string = h
 
 /**
  * Variables that move caches off the system temporary directory, which is often a small memory-backed filesystem.
- * Node's compile cache and tsx default to the temporary directory, and tsx has no setting of its own, so TMPDIR moves too.
  * Prisma and other tools follow XDG_CACHE_HOME; a sandboxed worker cannot write to the user's own cache home.
  */
 export function cachePaths(
   scope: CacheScope, root: string, env: NodeJS.ProcessEnv = process.env, home: string = homedir(),
 ): NodeJS.ProcessEnv {
   const dir = join(root, scope);
-  if (scope !== 'worker') return { TMPDIR: dir, NODE_COMPILE_CACHE: join(dir, 'node-compile-cache') };
+  if (scope !== 'worker') return { NODE_COMPILE_CACHE: join(dir, 'node-compile-cache') };
   // A sandboxed command can write to the worker folder, and the worker's own launcher runs outside the sandbox.
   // It must not load compiled code from there, so workers run without a compile cache (this overrides an
   // inherited NODE_COMPILE_CACHE).
-  const paths: NodeJS.ProcessEnv = { TMPDIR: dir, NODE_DISABLE_COMPILE_CACHE: '1' };
+  const paths: NodeJS.ProcessEnv = { NODE_DISABLE_COMPILE_CACHE: '1' };
   paths.XDG_CACHE_HOME = join(dir, 'xdg-cache');
   // Playwright looks for installed browsers in the cache home, so keep it on the user's own.
   if (!env.PLAYWRIGHT_BROWSERS_PATH) paths.PLAYWRIGHT_BROWSERS_PATH = join(home, '.cache', 'ms-playwright');
@@ -59,7 +59,7 @@ export function cacheEnvironment(
   if (root === undefined) return {};
   const paths = cachePaths(scope, root, env, home);
   scopeDirectory(join(root, scope));
-  for (const name of ['TMPDIR', 'NODE_COMPILE_CACHE', 'XDG_CACHE_HOME']) {
+  for (const name of ['NODE_COMPILE_CACHE', 'XDG_CACHE_HOME']) {
     const path = paths[name];
     if (path !== undefined) ensurePrivateDirectory(path);
   }
@@ -72,6 +72,8 @@ export function withCacheEnvironment(
 ): NodeJS.ProcessEnv {
   const added = cacheEnvironment(scope, env, home);
   const merged = { ...env, ...added };
+  // Only the launcher can assign the private per-run folder. Never expose a shared writable root.
+  if (scope === 'worker') delete merged.TMPDIR;
   if (scope === 'worker' && added.NODE_DISABLE_COMPILE_CACHE !== undefined) delete merged.NODE_COMPILE_CACHE;
   return merged;
 }
@@ -143,7 +145,7 @@ export function listCacheFiles(dir: string, prefix = '', found: CachedFile[] = [
 
 /**
  * Removes the listed files, and the directories left empty, deepest first. `dir` itself stays: running processes
- * use it as TMPDIR. The tree is walked again, so a folder that became a link since the listing is not entered.
+ * may still use it. The tree is walked again, so a folder that became a link since the listing is not entered.
  */
 export function removeCacheFiles(dir: string, doomed: ReadonlyMap<string, number>, prefix = ''): PruneResult {
   const pinned = pinDirectory(dir);
@@ -230,6 +232,9 @@ export function pruneCache(
   // Sandboxed workers write to their folder, so it is pruned only where its folders can be pinned.
   const dirs = SCOPES.filter((scope) => scope === 'verify' || canPinDirectories())
     .map((scope) => join(root, scope)).filter(scopeDirectory);
+  // Verification tools such as tsx still cache under TMPDIR. Worker runs have their own lifecycle.
+  const verify = temporaryDirectory('verify', false, env);
+  if (verify && !dirs.includes(verify)) dirs.push(verify);
   const files = dirs.flatMap((dir) => listCacheFiles(dir).map((file) => ({ ...file, dir })));
   files.sort((a, b) => a.mtimeMs - b.mtimeMs);
 

@@ -149,6 +149,7 @@ it.each([false, true])('removes verified sibling copies with archiveDirty=%s', (
   const bin = join(dir, 'bin');
   mkdirSync(bin);
   writeFileSync(join(bin, 'pnpm'), '#!/bin/sh\ntest "$(cat ../shared/lib/index.js)" = fresh\n', { mode: 0o700 });
+  vi.stubEnv('TABANE_WORK_TMP_DIR', dir);
   vi.stubEnv('PATH', `${bin}:${process.env.PATH}`);
   try {
     expect(prepareSiblingFileDeps(repo, worktree)).toEqual([]);

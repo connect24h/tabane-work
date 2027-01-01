@@ -1,13 +1,12 @@
 import { spawnSync } from 'node:child_process';
 import {
-  lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmdirSync, rmSync, unlinkSync, writeFileSync,
+  lstatSync, mkdtempSync, readdirSync, readFileSync, rmdirSync, rmSync, unlinkSync, writeFileSync,
   type BigIntStats,
 } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { z } from 'zod';
-import { ensurePrivateDirectory } from '../store/private-state.ts';
-import { cacheRoot, removeCacheTree } from './cache-dirs.ts';
+import { temporaryDirectory } from './temporary-dirs.ts';
+import { removeCacheTree } from './cache-dirs.ts';
 import { readMetadata } from './pardev-worktree.ts';
 
 const receiptSchema = z.strictObject({
@@ -19,25 +18,9 @@ const receiptSchema = z.strictObject({
 });
 type Receipt = z.infer<typeof receiptSchema>;
 
-// With TABANE_WORK_CACHE=0 the receipts sit in the system temporary directory, where a sandboxed worker can write.
-// A copy in the metadata folder, which it cannot reach, is then the one that counts.
+// Keep an authoritative copy in the run metadata even when tool caches are disabled.
 const TRUSTED_COPY = 'worker-tmp.json';
 const unconfirmed = new Map<string, string>();
-
-function temporaryRoot(create: boolean): string | undefined {
-  const parent = cacheRoot() ?? join(tmpdir(), `tabane-work-${process.getuid?.()}`);
-  const root = join(parent, 'worker-tmp');
-  if (lstatSync(parent, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error('Linked worker cache root.');
-  if (create) ensurePrivateDirectory(parent);
-  const existing = lstatSync(root, { throwIfNoEntry: false });
-  if (create && !existing) mkdirSync(root, { mode: 0o700, recursive: true });
-  const stat = existing ?? lstatSync(root, { throwIfNoEntry: false });
-  if (!stat) return undefined;
-  if (!stat.isDirectory() || stat.uid !== process.getuid?.() || (stat.mode & 0o077) !== 0) {
-    throw new Error('Expected a private worker-tmp directory.');
-  }
-  return root;
-}
 
 function identity(stat: BigIntStats) {
   const uid = process.getuid?.();
@@ -55,15 +38,15 @@ function writeTrustedCopy(metadata: string, receipt: string): void {
 
 // The sandbox can write inside TMPDIR. Keep the receipt beside it, out of reach of the worker.
 export function createWorkerTmp(metadata: string, runner: 'local' | 'external'): string {
-  const root = temporaryRoot(true)!;
+  const root = temporaryDirectory('worker-tmp', true);
   const path = mkdtempSync(join(root, 'run-'));
   try {
     const group = runner === 'local' ? process.pid : null;
     const receipt = JSON.stringify({ metadata: resolve(metadata), group, ...identity(lstatSync(path, { bigint: true })) });
     writeFileSync(path + '.json', receipt, { mode: 0o600, flag: 'wx' });
     // An external launcher creates the metadata folder itself, so that copy waits for confirmWorkerTmp.
-    if (cacheRoot() === undefined && runner === 'local') writeTrustedCopy(metadata, receipt);
-    else if (cacheRoot() === undefined) unconfirmed.set(path, receipt);
+    if (runner === 'local') writeTrustedCopy(metadata, receipt);
+    else unconfirmed.set(path, receipt);
     return path;
   } catch (error) {
     rmSync(path + '.json', { force: true });
@@ -156,15 +139,16 @@ function remove(path: string, receipt: Receipt): void {
 function collect(path: string, owned: (metadata: string) => boolean): void {
   const listed = readReceipt(path + '.json');
   if (!listed || listed.metadata !== resolve(listed.metadata) || !owned(listed.metadata)) return;
-  const receipt = cacheRoot() === undefined ? readReceipt(join(listed.metadata, TRUSTED_COPY)) : listed;
-  if (receipt?.metadata !== listed.metadata) return;
+  const receipt = readReceipt(join(listed.metadata, TRUSTED_COPY));
+  if (receipt?.metadata !== listed.metadata || receipt.dev !== listed.dev || receipt.ino !== listed.ino
+    || receipt.birth !== listed.birth || receipt.group !== listed.group) return;
   const stopped = receipt.group === null ? externalFinished(receipt.metadata, path) : groupQuiet(receipt.group);
   if (stopped) remove(path, receipt);
 }
 
 export function finishLocalTmp(path: string, metadata: string): void {
   try {
-    if (temporaryRoot(false) !== dirname(path)) return;
+    if (temporaryDirectory('worker-tmp', false) !== dirname(path)) return;
     collect(path, (owner) => owner === resolve(metadata));
   } catch {
     // Leave the receipt for sync. Cleanup must not change the worker result.
@@ -174,7 +158,7 @@ export function finishLocalTmp(path: string, metadata: string): void {
 /** Removes the folder of an external worker whose launch failed. Any sign that it did start leaves the folder to sync. */
 export function discardWorkerTmp(path: string, metadata: string): void {
   try {
-    if (temporaryRoot(false) !== dirname(path)) return;
+    if (temporaryDirectory('worker-tmp', false) !== dirname(path)) return;
     const started = ['state', 'pid', 'exit'].some((name) => readMetadata(metadata, name) !== '')
       || lstatSync(path + '.pid', { throwIfNoEntry: false }) !== undefined;
     if (started) return confirmWorkerTmp(metadata, path);
@@ -191,7 +175,7 @@ export function discardWorkerTmp(path: string, metadata: string): void {
 
 export function syncWorkerTmp(home: string, startingReviews: ReadonlySet<string> = new Set()): void {
   try {
-    const root = temporaryRoot(false);
+    const root = temporaryDirectory('worker-tmp', false);
     if (!root) return;
     const owned = (metadata: string): boolean => dirname(dirname(metadata)) === home && !startingReviews.has(metadata);
     for (const name of readdirSync(root)) {

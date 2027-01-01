@@ -18,6 +18,7 @@ import {
   CLAUDE_SANDBOX_SETTINGS, claudeWorkerArgs, CODEX_NEVER_APPROVE, LOCAL_REVIEW_PATCH, localWorkerEnv, startLocalWorker,
 } from './local-runner.ts';
 import { confirmWorkerTmp, createWorkerTmp, discardWorkerTmp } from './worker-tmp.ts';
+import { TemporaryDirectoryError } from './temporary-base.ts';
 import { withCacheEnvironment } from './cache-dirs.ts';
 import { ExecutableNotFoundError, resolveExecutable } from './executable.ts';
 import { SAFE_GIT_ARGS } from './git-safety.ts';
@@ -165,7 +166,8 @@ function tryLaunchImplementation(
       // The worker is already running, so retrying from the queue would start a second one.
       db.failClaimedTask(item.task.id, claim, ctx.now, `worker started but could not be recorded: ${error.message}`);
     } else {
-      db.releaseTaskClaim(item.task.id, claim, ctx.now, error instanceof ExecutableNotFoundError ? error.message : undefined);
+      const known = error instanceof ExecutableNotFoundError || error instanceof TemporaryDirectoryError;
+      db.releaseTaskClaim(item.task.id, claim, ctx.now, known ? error.message : undefined);
     }
     return null;
   }

@@ -1,6 +1,7 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   cacheEnvironment, cachePaths, cacheRoot, canPinDirectories, listCacheFiles, pruneCache, removeCacheFiles, removeCacheTree,
@@ -9,6 +10,7 @@ import {
 import { localWorkerProcessEnv } from './local-runner.ts';
 import { verificationProcessEnvironment } from './verification-environment.ts';
 
+const hasSetfacl = spawnSync('setfacl', ['--version']).status === 0;
 const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * HOUR_MS;
 // What a service inherits when nothing is configured, plus values a caller may have pointed at the small temporary filesystem.
@@ -40,7 +42,7 @@ vi.mock('node:fs', async (importOriginal) => {
 
 let dir: string;
 beforeEach(() => {
-  dir = mkdtempSync(join(tmpdir(), 'tabane-work-cache-'));
+  dir = mkdtempSync('/tmp/tabane-work-cache-');
 });
 afterEach(() => {
   unreadable.suffix = undefined;
@@ -57,7 +59,7 @@ describe('cache locations', () => {
         expect(value).not.toMatch(/^\/tmp(\/|$)/);
         expect(value!.startsWith(tmpdir() + '/')).toBe(false);
       }
-      expect(paths.TMPDIR).toBe(`/srv/fixture-home/.cache/tabane-work/${scope}`);
+      expect(paths).not.toHaveProperty('TMPDIR');
     }
   });
 
@@ -78,7 +80,7 @@ describe('cache locations', () => {
       .not.toHaveProperty('PLAYWRIGHT_BROWSERS_PATH');
     // Verification runs unsandboxed with the user's own cache home, which is already on disk.
     const verify = cachePaths('verify', '/srv/cache', {}, '/srv/fixture-home');
-    expect(Object.keys(verify).sort()).toEqual(['NODE_COMPILE_CACHE', 'TMPDIR']);
+    expect(Object.keys(verify).sort()).toEqual(['NODE_COMPILE_CACHE']);
   });
 
   it('reads the folder from TABANE_WORK_CACHE_DIR and turns off with TABANE_WORK_CACHE=0', () => {
@@ -91,7 +93,7 @@ describe('cache locations', () => {
 
   it('creates private folders before handing them out', () => {
     const env = cacheEnvironment('worker', { TABANE_WORK_CACHE_DIR: dir });
-    for (const name of ['TMPDIR', 'XDG_CACHE_HOME']) {
+    for (const name of ['XDG_CACHE_HOME']) {
       const stat = statSync(env[name]!);
       expect(stat.isDirectory()).toBe(true);
       expect(stat.mode & 0o077).toBe(0);
@@ -106,10 +108,47 @@ describe('cache locations', () => {
 });
 
 describe('process environments', () => {
-  it('replaces inherited temporary and cache locations for workers', () => {
+  it('defaults to disk and rejects system temporary and hidden paths', async () => {
+    const { temporaryParent } = await vi.importActual<typeof import('./temporary-base.ts')>('./temporary-base.ts');
+    const base = process.platform === 'darwin' ? '/private/var/tmp' : '/var/tmp';
+    expect(temporaryParent(INHERITED)).toBe(join(base, `tabane-work-${process.getuid?.()}`));
+    for (const path of ['relative', '/tmp', '/tmp/custom', '/private/tmp/custom', '/srv/.cache/fixture']) {
+      expect(() => temporaryParent({ TABANE_WORK_TMP_DIR: path })).toThrow(/TABANE_WORK_TMP_DIR/);
+    }
+  });
+
+  it('refuses a linked or group-accessible user root without changing it', () => {
+    const source = { TABANE_WORK_CACHE: '0', TABANE_WORK_TMP_DIR: dir };
+    const parent = join(dir, `tabane-work-${process.getuid?.()}`);
+    const target = join(dir, 'target');
+    mkdirSync(target, { mode: 0o700 });
+    symlinkSync(target, parent);
+    expect(() => verificationProcessEnvironment(source)).toThrow(/private directory/);
+    expect(existsSync(join(target, 'verify'))).toBe(false);
+    rmSync(parent);
+    mkdirSync(parent, { mode: 0o700 });
+    chmodSync(parent, 0o750);
+    expect(() => verificationProcessEnvironment(source)).toThrow(/private directory/);
+    expect(statSync(parent).mode & 0o777).toBe(0o750);
+  });
+
+  it.skipIf(!hasSetfacl)('rejects an inherited default ACL before verification', () => {
+    expect(spawnSync('setfacl', ['-d', '-m', 'u::rwx,g::---,o::---', dir]).status).toBe(0);
+    expect(() => verificationProcessEnvironment({ TABANE_WORK_CACHE: '0', TABANE_WORK_TMP_DIR: dir })).toThrow(/ACL/);
+  });
+
+  it.skipIf(!hasSetfacl)('rechecks ACLs on existing folders', () => {
+    const source = { TABANE_WORK_CACHE: '0', TABANE_WORK_TMP_DIR: dir };
+    const { TMPDIR } = verificationProcessEnvironment(source);
+    const changed = spawnSync('setfacl', ['-d', '-m', 'u::rwx,g::---,o::---', TMPDIR]);
+    expect(changed.status).toBe(0);
+    expect(() => verificationProcessEnvironment(source)).toThrow(/ACL/);
+  });
+
+  it('clears inherited TMPDIR until the worker launcher assigns a per-run folder', () => {
     for (const worker of ['codex', 'claude', 'agy'] as const) {
       const env = localWorkerProcessEnv(worker, { ...INHERITED, TABANE_WORK_CACHE_DIR: dir });
-      expect(env.TMPDIR).toBe(join(dir, 'worker'));
+      expect(env).not.toHaveProperty('TMPDIR');
       expect(env.XDG_CACHE_HOME).toBe(join(dir, 'worker', 'xdg-cache'));
       expect(env.PATH).toBe('/usr/bin');
       // The inherited compile cache may be writable from the sandbox, so it is dropped as well as disabled.
@@ -130,30 +169,45 @@ describe('process environments', () => {
   });
 
   it('replaces the temporary directory for verification and keeps the allowlist', () => {
-    const env = verificationProcessEnvironment({ ...INHERITED, FIXTURE_SECRET: 'synthetic-value', TABANE_WORK_CACHE_DIR: dir });
+    const env = verificationProcessEnvironment({
+      ...INHERITED, FIXTURE_SECRET: 'synthetic-value', TABANE_WORK_CACHE_DIR: join(dir, '.cache'), TABANE_WORK_TMP_DIR: dir,
+    });
     expect(env).toEqual({
-      PATH: '/usr/bin', TMPDIR: join(dir, 'verify'), NODE_COMPILE_CACHE: join(dir, 'verify', 'node-compile-cache'),
+      PATH: '/usr/bin', TMPDIR: join(dir, `tabane-work-${process.getuid?.()}`, 'verify'),
+      NODE_COMPILE_CACHE: join(dir, '.cache', 'verify', 'node-compile-cache'),
     });
   });
 
-  it('leaves the environment alone when turned off', () => {
-    const source = { ...INHERITED, TABANE_WORK_CACHE: '0' };
-    expect(localWorkerProcessEnv('codex', source)).toEqual(source);
-    expect(verificationProcessEnvironment(source)).toEqual({ PATH: '/usr/bin', TMPDIR: '/tmp' });
+  it('keeps TMPDIR on disk even with caches off', () => {
+    const source = { ...INHERITED, TABANE_WORK_CACHE: '0', TABANE_WORK_TMP_DIR: dir };
+    expect(localWorkerProcessEnv('codex', source)).not.toHaveProperty('TMPDIR');
+    const { TMPDIR } = verificationProcessEnvironment(source);
+    expect(TMPDIR).toBe(join(dir, `tabane-work-${process.getuid?.()}`, 'verify'));
+    expect(TMPDIR.split('/').some((part) => part.startsWith('.'))).toBe(false);
+    expect(statSync(TMPDIR).mode & 0o777).toBe(0o700);
   });
 });
 
 describe('pruneCache', () => {
   const now = Date.UTC(2027, 0, 1);
   function file(path: string, ageMs: number, bytes = 10): string {
-    const full = join(dir, path);
+    const full = resolve(dir, path);
     mkdirSync(dirname(full), { recursive: true });
     writeFileSync(full, Buffer.alloc(bytes));
     const time = new Date(now - ageMs);
     utimesSync(full, time, time);
     return full;
   }
-  const env = (extra: NodeJS.ProcessEnv = {}) => ({ TABANE_WORK_CACHE_DIR: dir, ...extra });
+  const env = (extra: NodeJS.ProcessEnv = {}) => ({ TABANE_WORK_CACHE_DIR: dir, TABANE_WORK_TMP_DIR: dir, ...extra });
+
+  it('includes verification scratch files in cache limits but leaves worker runs to sync', () => {
+    const { TMPDIR } = verificationProcessEnvironment(env());
+    const old = file(join(TMPDIR, 'tsx', 'old'), 9 * DAY_MS);
+    const live = file(join(dirname(TMPDIR), 'worker-tmp', 'run-abcdef', 'keep'), 9 * DAY_MS);
+    expect(pruneCache({ env: env(), now }).files).toBe(1);
+    expect(existsSync(old)).toBe(false);
+    expect(existsSync(live)).toBe(true);
+  });
 
   it('removes only files older than the age limit and the folders they leave empty', () => {
     const old = file('worker/node-compile-cache/v22/old', 8 * DAY_MS);

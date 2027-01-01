@@ -80,10 +80,12 @@ let db: WorkDb;
 
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'tabane-work-dispatch-'));
+  vi.stubEnv('TABANE_WORK_TMP_DIR', dir);
   db = new WorkDb(join(dir, 'work.db'));
 });
 
 afterEach(() => {
+  vi.unstubAllEnvs();
   db.close();
   rmSync(dir, { recursive: true, force: true });
 });
@@ -1228,7 +1230,14 @@ function prepareReviewFixture(author: WorkerName) {
 
 function fakePardev() {
   const originalEntry = process.argv[1];
-  process.argv[1] = fileURLToPath(new URL('../cli/bin.ts', import.meta.url));
+  const entry = join(dir, 'fixture-cli.mjs');
+  const cliUrl = new URL('../cli/bin.ts', import.meta.url);
+  writeFileSync(entry, [
+    `import ${JSON.stringify(new URL('../../test/temporary-child.mjs', import.meta.url).href)};`,
+    `process.argv[1] = ${JSON.stringify(fileURLToPath(cliUrl))};`,
+    `await import(${JSON.stringify(cliUrl.href)});`,
+  ].join('\n'));
+  process.argv[1] = entry;
   onTestFinished(() => { process.argv[1] = originalEntry!; });
   const cli = join(dir, 'agy');
   writeFileSync(cli, '#!/usr/bin/env bash\nprintf "%s\\n" "$@" > "$TEST_WORKER_ARGS"\n', { mode: 0o700 });
@@ -1330,7 +1339,7 @@ it.runIf(canPinDirectories())('removes the temporary folder when the external la
     orchestrator: 'test', pardevBin: failing, pardevHome: dir, stateDir: dir, now: NOW,
   });
   expect(started).toEqual([]);
-  expect(readdirSync(join(dir, 'tool-cache', 'worker-tmp'))).toEqual([]);
+  expect(readdirSync(join(dir, `tabane-work-${process.getuid?.()}`, 'worker-tmp'))).toEqual([]);
 });
 
 it.runIf(canPinDirectories())('reclaims an external review stuck running without a PID only after the launch grace period', () => {
@@ -1359,7 +1368,7 @@ it('starts an external Claude implementation inside the Bash sandbox', () => {
   const meta = join(dir, started!.pardevRun, started!.pardevTask);
   const temporary = readFileSync(join(meta, 'cache-env'), 'utf-8').split('|')[2]!;
   expect(readFileSync(join(meta, 'cache-env'), 'utf-8')).toBe(`unset|1|${temporary}`);
-  expect(temporary.startsWith(join(dir, 'tool-cache', 'worker-tmp', 'run-'))).toBe(true);
+  expect(temporary.startsWith(join(dir, `tabane-work-${process.getuid?.()}`, 'worker-tmp', 'run-'))).toBe(true);
   expect(existsSync(temporary)).toBe(true);
   const args = readFileSync(join(meta, 'claude-args'), 'utf-8').split(' ');
   expect(args).not.toContain('bypassPermissions');
@@ -1450,7 +1459,7 @@ it.each([
     expect(readFileSync(join(meta, 'yolo'), 'utf-8')).toBe('unset');
     const temporary = readFileSync(join(meta, 'cache-env'), 'utf-8').split('|')[2]!;
     expect(readFileSync(join(meta, 'cache-env'), 'utf-8')).toBe(`unset|1|${temporary}`);
-    expect(temporary.startsWith(join(dir, 'tool-cache', 'worker-tmp', 'run-'))).toBe(true);
+    expect(temporary.startsWith(join(dir, `tabane-work-${process.getuid?.()}`, 'worker-tmp', 'run-'))).toBe(true);
     expect(existsSync(temporary)).toBe(true);
     expect(readFileSync(join(meta, 'worker'), 'utf-8')).toBe(worker);
     expect(readFileSync(join(meta, 'base'), 'utf-8')).toBe('refs/remotes/origin/main');
