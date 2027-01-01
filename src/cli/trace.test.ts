@@ -151,6 +151,32 @@ it('batches by harness, counts affected runs and ranks recent tasks by errors', 
   expect((await cli('report')).out).toContain('## Trace（直近7日）');
 });
 
+it('counts first-attempt and retried review logs once each under the original task and round', async () => {
+  log('-tmp-r12-0-worktree-checkout-abc');
+  log('-tmp-r12-0-retry1-worktree-checkout-abc');
+  log('-tmp-r12-0-retry2-worktree-checkout-abc');
+  session('11', 'r12-1');
+  session('11', 'r12-1-retry1', 'first.jsonl');
+  session('11', 'r12-1-retry2', 'second.jsonl');
+  for (const bad of ['r12-0-retry0', 'r12-0-retry3', 'r12-0-retry', 'r12-0-retry12', 'r12-0-retry1x', 'r12-0-again1',
+    'r12-retry1', 't12-retry1', 'r12-0-retry1-retry2', 'r123-0-retry1', 'r99-0-retry1']) {
+    log('-tmp-' + bad + '-worktree-checkout-abc');
+    session('12', bad, bad + '.jsonl');
+  }
+  const data = JSON.parse((await cli('trace', '12', '--json')).out);
+  expect(readFileSync(binary + '.check', 'utf8')).toBe('--harness claude 3\n--harness codex 3\n');
+  expect(data.runs).toHaveLength(6);
+  expect(data.totals).toMatchObject({ runs: 6, events: 24, toolCalls: 12, toolErrors: 12, tokens: 204 });
+  const text = (await cli('trace', '12')).out;
+  expect(text.match(/レビュー 0/g)).toHaveLength(3);
+  expect(text.match(/レビュー 1/g)).toHaveLength(3);
+  const report = JSON.parse((await cli('report', '--json')).out).trace;
+  expect(report).toMatchObject({
+    byHarness: { claude: { runs: 4, toolErrors: 8, tokens: 136 }, codex: { runs: 4, toolErrors: 8, tokens: 136 } },
+    topTasks: [{ id: 12, toolErrors: 12 }, { id: 123, toolErrors: 4 }],
+  });
+});
+
 it('keeps the newest 50 across harnesses and warns about partial failures', async () => {
   const dir = '-t12-worktree-checkout';
   const old = log(dir, 'bad.jsonl');

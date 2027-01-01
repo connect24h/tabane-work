@@ -21,6 +21,10 @@ export interface TraceLog {
 
 const DAY = 86_400_000;
 const MAX_FILES = 50;
+// A failed review is relaunched as r<task>-<round>-retry<n>; keep in step with MAX_REVIEW_RETRIES in pardev-dispatch.ts.
+const ROLE = String.raw`(?:t(\d+)|r(\d+)-(\d+)(?:-retry[12])?)`;
+const CODEX_ROLE = new RegExp(String.raw`\/${ROLE}\/worktree-checkout`);
+const CLAUDE_ROLE = new RegExp(`-${ROLE}-worktree-checkout`);
 const meta = z.object({ type: z.literal('session_meta'), payload: z.object({ cwd: z.string() }) });
 
 function entries(dir: string) {
@@ -51,7 +55,7 @@ function firstLine(path: string, buffer: Buffer): string {
 
 function codexRole(path: string, buffer: Buffer) {
   const parsed = meta.safeParse(JSON.parse(firstLine(path, buffer)));
-  return parsed.success ? /\/(?:t(\d+)|r(\d+)-(\d+))\/worktree-checkout/.exec(parsed.data.payload.cwd) : null;
+  return parsed.success ? CODEX_ROLE.exec(parsed.data.payload.cwd) : null;
 }
 
 function matchTask(tasks: Map<number, TraceTask>, match: RegExpExecArray | null) {
@@ -93,7 +97,7 @@ function* findLogs(tasks: readonly TraceTask[], now: number, deadline: number): 
   for (const project of entries(root)) {
     if (performance.now() >= deadline) return;
     if (!project.isDirectory()) continue;
-    const role = matchTask(byId, /-(?:t(\d+)|r(\d+)-(\d+))-worktree-checkout/.exec(project.name));
+    const role = matchTask(byId, CLAUDE_ROLE.exec(project.name));
     if (!role) continue;
     for (const file of entries(join(root, project.name))) {
       if (performance.now() >= deadline) return;
