@@ -4,7 +4,10 @@ import { resolveExecutable } from './executable.ts';
 import { localWorkerArgs } from './local-runner.ts';
 import { createSiteClient, SiteRequestError, type AttemptResult } from './site-client.ts';
 import type { SiteProject, SiteRunConfig } from './site-config.ts';
-import { commitSiteChanges, pushSiteCommit, withSiteCheckout } from './site-git.ts';
+import {
+  checkoutTestedCommit, commitSiteChanges, forgetTestedCommit, pruneTestedCommits, pushSiteCommit, recordTestedCommit,
+  testedCommitState, withSiteCheckout, type TestedCommitState,
+} from './site-git.ts';
 import { runSiteProcess } from './site-process.ts';
 
 const HEARTBEAT_INTERVAL_MS = 30_000;
@@ -114,41 +117,177 @@ async function retryReport(context: RunContext, send: () => Promise<void>): Prom
   }
 }
 
+const PUSHED_SUMMARY = 'Site tests passed and the work branch was pushed.';
+
+function testedIdentity(config: SiteRunConfig, claim: SiteClaim) {
+  return {
+    siteId: config.siteId, taskId: claim.task.id, attemptId: claim.attempt.id, generation: claim.attempt.generation,
+  };
+}
+
+/** Waits out an unreachable remote, so a result never rests on a tip that could not be read. */
+async function testedState(context: RunContext, claim: SiteClaim, repoPath: string): Promise<TestedCommitState | null> {
+  const request = { ...testedIdentity(context.config, claim), repoPath };
+  let retryMs = INITIAL_RETRY_MS;
+  let state = await testedCommitState(request, context.signal);
+  while (state?.remote === 'unavailable') {
+    context.options.log?.('Could not check the site work branch. Retrying.');
+    await context.wait(retryMs, context.signal);
+    retryMs = Math.min(retryMs * 2, MAX_RETRY_MS);
+    state = await testedCommitState(request, context.signal);
+  }
+  return state;
+}
+
+/** Null when the recorded commit is not on the remote yet, or nothing is recorded. */
+function testedResult(state: TestedCommitState | null): AttemptResult | null {
+  if (state?.remote === 'matches') {
+    return { status: 'succeeded', branch: state.branch, commit: state.commit, summary: PUSHED_SUMMARY };
+  }
+  return state?.remote === 'differs' ? failed('The site work branch does not match the tested commit.') : null;
+}
+
+/**
+ * Decides a run that failed. Another run of the same attempt may have pushed its tested commit, or may still be
+ * pushing it. Null leaves the attempt to the next claim instead of reporting a failure over pushed work.
+ */
+async function failedResult(context: RunContext, work: AttemptWork, stage: Stage): Promise<AttemptResult | null> {
+  const summary = stage.failure ?? 'Site work failed.';
+  let state: TestedCommitState | null;
+  try {
+    const request = { ...testedIdentity(context.config, work.claim), repoPath: work.project.repoPath };
+    state = await testedCommitState(request, context.signal);
+  } catch {
+    context.signal.throwIfAborted();
+    return failed(summary);
+  }
+  if (state?.remote === 'matches') return testedResult(state);
+  // A recorded commit may be on a remote that could not be read. The next claim waits for the remote.
+  if (state?.remote === 'unavailable') return null;
+  // Another run recorded the commit during this run, so its push may not have arrived yet. The next claim
+  // starts from that record and pushes it itself, so a missing branch is deferred only once.
+  if (state?.remote === 'missing' && work.tested === null && !stage.ownRecord) return null;
+  return failed(summary);
+}
+
+/** Attempts other than the claimed one are over for this site, so their tested commits cannot be resumed. */
+async function pruneTested(context: RunContext, claim: SiteClaim): Promise<void> {
+  const { config, options, signal } = context;
+  for (const repoPath of new Set([...config.projects.values()].map((project) => project.repoPath))) {
+    try {
+      await pruneTestedCommits({ ...testedIdentity(config, claim), repoPath }, signal);
+    } catch {
+      signal.throwIfAborted();
+      options.log?.('Could not clean up a site checkout or temporary ref.');
+    }
+  }
+}
+
 async function performAttempt(context: RunContext, claim: SiteClaim): Promise<AttemptResult | null> {
-  const { config, client, options, signal } = context;
-  const project = config.projects.get(claim.task.projectId);
+  const project = context.config.projects.get(claim.task.projectId);
   if (!project) return failed('No repository configured for the site task project.');
-  const identity = { siteId: config.siteId, taskId: claim.task.id, attemptId: claim.attempt.id };
-  let failure: string | null = 'Could not prepare the site checkout.';
+  await pruneTested(context, claim);
+  let state: TestedCommitState | null;
+  try {
+    state = await testedState(context, claim, project.repoPath);
+  } catch {
+    // An interrupted lookup leaves the pushed outcome unknown until the next claim.
+    context.signal.throwIfAborted();
+    return failed('Could not prepare the site checkout.');
+  }
+  // A runner that stopped between the push and the result claims the same attempt again. Running the worker
+  // again would make a different commit on the same parent, which the remote branch rejects.
+  return testedResult(state)
+    ?? await workOnAttempt(context, { claim, project, tested: state?.remote === 'missing' ? state.commit : null });
+}
+
+interface AttemptWork {
+  readonly claim: SiteClaim;
+  readonly project: SiteProject;
+  /** Commit that an earlier run of this attempt tested and recorded but did not get onto the remote. */
+  readonly tested: string | null;
+}
+
+type Checkout = Parameters<Parameters<typeof withSiteCheckout>[1]>[0];
+interface Stage {
+  failure: string | null;
+  /** True from the point where a tested commit of this attempt may be on the remote. */
+  publishing: boolean;
+  /** True when this run made the record of the tested commit. */
+  ownRecord: boolean;
+}
+
+/** Returns the tested commit, or null when the central API no longer accepts this attempt. */
+async function testChanges(
+  context: RunContext, work: AttemptWork, checkout: Checkout, stage: Stage,
+): Promise<string | null> {
+  const { config, client, options, signal } = context;
+  const { claim, project } = work;
+  const job: SiteJob = { cwd: checkout.path, claim, worker: config.worker, testCommand: project.testCommand, signal };
+  stage.failure = 'Site worker failed.';
+  signal.throwIfAborted();
+  await (options.worker ?? runWorker)(job);
+  stage.failure = 'Site tests failed.';
+  signal.throwIfAborted();
+  await (options.tests ?? runTests)(job);
+  stage.failure = 'Could not commit site changes.';
+  const commit = await commitSiteChanges(checkout, claim.task.id, signal);
+  stage.failure = null;
+  const accepted = await retryReport(context, () =>
+    client.progress(claim.attempt, 'Tests passed. Preparing to push.', signal));
+  return accepted ? commit : null;
+}
+
+/** Pushes the commit on record for this attempt, which is another run's when that run recorded first. */
+async function publishTested(
+  context: RunContext, work: AttemptWork, checkout: Checkout, { commit, stage }: { commit: string; stage: Stage },
+): Promise<AttemptResult> {
+  const { signal } = context;
+  const identity = testedIdentity(context.config, work.claim);
+  const recorded = await recordTestedCommit(checkout, { ...identity, commit }, signal);
+  stage.ownRecord = recorded === commit && work.tested === null;
+  if (recorded !== commit) {
+    // The run that recorded first may have pushed already, so the remote decides before anything is pushed.
+    const result = testedResult(await testedState(context, work.claim, work.project.repoPath));
+    if (result) return result;
+  }
+  if (recorded !== commit || work.tested !== null) await checkoutTestedCommit(checkout, recorded, signal);
+  const branch = await pushSiteCommit(checkout, { ...identity, commit: recorded }, signal);
+  return { status: 'succeeded', branch, commit: recorded, summary: PUSHED_SUMMARY };
+}
+
+async function workOnAttempt(context: RunContext, work: AttemptWork): Promise<AttemptResult | null> {
+  const { config, options, signal } = context;
+  const { claim, project } = work;
+  const stage: Stage = { failure: 'Could not prepare the site checkout.', publishing: false, ownRecord: false };
   try {
     return await withSiteCheckout({
-      ...identity, repoPath: project.repoPath, projectId: claim.task.projectId, workDir: config.workDir, signal,
-      reviewedWork: claim.task.reviewedWork,
+      ...testedIdentity(config, claim), repoPath: project.repoPath, projectId: claim.task.projectId,
+      workDir: config.workDir, signal, reviewedWork: claim.task.reviewedWork,
       onCleanupFailure: () => options.log?.('Could not clean up a site checkout or temporary ref.'),
     }, async (checkout) => {
-      const job: SiteJob = {
-        cwd: checkout.path, claim, worker: config.worker, testCommand: project.testCommand, signal,
-      };
-      failure = 'Site worker failed.';
-      signal.throwIfAborted();
-      await (options.worker ?? runWorker)(job);
-      failure = 'Site tests failed.';
-      signal.throwIfAborted();
-      await (options.tests ?? runTests)(job);
-      failure = 'Could not commit site changes.';
-      const commit = await commitSiteChanges(checkout, claim.task.id, signal);
-      failure = null;
-      const accepted = await retryReport(context, () =>
-        client.progress(claim.attempt, 'Tests passed. Preparing to push.', signal));
-      if (!accepted) return null;
-      failure = 'Could not push the site work branch.';
-      const branch = await pushSiteCommit(checkout, { ...identity, commit }, signal);
-      return { status: 'succeeded', branch, commit, summary: 'Site tests passed and the work branch was pushed.' };
+      const commit = work.tested ?? await testChanges(context, work, checkout, stage);
+      if (commit === null) return null;
+      stage.failure = 'Could not push the site work branch.';
+      stage.publishing = true;
+      return await publishTested(context, work, checkout, { commit, stage });
     });
   } catch (error) {
+    if (signal.reason instanceof HeartbeatGraceExpired) {
+      // The remote may hold the tested commit, and it cannot be read after the deadline.
+      return stage.publishing ? null : failed('Site work stopped after a heartbeat outage.');
+    }
     signal.throwIfAborted();
-    if (failure === null) throw error;
-    return failed(failure);
+    if (stage.failure === null) throw error;
+    return await failedResult(context, work, stage);
+  }
+}
+
+async function forgetTested(context: RunContext, claim: SiteClaim): Promise<void> {
+  const project = context.config.projects.get(claim.task.projectId);
+  if (!project) return;
+  if (!await forgetTestedCommit({ ...testedIdentity(context.config, claim), repoPath: project.repoPath })) {
+    context.options.log?.('Could not clean up a site checkout or temporary ref.');
   }
 }
 
@@ -196,14 +335,18 @@ async function runAttempt(context: RunContext, { claim, lastHeartbeatAt }: Claim
   });
   try {
     const result = await performAttempt({ ...context, signal }, claim).catch((error: unknown) => {
-      if (error instanceof HeartbeatGraceExpired) return failed('Site work stopped after a heartbeat outage.');
+      // An interrupted lookup leaves the pushed outcome unknown until the next claim.
+      if (signal.reason instanceof HeartbeatGraceExpired) return null;
       throw error;
     });
     reportSignal.throwIfAborted();
     if (!result) return false;
     // A completed outcome can still be reported after the local work deadline.
-    if (!await retryReport({ ...context, signal: reportSignal }, () =>
-      client.result(claim.attempt, result, reportSignal))) return false;
+    const reported = await retryReport({ ...context, signal: reportSignal }, () =>
+      client.result(claim.attempt, result, reportSignal));
+    // The central API has answered for this attempt, so nothing is left to resume.
+    await forgetTested(context, claim);
+    if (!reported) return false;
     options.log?.(`Site task #${claim.task.id}: ${result.summary}`);
     return result.status === 'succeeded';
   } finally {

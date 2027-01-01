@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { existsSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { objectIdSchema, siteAttemptIdSchema, type SiteClaim } from '../store/site-attempts.ts';
@@ -77,7 +78,8 @@ async function addCheckout(request: CheckoutRequest, path: string): Promise<Chec
   const source = reviewedWork
     ? `refs/heads/${siteBranch({ ...reviewedWork, taskId: request.taskId })}`
     : `refs/heads/tw/base/${projectId}`;
-  const scratchRef = `refs/tabane-work/site-attempts/${attemptId}`;
+  // Unique per checkout, so runs of the same attempt neither reject nor delete each other's fetch.
+  const scratchRef = `refs/tabane-work/site-attempts/${attemptId}-${randomUUID()}`;
   await git(location, ['check-ref-format', source]);
   try {
     await git(location, ['fetch', '--no-tags', '--no-prune', '--no-auto-maintenance', '--no-recurse-submodules',
@@ -126,6 +128,121 @@ export async function withSiteCheckout<T>(
   }
 }
 
+interface TestedIdentity extends PushIdentity {
+  readonly generation: number;
+}
+
+const TESTED_REFS = 'refs/tabane-work/site-tested';
+
+/**
+ * Local ref that names the attempt and generation and points at the commit whose tests passed. The site ID
+ * keeps the records of site runners that share a repository apart.
+ */
+function testedRef(identity: TestedIdentity): string {
+  siteBranch(identity);
+  if (!Number.isSafeInteger(identity.generation) || identity.generation < 1) {
+    throw new Error('Invalid site attempt generation.');
+  }
+  return `${TESTED_REFS}/${identity.siteId}/${identity.attemptId}/${identity.generation}`;
+}
+
+async function pushDestination(location: GitLocation): Promise<string> {
+  const destinations = await git(location, ['remote', 'get-url', '--push', '--all', 'origin']);
+  if (!destinations || destinations.includes('\n')) throw new Error('Site origin must have one push destination.');
+  return destinations;
+}
+
+async function recordedCommit(location: GitLocation, ref: string): Promise<string | null> {
+  const recorded = (await git(location, ['for-each-ref', '--format=%(objectname) %(refname)', ref]))
+    .split('\n').find((line) => line.endsWith(` ${ref}`));
+  return recorded === undefined ? null : objectIdSchema.parse(recorded.slice(0, recorded.indexOf(' ')));
+}
+
+/**
+ * Recorded before the push, so a runner that stops right after it can tell its own commit on the remote.
+ * The first record of an attempt and generation stays. A second run of the same attempt gets that commit
+ * back instead of replacing it, because the first run may already have pushed it.
+ */
+export async function recordTestedCommit(
+  checkout: Checkout, request: TestedIdentity & { readonly commit: string }, signal: AbortSignal,
+): Promise<string> {
+  const location = { cwd: checkout.repoPath, signal };
+  const ref = testedRef(request);
+  const commit = objectIdSchema.parse(request.commit);
+  try {
+    // An empty old value makes Git create the ref only when it does not exist.
+    await git(location, ['update-ref', ref, commit, '']);
+    return commit;
+  } catch (error) {
+    signal.throwIfAborted();
+    const recorded = await recordedCommit(location, ref);
+    if (recorded === null) throw error;
+    return recorded;
+  }
+}
+
+/** Moves the checkout to a commit that a run of the same attempt tested and recorded. */
+export async function checkoutTestedCommit(checkout: Checkout, commit: string, signal: AbortSignal): Promise<void> {
+  const location = checkoutLocation(checkout, signal);
+  await git(location, ['symbolic-ref', '--quiet', 'HEAD'], 1);
+  await git(location, ['reset', '--hard', '--no-recurse-submodules', objectIdSchema.parse(commit)]);
+}
+
+export type TestedCommitState =
+  | { readonly remote: 'matches'; readonly branch: string; readonly commit: string }
+  | { readonly remote: 'missing'; readonly commit: string }
+  | { readonly remote: 'differs' | 'unavailable' };
+
+/** Null when this attempt and generation never got as far as recording a tested commit. */
+export async function testedCommitState(
+  request: TestedIdentity & { readonly repoPath: string }, signal: AbortSignal,
+): Promise<TestedCommitState | null> {
+  const location = { cwd: request.repoPath, signal };
+  const ref = testedRef(request);
+  const commit = await recordedCommit(location, ref);
+  if (commit === null) return null;
+  const branch = siteBranch(request);
+  // A missing or ambiguous push destination is a local setup problem that waiting does not fix.
+  const destination = await pushDestination(location);
+  let listed: string;
+  try {
+    listed = await git(location, ['ls-remote', '--refs', '--', destination, `refs/heads/${branch}`]);
+  } catch {
+    signal.throwIfAborted();
+    return { remote: 'unavailable' };
+  }
+  // ls-remote matches trailing path components, so keep only the exact branch.
+  const tip = listed.split('\n').find((line) => line.endsWith(`\trefs/heads/${branch}`))?.split('\t')[0];
+  if (tip === undefined) return { remote: 'missing', commit };
+  return tip === commit ? { remote: 'matches', branch, commit } : { remote: 'differs' };
+}
+
+/**
+ * Removes this site's records other than the claimed attempt and generation. An attempt that expired or was
+ * released is never claimed again, so its record would otherwise stay and keep its commit alive.
+ */
+export async function pruneTestedCommits(
+  request: TestedIdentity & { readonly repoPath: string }, signal: AbortSignal,
+): Promise<void> {
+  const location = { cwd: request.repoPath, signal };
+  const keep = testedRef(request);
+  const prefix = `${TESTED_REFS}/${request.siteId}/`;
+  const refs = (await git(location, ['for-each-ref', '--format=%(refname)', prefix])).split('\n');
+  for (const ref of refs) {
+    if (ref.startsWith(prefix) && ref !== keep) await git(location, ['update-ref', '-d', ref]);
+  }
+}
+
+/** Returns false when the record could not be removed. */
+export async function forgetTestedCommit(request: TestedIdentity & { readonly repoPath: string }): Promise<boolean> {
+  try {
+    await git({ cwd: request.repoPath, signal: new AbortController().signal }, ['update-ref', '-d', testedRef(request)]);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function checkoutLocation(checkout: Checkout, signal: AbortSignal): GitLocation {
   const current = openTrustedWorktree(checkout.repoPath, checkout.path);
   if (current.path !== checkout.path || current.gitDir !== checkout.gitDir || current.commonDir !== checkout.commonDir) {
@@ -150,8 +267,7 @@ export async function pushSiteCommit(
   const refspecs = [`HEAD:refs/heads/${branch}`];
   assertSitePushRefspec(request, refspecs);
   const location = checkoutLocation(checkout, signal);
-  const destinations = await git(location, ['remote', 'get-url', '--push', '--all', 'origin']);
-  if (!destinations || destinations.includes('\n')) throw new Error('Site origin must have one push destination.');
+  await pushDestination(location);
   if (await git(location, ['rev-parse', 'HEAD']) !== request.commit) throw new Error('Site checkout HEAD changed.');
   // Git reads the remote's mirror setting even when --no-mirror is supplied.
   await git(location, ['-c', 'remote.origin.mirror=false', 'push', '--no-follow-tags', '--recurse-submodules=no', '--no-push-option',
