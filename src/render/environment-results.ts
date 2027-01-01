@@ -97,7 +97,7 @@ function renderProjectMatrix(snapshots: readonly Snapshot[], local: string, loca
       return `<td>${project.done}${project.failed ? ` <span class="badge bad">${ja ? '失敗' : 'failed'} ${project.failed}</span>` : ''}</td>`;
     });
     const count = ordered.filter(({ results }) => results.projects.some((p) => p.id === id)).length;
-    return `<tr><th scope="row">${id}</th>${cells.join('')}<td>${count}</td></tr>`;
+    return `<tr><th scope="row">${escapeHtml(id)}</th>${cells.join('')}<td>${count}</td></tr>`;
   });
   return `<h3 id="env-matrix-heading">${ja ? 'プロジェクトと開発環境' : 'Projects and their environments'}</h3>
     <p>${ja
@@ -124,7 +124,7 @@ export function renderEnvironments(input: unknown, lang: Lang, stratumHref?: str
     const rows = results.projects
       .map(
         (p) =>
-          `<tr><th scope="row">${p.id}</th>${[
+          `<tr><th scope="row">${escapeHtml(p.id)}</th>${[
             p.done,
             p.failed,
             p.rejected,

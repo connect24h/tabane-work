@@ -543,7 +543,7 @@ function renderResults(input: BoardInput, t: BoardMessages): string {
       t.sharedAt(new Date(results.generatedAt).toISOString().slice(0, 16).replace('T', ' ')))}</span>`,
     choice: environmentLabel(env, results.displayName),
     rows: results.projects.map((p) => ({
-      id: p.id,
+      id: escapeHtml(p.id),
       counts: [p.done, p.failed, p.rejected, p.waiting.merge, p.waiting.proposals, p.waiting.attention],
     })),
   }));
