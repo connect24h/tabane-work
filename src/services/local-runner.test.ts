@@ -3,6 +3,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { devNull, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
+import { canPinDirectories } from './cache-dirs.ts';
 import { SAFE_GIT_ARGS } from './git-safety.ts';
 import { handleLocalWorker, localWorkerArgs, localWorkerEnv, startLocalWorker, withAgyPromptFile } from './local-runner.ts';
 
@@ -108,9 +109,12 @@ it('looks up provider CLIs only in absolute PATH directories', () => {
     writeFileSync(join(worktree, 'relative-bin', 'codex'), '#!/bin/sh\n/bin/cat >/dev/null\nprintf relative', { mode: 0o700 });
     writeFileSync(join(absoluteBin, 'codex'), '#!/bin/sh\n/bin/cat >/dev/null\nprintf absolute', { mode: 0o700 });
 
+    vi.stubEnv('TABANE_WORK_CACHE', '');
+    vi.stubEnv('TABANE_WORK_CACHE_DIR', join(dir, 'tool-cache'));
     vi.stubEnv('PATH', `:relative-bin:${absoluteBin}`);
     handleLocalWorker(['__tabane-work-run', dir]);
     expect(readFileSync(join(dir, 'result.md'), 'utf-8')).toBe('absolute');
+    expect(readdirSync(join(dir, 'tool-cache', 'worker-tmp'))).toHaveLength(canPinDirectories() ? 0 : 2);
 
     vi.stubEnv('PATH', ':relative-bin');
     handleLocalWorker(['__tabane-work-run', dir]);

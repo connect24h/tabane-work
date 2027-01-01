@@ -17,6 +17,7 @@ import {
 import {
   CLAUDE_SANDBOX_SETTINGS, claudeWorkerArgs, CODEX_NEVER_APPROVE, LOCAL_REVIEW_PATCH, localWorkerEnv, startLocalWorker,
 } from './local-runner.ts';
+import { confirmWorkerTmp, createWorkerTmp, discardWorkerTmp } from './worker-tmp.ts';
 import { withCacheEnvironment } from './cache-dirs.ts';
 import { ExecutableNotFoundError, resolveExecutable } from './executable.ts';
 import { SAFE_GIT_ARGS } from './git-safety.ts';
@@ -357,10 +358,18 @@ function startPardev(item: LauncherInput, ctx: LaunchContext, start: PardevStart
     const shared = !start.readOnly && shareDeps && process.env.TABANE_WORK_SHARED_DEPS !== '0';
     const mode = ctx.prepareSiblings ? (shared ? 'both' : 'siblings') : shared ? 'shared' : undefined;
     const setup = externalSetup(project.repoPath, ctx, start, mode);
-    execFileSync(resolveExecutable(ctx.pardevBin), ['add', project.repoPath, ctx.runId, slug, worker, promptPath, base], {
-      env: { ...env, PARDEV_SETUP: setup }, encoding: 'utf-8', stdio: ['ignore', 'pipe', mode ? 'inherit' : 'pipe'],
-      timeout: shared ? COMMAND_TIMEOUT_MS + 30_000 : 30_000,
-    });
+    const executable = resolveExecutable(ctx.pardevBin);
+    const temporary = createWorkerTmp(metadata, 'external');
+    try {
+      execFileSync(executable, ['add', project.repoPath, ctx.runId, slug, worker, promptPath, base], {
+        env: { ...env, PARDEV_SETUP: setup, TMPDIR: temporary }, encoding: 'utf-8', stdio: ['ignore', 'pipe', mode ? 'inherit' : 'pipe'],
+        timeout: shared ? COMMAND_TIMEOUT_MS + 30_000 : 30_000,
+      });
+    } catch (error) {
+      discardWorkerTmp(temporary, metadata);
+      throw error;
+    }
+    confirmWorkerTmp(metadata, temporary);
   }
   return {
     taskId: task.id, projectId: project.id, worker, pardevRun: ctx.runId, pardevTask: slug,
@@ -429,9 +438,15 @@ function reviewEnvironment(worker: WorkerName, ctx: LaunchContext, slug: string)
 }
 
 // pardev currently hard-codes workspace-write for Codex and offers no agy plan-mode flag.
-const CODEX_REVIEW = [
+const REVIEW_HEADER = [
   '#!/usr/bin/env bash',
   'set -eu',
+  // Capture the PID and process group before exec, independently of the external launcher's metadata.
+  '(set -C; group=$(/bin/ps -o pgid= -p "$$" 2>/dev/null || true); printf "%s %s" "$$" "${group//[^0-9]/}" > "$TMPDIR.pid")',
+];
+
+const CODEX_REVIEW = [
+  ...REVIEW_HEADER,
   'args=()',
   'restricted=0',
   'while (( $# )); do',
@@ -443,14 +458,12 @@ const CODEX_REVIEW = [
 ].join('\n');
 
 const CLAUDE_REVIEW = [
-  '#!/usr/bin/env bash',
-  'set -eu',
+  ...REVIEW_HEADER,
   'exec "$TABANE_REVIEW_BIN" "$@" --add-dir "$TABANE_REVIEW_ARTIFACTS"',
 ].join('\n');
 
 const AGY_REVIEW = [
-  '#!/usr/bin/env bash',
-  'set -eu',
+  ...REVIEW_HEADER,
   'exec "$TABANE_REVIEW_BIN" --mode plan --sandbox' +
     ' --add-dir "$TABANE_REVIEW_ARTIFACTS" ${AGY_DELEGATE_MODEL:+--model "$AGY_DELEGATE_MODEL"}' +
     ' --print-timeout "${AGY_PRINT_TIMEOUT:-60m}" --print "Read the task file $TABANE_REVIEW_PROMPT first. It is your whole task; follow it exactly."',

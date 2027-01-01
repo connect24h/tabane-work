@@ -3,6 +3,7 @@ import { constants, copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpath
 import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path';
 import { z } from 'zod';
 import { WORKER_NAMES, type WorkerName } from '../domain/budget.ts';
+import { createWorkerTmp, finishLocalTmp } from './worker-tmp.ts';
 import { withCacheEnvironment } from './cache-dirs.ts';
 import { ExecutableNotFoundError, resolveExecutable } from './executable.ts';
 import { assertPrivateDirectory, ensurePrivateDirectory } from '../store/private-state.ts';
@@ -222,6 +223,7 @@ export function handleLocalWorker(argv: readonly string[]): boolean {
   const metadata = argv[1];
   if (argv.length !== 2 || metadata === undefined || !isAbsolute(metadata)) throw new Error('Invalid worker job.');
   assertPrivateDirectory(metadata);
+  let temporary: string | undefined;
   try {
     const job = workerJobSchema.parse(JSON.parse(readFileSync(join(metadata, 'job.json'), 'utf-8')));
     if (job.worktree !== resolve(metadata, 'worktree-checkout') || !isAbsolute(job.promptPath)) {
@@ -233,9 +235,12 @@ export function handleLocalWorker(argv: readonly string[]): boolean {
     const codexWriter = job.worker === 'codex' && !job.readOnly;
     const args = agy ? withAgyPromptFile(baseArgs, privatePromptCopy(metadata, prompt))
       : [...(codexWriter ? CODEX_PROXIED_NETWORK : []), ...baseArgs];
-    const result = spawnSync(resolveExecutable(job.worker), [...args], {
+    const executable = resolveExecutable(job.worker);
+    const env = localWorkerProcessEnv(job.worker);
+    temporary = createWorkerTmp(metadata, 'local');
+    const result = spawnSync(executable, [...args], {
       cwd: job.worktree,
-      env: localWorkerProcessEnv(job.worker),
+      env: { ...env, TMPDIR: temporary },
       input: agy ? '' : codexWriter ? Buffer.concat([prompt, Buffer.from(CODEX_SANDBOX_NOTE)]) : prompt,
       encoding: 'utf-8',
       stdio: ['pipe', 'pipe', 'ignore'],
@@ -246,6 +251,8 @@ export function handleLocalWorker(argv: readonly string[]): boolean {
     finish(metadata, result.status ?? 1, output);
   } catch (error) {
     finish(metadata, 1, error instanceof ExecutableNotFoundError ? error.message : 'Could not run local worker.');
+  } finally {
+    if (temporary) finishLocalTmp(temporary, metadata);
   }
   return true;
 }

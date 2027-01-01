@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
 import { devNull, tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -11,6 +11,7 @@ import {
 } from '../domain/budget.ts';
 import { WorkDb } from '../store/work-db.ts';
 import { autoApproveProposals, executeDispatchPlan, expireStaleLaunches, planDispatch, parseProposalsFromOutput, parseReviewVerdict, syncRunningTasks } from './dispatcher.ts';
+import { canPinDirectories } from './cache-dirs.ts';
 import { SAFE_GIT_ARGS } from './git-safety.ts';
 
 import { listInbox } from './inbox.ts';
@@ -1279,6 +1280,68 @@ it.each(['auto', 'deny', 'approval'] as const)('gates external npm preparation o
   }
 });
 
+/** The fake launcher runs the reviewer in the test's own process group. Record an ended group of its own, as under pardev's setsid. */
+function endReviewer(temporary: string): void {
+  const ended = spawnSync('/bin/sh', ['-c', ':']).pid;
+  writeFileSync(temporary + '.pid', `${ended} ${ended}`);
+}
+
+function startStuckReview() {
+  const { task } = prepareReviewFixture('codex');
+  onTestFinished(() => { vi.unstubAllEnvs(); });
+  const { cli, fake } = fakePardev();
+  vi.stubEnv('PARDEV_CLAUDE', cli);
+  vi.stubEnv('PARDEV_AGY', cli);
+  vi.stubEnv('TABANE_WORK_CACHE_DIR', join(dir, 'tool-cache'));
+  vi.stubEnv('TABANE_WORK_CACHE', '');
+  const [review] = executeDispatchPlan(db, planDispatch(db, roomyBudget(), { now: NOW }), {
+    orchestrator: 'test', pardevBin: fake, pardevHome: dir, stateDir: dir, now: NOW,
+  });
+  const meta = join(dir, review!.pardevRun, review!.pardevTask);
+  const temporary = readFileSync(join(meta, 'cache-env'), 'utf-8').split('|')[2]!;
+  expect(readFileSync(temporary + '.pid', 'utf-8')).toMatch(/^[1-9]\d* [1-9]\d*$/);
+  writeFileSync(join(meta, 'state'), 'running');
+  endReviewer(temporary);
+  return { task, temporary };
+}
+
+it.runIf(canPinDirectories())('stops protecting a review without a PID once the task is closed by hand', () => {
+  const { task, temporary } = startStuckReview();
+  syncRunningTasks(db, { pardevHome: dir, now: NOW });
+  expect(existsSync(temporary)).toBe(true);
+  db.rejectTask(task.id, 'fixture', NOW);
+  expect(db.getTask(task.id)).toMatchObject({ status: 'rejected', reviewStatus: 'running' });
+  syncRunningTasks(db, { pardevHome: dir, now: NOW });
+  expect(db.getTask(task.id)).toMatchObject({ status: 'rejected', reviewStatus: 'running' });
+  expect(existsSync(temporary)).toBe(false);
+});
+
+it.runIf(canPinDirectories())('removes the temporary folder when the external launcher fails before starting a worker', () => {
+  prepareReviewFixture('codex');
+  onTestFinished(() => { vi.unstubAllEnvs(); });
+  const { cli } = fakePardev();
+  vi.stubEnv('PARDEV_CLAUDE', cli);
+  vi.stubEnv('PARDEV_AGY', cli);
+  vi.stubEnv('TABANE_WORK_CACHE_DIR', join(dir, 'tool-cache'));
+  vi.stubEnv('TABANE_WORK_CACHE', '');
+  const failing = join(dir, 'pardev-failing');
+  writeFileSync(failing, '#!/bin/sh\nexit 3\n', { mode: 0o700 });
+  const started = executeDispatchPlan(db, planDispatch(db, roomyBudget(), { now: NOW }), {
+    orchestrator: 'test', pardevBin: failing, pardevHome: dir, stateDir: dir, now: NOW,
+  });
+  expect(started).toEqual([]);
+  expect(readdirSync(join(dir, 'tool-cache', 'worker-tmp'))).toEqual([]);
+});
+
+it.runIf(canPinDirectories())('reclaims an external review stuck running without a PID only after the launch grace period', () => {
+  const { task, temporary } = startStuckReview();
+  syncRunningTasks(db, { pardevHome: dir, now: NOW });
+  expect(existsSync(temporary)).toBe(true);
+  syncRunningTasks(db, { pardevHome: dir, now: new Date(NOW.getTime() + 60_000) });
+  expect(db.getTask(task.id)?.reviewStatus).toBe('error');
+  expect(existsSync(temporary)).toBe(false);
+});
+
 it('starts an external Claude implementation inside the Bash sandbox', () => {
   prepareRepo();
   const task = addTask('demo', 'claude');
@@ -1294,7 +1357,10 @@ it('starts an external Claude implementation inside the Bash sandbox', () => {
     orchestrator: 'test', pardevBin: fake, pardevHome: dir, stateDir: dir, now: NOW,
   });
   const meta = join(dir, started!.pardevRun, started!.pardevTask);
-  expect(readFileSync(join(meta, 'cache-env'), 'utf-8')).toBe(`unset|1|${join(dir, 'tool-cache', 'worker')}`);
+  const temporary = readFileSync(join(meta, 'cache-env'), 'utf-8').split('|')[2]!;
+  expect(readFileSync(join(meta, 'cache-env'), 'utf-8')).toBe(`unset|1|${temporary}`);
+  expect(temporary.startsWith(join(dir, 'tool-cache', 'worker-tmp', 'run-'))).toBe(true);
+  expect(existsSync(temporary)).toBe(true);
   const args = readFileSync(join(meta, 'claude-args'), 'utf-8').split(' ');
   expect(args).not.toContain('bypassPermissions');
   expect(args).toEqual(expect.arrayContaining(['--restricted', '--setting-sources', 'user', 'acceptEdits']));
@@ -1382,7 +1448,10 @@ it.each([
     expect(recorded).toMatchObject({ reviewStatus: 'running', reviewWorker: worker, worktreePath: worktree });
     const meta = join(dir, recorded.reviewPardevRun!, recorded.reviewPardevTask!);
     expect(readFileSync(join(meta, 'yolo'), 'utf-8')).toBe('unset');
-    expect(readFileSync(join(meta, 'cache-env'), 'utf-8')).toBe(`unset|1|${join(dir, 'tool-cache', 'worker')}`);
+    const temporary = readFileSync(join(meta, 'cache-env'), 'utf-8').split('|')[2]!;
+    expect(readFileSync(join(meta, 'cache-env'), 'utf-8')).toBe(`unset|1|${temporary}`);
+    expect(temporary.startsWith(join(dir, 'tool-cache', 'worker-tmp', 'run-'))).toBe(true);
+    expect(existsSync(temporary)).toBe(true);
     expect(readFileSync(join(meta, 'worker'), 'utf-8')).toBe(worker);
     expect(readFileSync(join(meta, 'base'), 'utf-8')).toBe('refs/remotes/origin/main');
     const args = readFileSync(join(meta, 'args'), 'utf-8').split('\n');
@@ -1406,7 +1475,9 @@ it.each([
     writeFileSync(join(meta, 'exit'), '0');
     writeFileSync(join(meta, 'state'), 'done');
     writeFileSync(join(meta, 'result.md'), verdict('NEEDS_FIX'));
+    endReviewer(temporary);
     syncRunningTasks(db, { pardevHome: dir, now: NOW });
+    expect(existsSync(temporary)).toBe(!canPinDirectories());
     db.approveTask(task.id);
 
     const [rework] = executeDispatchPlan(db, planDispatch(db, roomyBudget(), { now: NOW }), options);

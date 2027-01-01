@@ -20,6 +20,7 @@ import {
   type WorkerName,
 } from '../domain/budget.ts';
 import type { WorkLimits } from '../config/local-config.ts';
+import { syncWorkerTmp } from './worker-tmp.ts';
 import { assertPrivateDirectory } from '../store/private-state.ts';
 import { activeImplementations, implementationKey, orderReadyTasks } from './allocation.ts';
 import type { ProjectRecord, TaskRecord, WorkDb } from '../store/work-db.ts';
@@ -442,13 +443,17 @@ export function syncRunningReviews(
   const home = checkoutRoot(options.pardevHome);
   if (existsSync(home)) assertPrivateDirectory(home);
   const results: SyncedTaskResult[] = [];
+  const startingReviews = new Set<string>();
   for (const task of db.listRunningReviews()) {
     if (!task.reviewPardevRun || !task.reviewPardevTask) continue;
     const metaDir = join(home, task.reviewPardevRun, task.reviewPardevTask);
     const meta = task.status === 'review' ? inspectRun(metaDir) : inspectClosedReview(metaDir);
     const result = syncReviewTask(db, task, { ...meta, now });
+    // Only a review that is still open can be about to start. After a manual decision the folder follows its processes.
+    if (task.status === 'review' && result?.reviewStatus === 'running' && !meta.hasValidPid) startingReviews.add(metaDir);
     if (result) results.push(result);
   }
+  syncWorkerTmp(home, startingReviews);
   return results;
 }
 

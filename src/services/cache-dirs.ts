@@ -1,4 +1,6 @@
-import { closeSync, constants, existsSync, lstatSync, openSync, readdirSync, rmdirSync, unlinkSync } from 'node:fs';
+import {
+  closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readdirSync, rmdirSync, unlinkSync, type BigIntStats,
+} from 'node:fs';
 import { homedir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
 import { ensurePrivateDirectory } from '../store/private-state.ts';
@@ -173,6 +175,29 @@ export function removeCacheFiles(dir: string, doomed: ReadonlyMap<string, number
     pinned.close();
   }
   return { files, bytes };
+}
+
+/**
+ * Removes `dir` and everything below it, reaching every entry through open descriptors. Returns false, leaving the
+ * rest for a later attempt, if folders cannot be pinned, `accept` rejects the opened folder or something is left.
+ */
+export function removeCacheTree(dir: string, accept: (stat: BigIntStats) => boolean): boolean {
+  if (!canPinDirectories()) return false;
+  let fd: number | undefined;
+  try {
+    fd = openSync(dir, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+    if (!accept(fstatSync(fd, { bigint: true }))) return false;
+    // The trailing dot reopens the pinned folder itself; the descriptor's own entry is a link and would be refused.
+    const pinned = `${FD_ROOT}/${fd}/.`;
+    removeCacheFiles(pinned, new Map(listCacheFiles(pinned).map((file) => [file.path, file.size])));
+    // Fails if anything is left, and on a link that took the folder's place.
+    rmdirSync(dir);
+    return true;
+  } catch {
+    return false;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
 }
 
 function limit(raw: string | undefined, fallback: number): number {

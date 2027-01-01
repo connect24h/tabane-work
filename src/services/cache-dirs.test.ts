@@ -3,7 +3,8 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-  cacheEnvironment, cachePaths, cacheRoot, canPinDirectories, listCacheFiles, pruneCache, removeCacheFiles, withCacheEnvironment,
+  cacheEnvironment, cachePaths, cacheRoot, canPinDirectories, listCacheFiles, pruneCache, removeCacheFiles, removeCacheTree,
+  withCacheEnvironment,
 } from './cache-dirs.ts';
 import { localWorkerProcessEnv } from './local-runner.ts';
 import { verificationProcessEnvironment } from './verification-environment.ts';
@@ -234,6 +235,20 @@ describe('pruneCache', () => {
     pruneCache({ env: env({ TABANE_WORK_CACHE_MAX_AGE_DAYS: '1' }), now });
     expect(existsSync(outside)).toBe(true);
     expect(existsSync(join(dir, 'outside', 'empty'))).toBe(true);
+  });
+
+  it.runIf(canPinDirectories())('removes a whole folder only when it is the expected one, and never through a link', () => {
+    const outside = file('outside/keep', 0);
+    file('worker/run/nested/deep/file', 0);
+    symlinkSync(join(dir, 'outside'), join(dir, 'worker', 'run', 'nested', 'link'));
+    symlinkSync(join(dir, 'worker', 'run'), join(dir, 'worker', 'alias'));
+
+    expect(removeCacheTree(join(dir, 'worker', 'run'), () => false)).toBe(false);
+    expect(removeCacheTree(join(dir, 'worker', 'alias'), () => true)).toBe(false);
+    expect(existsSync(join(dir, 'worker', 'run', 'nested', 'deep', 'file'))).toBe(true);
+    expect(removeCacheTree(join(dir, 'worker', 'run'), (stat) => stat.isDirectory())).toBe(true);
+    expect(existsSync(join(dir, 'worker', 'run'))).toBe(false);
+    expect(existsSync(outside)).toBe(true);
   });
 
   it('keeps applying the limits when one folder cannot be read', () => {
