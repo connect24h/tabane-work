@@ -138,8 +138,16 @@ export class SiteStore {
 
   remove(id: string): void {
     const siteId = siteIdSchema.parse(id);
-    const result = this.db.prepare('DELETE FROM sites WHERE id = ?').run(siteId);
-    if (result.changes === 0) throw new Error(`Site not found: ${siteId}`);
+    const result = this.db.prepare(`
+      DELETE FROM sites WHERE id = ? AND NOT EXISTS (
+        SELECT 1 FROM site_attempts WHERE site_id = sites.id AND status = 'running'
+      )
+    `).run(siteId);
+    if (result.changes !== 0) return;
+    if (!this.db.prepare('SELECT 1 FROM sites WHERE id = ?').get(siteId)) {
+      throw new Error(`Site not found: ${siteId}`);
+    }
+    throw new Error(`Site ${siteId} has running attempts. Run "site attempt release <attempt-id>" for each one first.`);
   }
 
   rotateToken(id: string, now: Date = new Date()): string {

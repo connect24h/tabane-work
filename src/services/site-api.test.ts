@@ -331,6 +331,29 @@ describe('site API over HTTP', () => {
     expect(db.siteAttempts.list()).toEqual(before);
   });
 
+  it('reports a missing site even when another site has a running attempt', async () => {
+    task();
+    await claim();
+    expect(() => db.sites.remove('missing')).toThrow('Site not found: missing');
+  });
+
+  it('requires release before removal so a reused site ID cannot resume another project’s task', async () => {
+    project('other');
+    const original = task();
+    const { attempt } = await claim();
+
+    expect(() => db.sites.remove(a.id)).toThrow(/site attempt release/);
+    expect(db.sites.get(a.id)?.projects).toEqual(['demo']);
+    expect((await claim()).attempt.id).toBe(attempt.id);
+
+    db.siteAttempts.release(attempt.id, NOW);
+    db.sites.remove(a.id);
+    const replacement = site(a.id, ['other']);
+    await heartbeat(replacement);
+    expect((await post('/v1/claim', {}, replacement)).status).toBe(204);
+    expect((await claim(b)).task.id).toBe(original.id);
+  });
+
   it('enforces configured projects, concurrency, priority and id order', async () => {
     project('paused', { enabled: false });
     project('unlisted');
