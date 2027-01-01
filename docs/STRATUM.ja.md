@@ -1,6 +1,6 @@
 # Stratum の画面を使う
 
-**tabane-stratum** は Claude Code と Codex のセッションを集計し、ブラウザで開ける HTML を作ります。
+**tabane-stratum** は Claude Code と Codex のセッションを集計し、ブラウザーで開ける HTML を作ります。
 公式のデスクトップアプリは不要です。
 タスクは登録した環境で実行し、ほかの環境とは集計結果だけを共有できます。
 
@@ -10,7 +10,6 @@
 
 空の作業ディレクトリで実行します。
 Git、Node.js 22.13 以上（23 系は 23.4 以上）、npm、pnpm 10、Rust の安定版、Cargo、C コンパイラを用意してください。
-非公開のリポジトリを取得するには、読み取り権限のある GitHub アカウントでの認証が必要です。
 
 ```bash
 git clone -b main https://github.com/connect24h/tabane.git
@@ -27,7 +26,7 @@ stratum-trace --harness codex ../stratum-trace/tests/fixtures/codex/rollout-main
 
 別々のディレクトリに置いている場合は `--all` の代わりに `--with-tabane DIR --with-stratum DIR` を指定します。
 既存の独自ランチャーがある場合は上書きを避けるために停止します。
-その場合は `PREFIX="$HOME/.local/tabane-tools" ./scripts/install.sh --all` で別の場所に導入し、その配下の `bin` を PATH の先頭に追加してください。
+その場合は `PREFIX="$HOME/.local/tabane-tools" ./scripts/install.sh --all` で別の場所に導入し、その配下の `bin` を `PATH` の先頭に追加してください。
 既存設定は保持します。
 インストールだけでは送信、定期実行、Web 公開を開始しません。
 
@@ -46,8 +45,8 @@ tabane-work project list
 tabane-stratum -o stratum.html > report.json
 ```
 
-ブラウザで `stratum.html` を開き、番号かタイトルで検索します。
-例えば `#12` でタスク番号を完全一致で検索できます。
+ブラウザーで `stratum.html` を開き、番号かタイトルで検索します。
+たとえば `#12` でタスク番号を完全一致で検索できます。
 タスクを選ぶと作業概要、実装とレビューの実行履歴、トークン数、ツールエラーを確認できます。
 直近7日間に更新されたタスクが対象です。
 1タスクにつき新しいログを50件まで読み、集計は30秒で打ち切ります。
@@ -113,7 +112,6 @@ tabane-work の設定の `boardLinks` には `{"label":"tabane","href":"./index.
 文字列の自動除外だけで機密情報をすべて取り除くことはできません。
 HTML、CSV、復号した JSON、秘密鍵、タスク DB は台帳やソースコードのリポジトリに置かないでください。
 Web 配信する場合は認証を有効にしてください。
-
 
 ## 画面例
 

@@ -25,8 +25,8 @@ const MESSAGES: Record<Lang, GoalMessages> = {
     },
   },
   ja: {
-    goalsHeading: '目的',
-    goalHeaders: ['プロジェクト', '目的', '指標', '進み具合', '結び付いたタスク', '期限'],
+    goalsHeading: '目標',
+    goalHeaders: ['プロジェクト', '目標', '指標', '進み具合', '関連タスク', '期限'],
     allocationHeading: '配分（直近7日の着手）',
     allocationHeaders: ['プロジェクト', '機能', '保守', '費用削減'],
     due: (date, days) => `${date}（${days > 0 ? `あと${days}日` : days < 0 ? `${-days}日超過` : '今日'}）`,

@@ -11,7 +11,7 @@ const {
 const keyOf = (r) => (r.env ?? local) + ':' + r.taskId;
 const localId = (key) => (key.split(':')[0] === local ? key.split(':')[1] : undefined);
 const title = (key) =>
-  localId(key) ? taskInfo[localId(key)]?.title || 'タイトル未登録' : '他の環境から共有された集計';
+  localId(key) ? taskInfo[localId(key)]?.title || 'タイトル未登録' : 'ほかの環境から共有された集計';
 const label = (key) => key.replace(':', ' #');
 for (const source of sources) {
   $('env').add(new Option(source.env + ' · ' + date(source.until), source.env));
@@ -101,7 +101,7 @@ function graph(rs) {
 function compare(rs) {
   $('count').textContent = fmt(rs.length) + ' セッション';
   $('compare').innerHTML =
-    '<table><thead><tr><th>対象</th><th>実行</th><th>ツール呼出</th><th>エラー</th><th>トークン</th></tr></thead><tbody>' +
+    '<table><thead><tr><th>対象</th><th>実行</th><th>ツール呼び出し</th><th>エラー</th><th>トークン</th></tr></thead><tbody>' +
     ['claude', 'codex', 'all']
       .map((h) => {
         const g = rs.filter((r) => h === 'all' || r.harness === h);

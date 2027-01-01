@@ -2,7 +2,7 @@
 
 ![Session analysis with synthetic data from three environments](images/stratum.ja.png)
 
-Use Bash, Git, Node.js 22.13+ (23.4+ on Node 23), npm, pnpm 10, stable Rust, Cargo and a C compiler. Clone the three trusted repositories under one parent. Access to private repositories requires GitHub credentials.
+Use Bash, Git, Node.js 22.13+ (23.4+ on Node 23), npm, pnpm 10, stable Rust, Cargo and a C compiler. Clone the three trusted repositories under one parent.
 
 ```bash
 git clone -b main https://github.com/connect24h/tabane.git
@@ -28,7 +28,6 @@ Follow the [private ledger guide](https://github.com/connect24h/tabane/blob/main
 - Add links to ./work.html and ./stratum.html under tabane's dashboard.links. Add ./index.html and ./stratum.html under tabane-work's boardLinks using objects such as `{"label":"Stratum","href":"./stratum.html"}`.
 
 Use the environment controls to switch between all writers and one writer. Remote task numbers are scoped to their environment and have no action controls. An environment sending counts alone appears on the board but has no trace option. Keep plaintext JSON, CSV, HTML and task databases outside Git. Protect all three pages with authentication. Local descriptions can contain sensitive information even after filtering.
-
 
 ## Task and mobile views
 
