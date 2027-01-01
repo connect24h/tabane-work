@@ -8,6 +8,13 @@ tabane-work は、開発環境ごとにタスクを管理し、Claude、Codex、
 
 ![架空の開発環境での残量とタスクの進み具合](docs/images/board.ja.png)
 
+## タスクの実行履歴を調べる
+
+[一括導入の手順](docs/STRATUM.ja.md)に沿って3つのツールを導入すると、環境やエージェントを切り替えて、タスクごとの所要時間とツールエラーを確認できます。
+次の画面は架空のデータを使用しています。
+
+![Stratum の実行履歴](docs/images/stratum.ja.png)
+
 ## 複数の環境の実績をまとめて見る
 
 ```mermaid
@@ -35,6 +42,8 @@ tabane-work results --json --counts-only | tabane work-results publish
 Linux で件数の共有を毎時実行する場合だけ、ユニット導入後に `systemctl --user enable --now tabane-work-results.timer` を実行します。
 
 ## インストール
+
+[Stratum の一括導入と複数環境の設定](docs/STRATUM.ja.md)では、タスクごとの実行履歴をブラウザで確認する手順を説明します。
 
 Linux または macOS で Git、pnpm 10、npm、Node.js を用意します。
 `node:sqlite` をフラグなしで使える Node.js が必要です。

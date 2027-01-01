@@ -8,14 +8,21 @@
     "node": "^22.13.0 || >=23.4.0"
   },
   "bin": {
-    "tabane-work": "dist/tabane-work.mjs"
+    "tabane-work": "dist/tabane-work.mjs",
+    "tabane-stratum": "dist/tabane-stratum.mjs",
+    "tabane-stratum-sync": "scripts/stratum-sync.sh"
   },
   "files": [
     "dist/tabane-work.mjs",
+    "dist/tabane-stratum.mjs",
+    "dist/page.html",
+    "dist/style.css",
+    "dist/viewer.js",
     "examples/",
     "docs/",
     "AGENTS.md",
     "scripts/install.sh",
+    "scripts/stratum-sync.sh",
     "README.md",
     "README.ja.md",
     "CONTRIBUTING.md",

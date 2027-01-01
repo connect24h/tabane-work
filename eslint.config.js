@@ -5,6 +5,7 @@ import tseslint from 'typescript-eslint';
 export default tseslint.config(
   { ignores: ['dist/**', 'node_modules/**', 'coverage/**'] },
   js.configs.recommended,
+  { files: ['scripts/trace-explorer/viewer.js'], languageOptions: { globals: globals.browser } },
   ...tseslint.configs.recommended,
   {
     languageOptions: {

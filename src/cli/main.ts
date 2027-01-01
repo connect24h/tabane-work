@@ -792,10 +792,22 @@ function handleReport(args: readonly string[], rt: CliRuntime): number {
   return 0;
 }
 
+function environmentResults(path: string | undefined): unknown {
+  if (!path) return undefined;
+  const info = statSync(path);
+  if (!info.isFile() || info.size > 32 * 1024 * 1024) throw new Error('Expected a work-results export up to 32 MiB');
+  try {
+    return JSON.parse(readFileSync(path, 'utf8'));
+  } catch {
+    throw new Error('Cannot read work-results export');
+  }
+}
+
 function writeBoard(db: WorkDb, cfg: LocalConfig, rt: CliRuntime, output: string): void {
   const { now, budget } = readBudget(cfg, rt);
   const secret = cfg.boardMode === 'actions' && cfg.boardActions ? loadBoardActionsSecret(defaultStateDir()) : null;
   const html = renderWorkBoard({
+    environments: environmentResults(process.env.TABANE_WORK_ENVIRONMENTS),
     budget,
     projects: db.listProjects(),
     tasks: db.listTasks(),
