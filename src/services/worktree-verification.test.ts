@@ -157,6 +157,22 @@ describe('verifyWorktree', () => {
     );
   });
 
+  it('keeps words that match a short pass-through value and still redacts a long value in the same run', () => {
+    vi.stubEnv('NODE_ENV', 'test');
+    vi.stubEnv('FORCE_COLOR', '1');
+    vi.stubEnv('FIXTURE_SEVEN', 'seven77');
+    vi.stubEnv('FIXTURE_EIGHT', 'eight888');
+    vi.stubEnv('FIXTURE_LONG', 'fixture-long-value');
+    vi.stubEnv('TABANE_WORK_VERIFY_ENV_PASSTHROUGH', 'NODE_ENV,FORCE_COLOR,FIXTURE_SEVEN,FIXTURE_EIGHT,FIXTURE_LONG');
+
+    const result = verify(
+      'printf "1 tests failed in $NODE_ENV\\n%s\\n%s\\n%s\\ndone\\n" "$FIXTURE_SEVEN" "$FIXTURE_EIGHT" "$FIXTURE_LONG"; exit 1',
+    );
+
+    expect(result.output).toBe('Configured verification\n1 tests failed in test\nseven77\n[redacted]\n[redacted]\ndone');
+    expect(result.summary).toBe(`${prefix}1 tests failed in test | [redacted] | [redacted] | done`);
+  });
+
   it.each([
     ['https credentials', 'fetch https://fixture-user:fixture-pass@example.invalid/path',
       'fetch https://[redacted]@example.invalid/path'],

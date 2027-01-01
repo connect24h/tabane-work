@@ -20,6 +20,8 @@ const INSTALLERS = [
 const OUTPUT_TAIL_CHARS = 4000;
 const SUMMARY_CHARS = 600;
 const FAILURE_LINE = /fail|✗|×|not ok|error TS/i;
+// Shorter pass-through values such as NODE_ENV=test also occur as ordinary words, so replacing them would garble the output.
+const MIN_REDACTED_VALUE_CHARS = 8;
 
 interface VerificationResult {
   readonly passed: boolean;
@@ -144,7 +146,8 @@ function readOutputTail(fd: number, env: NodeJS.ProcessEnv): string {
 }
 
 function redactOutput(output: string, env: NodeJS.ProcessEnv): string {
-  const values = Object.entries(env).flatMap(([name, value]) => !isBasicEnvironmentName(name) && value ? [value] : []);
+  const values = Object.entries(env).flatMap(([name, value]) =>
+    !isBasicEnvironmentName(name) && value && value.length >= MIN_REDACTED_VALUE_CHARS ? [value] : []);
   for (const value of values.sort((a, b) => b.length - a.length)) output = output.replaceAll(value, '[redacted]');
   return output
     .replace(/(\bhttps?:\/\/)[^\s/@]+@/gi, '$1[redacted]@')
