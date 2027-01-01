@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_AUTONOMY } from '../domain/autonomy.ts';
 import { WorkDb } from '../store/work-db.ts';
 import { handleSiteSync } from '../cli/site-sync-cli.ts';
+import { planCleanup, runCleanup } from './cleanup.ts';
 import { SAFE_GIT_ARGS } from './git-safety.ts';
 import { createSiteApiServer } from './site-api.ts';
 import { withSiteCheckout } from './site-git.ts';
@@ -32,6 +33,7 @@ function remoteRef(ref: string): string {
 
 beforeEach(() => {
   dir = realpathSync(mkdtempSync(join(tmpdir(), 'tabane-work-site-sync-')));
+  vi.stubEnv('TABANE_WORK_STATE_DIR', dir);
   origin = join(dir, 'origin.git');
   repo = join(dir, 'repo');
   execFileSync('git', ['init', '-q', '--bare', '-b', 'main', origin]);
@@ -50,6 +52,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.unstubAllEnvs();
   db.close();
   rmSync(dir, { recursive: true, force: true });
 });
@@ -88,7 +91,7 @@ function report(claim: ReturnType<typeof claimTask>, result: { status: 'succeede
   expect(reply.kind).toBe('ok');
 }
 
-const sync = (connection = db) => syncSites(connection, { checkoutRoot: join(dir, 'checkouts'), now: NOW });
+const sync = (connection = db) => syncSites(connection, { checkoutRoot: join(dir, 'site-checkouts'), now: NOW });
 
 /** Runs one site pass through the API; the worker appends a line to the file the first attempt added. */
 async function runSiteRework(): Promise<void> {
@@ -234,7 +237,7 @@ describe('site sync', () => {
     });
   });
 
-  it('reviews the original addition and the site-only fix together in one commit', async () => {
+  it('reviews both changes in one commit and cleans up only the replaced site checkout', async () => {
     db.setProjectSiteOnly('demo', true, NOW);
     const claim = claimTask();
     const id = claim.task.id;
@@ -246,6 +249,8 @@ describe('site sync', () => {
     db.proposeTaskRework(id, { reviewNotes: 'Extend the new file' }, NOW);
     db.approveTask(id, NOW);
 
+    const previous = db.getTask(id)!.worktreePath!;
+    expect(planCleanup(db)).toEqual([]);
     await runSiteRework();
 
     expect(sync()).toMatchObject({ harvested: [{ taskId: id, outcome: 'review' }], errors: [] });
@@ -253,6 +258,17 @@ describe('site sync', () => {
     expect(task).toMatchObject({ status: 'review', reviewStatus: 'pending', baseCommit: base });
     expect(git(task.worktreePath!, 'rev-parse', 'HEAD^@')).toBe(base);
     expect(readFileSync(join(task.worktreePath!, 'added'), 'utf8')).toBe('first\nsecond\n');
+    const plan = planCleanup(db);
+    expect(plan).toMatchObject([{ taskId: id, worktree: previous, branch: null, removeWorktree: true }]);
+    writeFileSync(join(previous, 'notes'), 'keep');
+    expect(runCleanup(db, plan)).toMatchObject([{ result: 'skipped' }]);
+    expect(planCleanup(db)).toMatchObject([{ worktree: previous, removeWorktree: false }]);
+    rmSync(join(previous, 'notes'));
+    expect(runCleanup(db, planCleanup(db))).toMatchObject([{ result: 'removed' }]);
+    expect(existsSync(previous)).toBe(false);
+    expect(db.getTask(id)?.worktreePath).toBe(task.worktreePath);
+    expect(existsSync(task.worktreePath!)).toBe(true);
+    expect(planCleanup(db)).toEqual([]);
   });
 
   it('keeps the reviewed branch when a site-only rework fails so an approved retry restores the change', async () => {
@@ -274,7 +290,12 @@ describe('site sync', () => {
     const failedSync = sync();
     expect(failedSync).toMatchObject({ harvested: [{ taskId: id, outcome: 'failed' }], errors: [] });
     expect(failedSync.deleted).toEqual([`tw/lab/${id}-${failed.claim.attempt.id}`]);
-    expect(db.getTask(id)).toMatchObject({ status: 'failed', reviewRounds: 1 });
+    expect(db.getTask(id)).toMatchObject({ status: 'failed', reviewRounds: 1, worktreePath: null });
+    const previous = join(dir, 'site-checkouts', claim.attempt.id);
+    const plan = planCleanup(db);
+    expect(plan).toMatchObject([{ taskId: id, worktree: previous, removeWorktree: true }]);
+    expect(runCleanup(db, plan)).toMatchObject([{ result: 'removed' }]);
+    expect(existsSync(previous)).toBe(false);
     expect(remoteRef(`refs/heads/${claim.branch}`)).toBe(commit);
     expect(sync().deleted).toEqual([]);
 
@@ -292,6 +313,30 @@ describe('site sync', () => {
     expect(deleted).toHaveLength(2);
     expect(deleted).toContain(claim.branch);
     expect(remoteRef(`refs/heads/${claim.branch}`)).toBe('');
+  });
+
+  it('rechecks site checkout references from other tasks before removal', () => {
+    const id = reportedChange();
+    expect(sync().harvested).toEqual([{ taskId: id, outcome: 'review' }]);
+    const previous = db.getTask(id)!.worktreePath!;
+    db.rejectTask(id, 'Finished', NOW);
+    expect(planCleanup(db)).toMatchObject([{ worktree: previous, removeWorktree: true }]);
+    db.clearTaskWorktree(id, previous);
+    const plan = planCleanup(db);
+    expect(plan).toMatchObject([{ worktree: previous, removeWorktree: true }]);
+
+    const alias = join(dir, 'active');
+    symlinkSync(previous, alias);
+    const other = db.createTask({
+      projectId: 'demo', title: 'Other work', description: '', kind: 'implement', category: 'bugfix',
+      risk: 'low', priority: 50, proposed: false, createdBy: 'user',
+    }, NOW);
+    db.markTaskRunning(other.id, {
+      worker: 'codex', orchestrator: 'test', pardevRun: 'run', pardevTask: 't2', branch: 'work', worktreePath: alias,
+    }, NOW);
+    expect(planCleanup(db)).toEqual([]);
+    expect(runCleanup(db, plan)).toMatchObject([{ result: 'skipped' }]);
+    expect(existsSync(previous)).toBe(true);
   });
 
   it('fails the task for a failed result without fetching anything', () => {
@@ -361,7 +406,7 @@ describe('site sync', () => {
   it('does not run the project tests on site work, reuses a leftover checkout and marks empty work done', () => {
     db.upsertProject({ ...db.getProject('demo')!, testCommand: 'touch ran-on-vps; exit 1' }, NOW);
     const changed = claimTask();
-    mkdirSync(join(dir, 'checkouts', changed.attempt.id), { recursive: true });
+    mkdirSync(join(dir, 'site-checkouts', changed.attempt.id), { recursive: true });
     report(changed, { status: 'succeeded', branch: changed.branch, commit: sitePush(changed.branch) });
     expect(sync().harvested).toEqual([{ taskId: changed.task.id, outcome: 'review' }]);
     expect(existsSync(join(db.getTask(changed.task.id)!.worktreePath!, 'ran-on-vps'))).toBe(false);
@@ -388,6 +433,6 @@ describe('site sync', () => {
     expect(result.harvested).toEqual([]);
     expect(result.errors).toEqual([`task #${claim.task.id}: could not fetch the site work branch`]);
     expect(db.getTask(claim.task.id)?.status).toBe('running');
-    expect(existsSync(join(dir, 'checkouts'))).toBe(false);
+    expect(existsSync(join(dir, 'site-checkouts'))).toBe(false);
   });
 });

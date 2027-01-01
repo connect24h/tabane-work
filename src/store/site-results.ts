@@ -78,6 +78,17 @@ export class SiteResultStore {
     return new Set(rows.map((row) => z.number().int().parse(row.taskId)));
   }
 
+  /** Only successful harvests created a checkout, even if the task now records a different path. */
+  harvestedCheckouts(attemptId: string | null = null): readonly { taskId: number; attemptId: string }[] {
+    const rows = this.db.prepare(`
+      SELECT task_id AS taskId, attempt_id AS attemptId FROM site_harvests
+      WHERE outcome IN ('review', 'done') AND (? IS NULL OR attempt_id = ?)
+      ORDER BY task_id, attempt_id
+    `).all(attemptId, attemptId);
+    const checkout = pendingRowSchema.pick({ taskId: true, attemptId: true });
+    return rows.map((row) => checkout.parse(row));
+  }
+
   /** Applies a result under the write lock; false when the attempt was already applied or released. */
   apply(pending: PendingSiteResult, harvest: SiteHarvest, now: Date): boolean {
     const at = now.toISOString();

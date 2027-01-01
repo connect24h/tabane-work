@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, realpathSync } from 'node:fs';
+import { existsSync, lstatSync, readdirSync, realpathSync } from 'node:fs';
 import { basename, join, resolve, sep } from 'node:path';
 import { z } from 'zod';
 import { defaultStateDir } from '../config/local-config.ts';
@@ -25,6 +25,8 @@ interface RunRef {
   readonly slug: string;
 }
 
+type Superseded = RunRef | { readonly attemptId: string };
+
 export interface CleanupItem {
   readonly taskId: number;
   readonly kind: 'implementation' | 'review';
@@ -37,7 +39,7 @@ export interface CleanupItem {
   /** Where the runner keeps the state and PID of the task's implementation run; an external runner keeps them away from the checkout. */
   readonly metadataDir?: string;
   /** Set for a checkout of an earlier run that a retry or a new review replaced. */
-  readonly superseded?: RunRef;
+  readonly superseded?: Superseded;
   /** Why something is kept. */
   readonly reason?: string;
 }
@@ -63,7 +65,7 @@ interface Candidate {
   readonly kind: CleanupItem['kind'];
   readonly worktree: string;
   readonly branch: string | null;
-  readonly superseded?: RunRef;
+  readonly superseded?: Superseded;
 }
 
 function checkoutHasChanges(tree: TrustedWorktree, kind: CleanupItem['kind']): boolean {
@@ -83,7 +85,8 @@ export function planCleanup(db: WorkDb, options: CleanupOptions = {}): readonly 
 
 function candidates(db: WorkDb, home: string): readonly Candidate[] {
   const found: Candidate[] = [];
-  for (const task of db.listTasks().toSorted((a, b) => a.id - b.id)) {
+  const tasks = db.listTasks().toSorted((a, b) => a.id - b.id);
+  for (const task of tasks) {
     const project = db.getProject(task.projectId);
     if (!project || !FINISHED_STATUSES.has(task.status)) continue;
     // A failed rework restores its checkout when approved again, so keep it.
@@ -93,7 +96,32 @@ function candidates(db: WorkDb, home: string): readonly Candidate[] {
     const review = reviewCandidate(db, { task, project }, home);
     if (review) found.push(review);
   }
-  return [...found.filter(({ worktree }) => existsSync(worktree)), ...supersededCandidates(db, home)];
+  return [
+    ...found.filter(({ worktree }) => existsSync(worktree)),
+    ...supersededCandidates(db, home),
+    ...siteCandidates(db, tasks),
+  ];
+}
+
+/** Site sync creates one checkout per successful attempt. A failed retry can leave the task with no path. */
+function siteCandidates(db: WorkDb, tasks: readonly TaskRecord[], attemptId?: string): readonly Candidate[] {
+  const root = join(defaultStateDir(), 'site-checkouts');
+  if (!existsSync(root)) return [];
+  const byId = new Map(tasks.map((task) => [task.id, task]));
+  const current = new Set(tasks.flatMap(({ worktreePath }) =>
+    worktreePath && existsSync(worktreePath) ? [realpathSync(worktreePath)] : []));
+  const found: Candidate[] = [];
+  for (const harvest of db.siteResults.harvestedCheckouts(attemptId)) {
+    const path = join(root, harvest.attemptId);
+    if (!lstatSync(path, { throwIfNoEntry: false })?.isDirectory()) continue;
+    const worktree = realpathSync(path);
+    if (current.has(worktree)) continue;
+    const task = byId.get(harvest.taskId);
+    const project = task && db.getProject(task.projectId);
+    if (!task || !project) continue;
+    found.push({ task, project, kind: 'implementation', worktree, branch: null, superseded: { attemptId: harvest.attemptId } });
+  }
+  return found;
 }
 
 /** Checkouts of earlier runs. A task records only its latest run, so nothing else would ever remove these. */
@@ -237,6 +265,7 @@ function errorMessage(error: unknown): string {
 }
 
 function archiveName(task: TaskRecord, { kind, superseded }: CleanupItem): string {
+  if (superseded && 'attemptId' in superseded) return `site-${superseded.attemptId}`;
   const run = superseded?.run ?? (kind === 'review' ? task.reviewPardevRun : task.pardevRun);
   const slug = superseded?.slug ?? (kind === 'review' ? task.reviewPardevTask : task.pardevTask);
   const safe = (value: string) => value.replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 100);
@@ -257,7 +286,12 @@ export function runCleanup(db: WorkDb, items: readonly CleanupItem[]): readonly 
       const task = db.getTask(item.taskId);
       const project = task && db.getProject(task.projectId);
       if (!task || !project) return notDone('skipped', 'the task or its project no longer exists');
-      if (item.superseded) {
+      if (item.superseded && 'attemptId' in item.superseded) {
+        const [candidate] = siteCandidates(db, db.listTasks(), item.superseded.attemptId);
+        if (candidate?.task.id !== task.id || candidate.worktree !== item.worktree) {
+          return notDone('skipped', 'the site checkout is in use or no longer matches the harvest');
+        }
+      } else if (item.superseded) {
         if (!isSuperseded(task, item.superseded, item.worktree)) return notDone('skipped', 'the checkout is in use again');
       } else {
         if (!FINISHED_STATUSES.has(task.status) || (item.kind === 'review' && task.reviewStatus === 'running')) {
