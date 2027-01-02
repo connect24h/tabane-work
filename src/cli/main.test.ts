@@ -855,6 +855,26 @@ describe('tabane-work CLI', () => {
     expect(exec(['task', 'list']).out).toContain('require: test');
   });
 
+  it('rejects empty task list filters and applies all supplied filters', () => {
+    for (const id of ['alpha', 'beta']) {
+      exec(['project', 'add', '--id', id, '--repo', gitRepo(join(dir, id))]);
+      exec(['task', 'add', '--project', id, '--title', 'Ready']);
+      exec(['task', 'propose', '--project', id, '--title', 'Proposal']);
+    }
+    const list = (...filters: string[]) => JSON.parse(exec(['task', 'list', ...filters, '--json']).out);
+    expect(list()).toMatchObject([
+      { projectId: 'alpha', status: 'ready' },
+      { projectId: 'alpha', status: 'proposed' },
+      { projectId: 'beta', status: 'ready' },
+      { projectId: 'beta', status: 'proposed' },
+    ]);
+    expect(list('--project', 'beta', '--status', 'proposed')).toMatchObject([
+      { projectId: 'beta', status: 'proposed' },
+    ]);
+    expect(() => list('--project=')).toThrow('--project');
+    expect(() => list('--status=')).toThrow('Invalid value');
+  });
+
   it.each(['done', 'reject'])('validates task %s before writing a decision', (action) => {
     exec(['project', 'add', '--id', 'demo', '--repo', gitRepo()]);
     const add = (title: string) => String(JSON.parse(exec(['task', 'add', '--project', 'demo', '--title', title, '--json']).out).id);

@@ -615,10 +615,10 @@ function handleTask(args: readonly string[], db: WorkDb, { cfg, rt }: ProjectCli
         json: { type: 'boolean', default: false },
       },
     });
-    const statusFilter = values.status ? asEnum<TaskStatus>(values.status, TASK_STATUSES, 'ready') : undefined;
+    if (values.project === '') throw new Error('Expected a non-empty --project <id>');
     const tasks = db.listTasks({
-      ...(values.project ? { projectId: values.project } : {}),
-      ...(statusFilter ? { status: statusFilter } : {}),
+      ...(values.project !== undefined ? { projectId: values.project } : {}),
+      ...(values.status !== undefined ? { status: asEnum<TaskStatus>(values.status, TASK_STATUSES, 'ready') } : {}),
     });
     const text =
       tasks.length === 0
