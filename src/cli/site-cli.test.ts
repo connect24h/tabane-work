@@ -4,8 +4,15 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { DEFAULT_AUTONOMY } from '../domain/autonomy.ts';
+import { syncSites, type SiteSyncReport } from '../services/site-sync.ts';
 import { WorkDb } from '../store/work-db.ts';
 import { runCli, type CliRuntime } from './main.ts';
+
+// `site sync` runs the real service unless a test supplies a report.
+vi.mock('../services/site-sync.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../services/site-sync.ts')>();
+  return { ...actual, syncSites: vi.fn(actual.syncSites) };
+});
 
 const NOW = new Date('2026-12-01T00:00:00.000Z');
 const ADD = ['add', 'demo-site', '--os', 'macos', '--worker', 'codex'];
@@ -16,6 +23,8 @@ beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'tabane-work-site-cli-'));
   dbPath = join(dir, 'work.db');
   vi.stubEnv('TABANE_WORK_CONFIG', join(dir, 'config.json'));
+  vi.stubEnv('TABANE_WORK_STATE_DIR', dir);
+  vi.mocked(syncSites).mockClear();
 });
 
 afterEach(() => {
@@ -154,4 +163,59 @@ it('lists site attempts and releases a task only after confirmation or --yes', (
   } finally {
     db.close();
   }
+});
+
+const EMPTY_REPORT: SiteSyncReport = { bases: [], harvested: [], deleted: [], errors: [] };
+
+it('site sync on an empty database prints the fallback, or an empty report with --json, and exits 0', () => {
+  expect(exec(['sync'])).toEqual({ code: 0, out: 'Nothing to sync.\n', err: '' });
+  const json = exec(['sync', '--json']);
+  expect(json).toMatchObject({ code: 0, err: '' });
+  expect(JSON.parse(json.out)).toEqual(EMPTY_REPORT);
+  expect(syncSites).toHaveBeenCalledTimes(2);
+  expect(syncSites).toHaveBeenLastCalledWith(expect.any(WorkDb), { checkoutRoot: join(dir, 'site-checkouts'), now: NOW });
+});
+
+it('site sync prints one line per base, task and branch in report order and exits 0 without errors', () => {
+  vi.mocked(syncSites).mockReturnValueOnce({
+    bases: ['demo', 'tools'], harvested: [{ taskId: 7, outcome: 'review' }, { taskId: 8, outcome: 'failed' }],
+    deleted: ['tw/demo-site/7-abc'], errors: [],
+  });
+  expect(exec(['sync'])).toEqual({
+    code: 0, err: '',
+    out: 'base published: demo\nbase published: tools\ntask #7 -> review\ntask #8 -> failed\nbranch deleted: tw/demo-site/7-abc\n',
+  });
+});
+
+it('site sync exits 1 and escapes every line when the report has errors', () => {
+  const report: SiteSyncReport = {
+    bases: ['demo\x1b[2J'], harvested: [], deleted: ['tw/demo-site/7\u202e-abc'],
+    errors: ['task #7: remote said\x1b[1A\u009b2K\r\nerror: forged\u202e', 'demo: could not publish the base branch'],
+  };
+  vi.mocked(syncSites).mockReturnValueOnce(report).mockReturnValueOnce(report);
+  const plain = exec(['sync']);
+  expect(plain).toEqual({
+    code: 1, err: '',
+    out: 'base published: demo\\x1b[2J\nbranch deleted: tw/demo-site/7\\u202e-abc\n'
+      + 'error: task #7: remote said\\x1b[1A\\x9b2K\\r\\nerror: forged\\u202e\n'
+      + 'error: demo: could not publish the base branch\n',
+  });
+  const json = exec(['sync', '--json']);
+  expect(json).toMatchObject({ code: 1, err: '' });
+  expect(JSON.parse(json.out)).toEqual(report);
+  expect(json.out.endsWith('\n')).toBe(true);
+  expect(json.out.trimEnd()).not.toContain('\n');
+  for (const char of ['\x1b', '\u009b', '\r', '\u202e']) expect(plain.out + json.out).not.toContain(char);
+});
+
+it('site sync exits 1 when only the errors array is non-empty', () => {
+  vi.mocked(syncSites).mockReturnValueOnce({ ...EMPTY_REPORT, errors: ['demo: could not publish the base branch'] });
+  expect(exec(['sync'])).toEqual({ code: 1, out: 'error: demo: could not publish the base branch\n', err: '' });
+});
+
+it('site sync rejects positionals and unknown options before syncing', () => {
+  for (const args of [['sync', 'demo-site'], ['sync', '--json', 'extra'], ['sync', '--force']]) {
+    expect(() => exec(args)).toThrow();
+  }
+  expect(syncSites).not.toHaveBeenCalled();
 });
