@@ -99,12 +99,16 @@ function* findLogs(tasks: readonly TraceTask[], now: number, deadline: number): 
     if (!project.isDirectory()) continue;
     const role = matchTask(byId, CLAUDE_ROLE.exec(project.name));
     if (!role) continue;
+    const start = Date.parse(role.task.createdAt) - DAY;
+    const end = (role.task.finishedAt ? Date.parse(role.task.finishedAt) : now) + DAY;
     for (const file of entries(join(root, project.name))) {
       if (performance.now() >= deadline) return;
       if (!file.isFile() || !file.name.endsWith('.jsonl')) continue;
       const path = join(root, project.name, file.name);
       const mtime = modified(path);
-      if (mtime !== undefined) yield { ...role, harness: 'claude', path, mtime };
+      if (mtime === undefined) continue;
+      if (Number.isFinite(start) && (mtime < start || mtime > end)) continue;
+      yield { ...role, harness: 'claude', path, mtime };
     }
   }
   const buffer = Buffer.allocUnsafe(1024 * 1024);

@@ -14,11 +14,12 @@ function fake(body: string) {
   writeFileSync(binary, '#!/usr/bin/env node\n' + body, { mode: 0o700 });
 }
 
-function log(project: string, name = 'private.jsonl') {
+function log(project: string, name = 'private.jsonl', mtime = now) {
   const dir = join(root, 'projects', project);
   mkdirSync(dir, { recursive: true });
   const path = join(dir, name);
   writeFileSync(path, 'private');
+  utimesSync(path, mtime, mtime);
   return path;
 }
 
@@ -177,10 +178,45 @@ it('counts first-attempt and retried review logs once each under the original ta
   });
 });
 
+it('excludes unrelated Claude logs from task and weekly totals while keeping reviews and retries', async () => {
+  const old = new Date('2026-12-09T12:00:00Z');
+  for (const role of ['t12', 'r12-1', 'r12-1-retry1']) {
+    const dir = '-' + role + '-worktree-checkout';
+    log(dir, 'old.jsonl', old);
+    log(dir);
+  }
+  log('-t12-worktree-checkout', 'future.jsonl', new Date('2026-12-12T12:00:01Z'));
+  const data = JSON.parse((await cli('trace', '12', '--json')).out);
+  expect(data.runs).toHaveLength(3);
+  expect(data.totals).toMatchObject({ tokens: 102, toolErrors: 6, anomalies: { unverified_edit: 1 } });
+  const report = JSON.parse((await cli('report', '--json')).out).trace;
+  expect(report.byHarness.claude).toMatchObject({ runs: 3, tokens: 102, toolErrors: 6 });
+  expect(report.anomalyRuns).toMatchObject({ error_burst: 3, unverified_edit: 1 });
+});
+
+it('includes both Claude mtime boundaries and uses the task finish time for the upper bound', async () => {
+  const db = new DatabaseSync(dbPath);
+  db.prepare('UPDATE tasks SET created_at = ?, finished_at = ? WHERE id = ?')
+    .run('2026-12-08T12:00:00Z', '2026-12-09T12:00:00Z', 12);
+  db.close();
+  const dir = '-t12-worktree-checkout';
+  log(dir, 'start.jsonl', new Date('2026-12-07T12:00:00Z'));
+  log(dir, 'end.jsonl', new Date('2026-12-10T12:00:00Z'));
+  log(dir, 'late.jsonl');
+  expect(JSON.parse((await cli('trace', '12', '--json')).out).runs).toHaveLength(2);
+});
+
+it('keeps Claude logs when the creation time cannot be parsed', async () => {
+  const db = new DatabaseSync(dbPath);
+  db.prepare('UPDATE tasks SET created_at = ? WHERE id = ?').run('invalid', 12);
+  db.close();
+  log('-t12-worktree-checkout', 'later.jsonl', new Date('2026-12-13T12:00:00Z'));
+  expect(JSON.parse((await cli('trace', '12', '--json')).out).runs).toHaveLength(1);
+});
+
 it('keeps the newest 50 across harnesses and warns about partial failures', async () => {
   const dir = '-t12-worktree-checkout';
-  const old = log(dir, 'bad.jsonl');
-  utimesSync(old, 1, 1);
+  log(dir, 'bad.jsonl', new Date('2026-12-11T11:00:00Z'));
   for (let i = 0; i < 50; i++) log(dir, i + '.jsonl');
   const result = await cli('trace', '12', '--json');
   expect(JSON.parse(result.out)).toMatchObject({ truncated: true, totals: { runs: 50 } });
@@ -191,10 +227,11 @@ it('keeps the newest 50 across harnesses and warns about partial failures', asyn
 });
 
 it('splits weekly batches at 50 and does not count a task twice', async () => {
+  log('-t12-worktree-checkout', 'old.jsonl', new Date('2026-12-09T12:00:00Z'));
   for (let i = 0; i < 50; i++) log('-t12-worktree-checkout', i + '.jsonl');
   log('-t123-worktree-checkout');
   const { out } = await cli('report', '--json');
-  expect(JSON.parse(out).trace.byHarness.claude.runs).toBe(51);
+  expect(JSON.parse(out).trace).toMatchObject({ truncated: [], byHarness: { claude: { runs: 51 } } });
   expect(readFileSync(binary + '.check', 'utf8')).toBe('--harness claude 50\n--harness claude 1\n');
 });
 
