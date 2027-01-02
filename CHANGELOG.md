@@ -4,8 +4,9 @@ Release notes follow [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ## [Unreleased]
 
-First public release (0.1.0). tabane-work reads tabane's quota data, keeps a project and task queue, and
-dispatches coding CLIs (Codex, Claude Code, agy) to separate git worktrees within a pacing budget.
+First public **beta** release (`0.7.0-beta.1`). The database schema, board format and CLI options may still
+change before 1.0. tabane-work reads tabane's quota data, keeps a project and task queue, and dispatches
+coding CLIs (Codex, Claude Code, agy) to separate git worktrees within a pacing budget.
 
 ### Added
 

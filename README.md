@@ -8,6 +8,8 @@ Connect [tabane](https://github.com/connect24h/tabane) to choose workers based o
 Projects, tasks and run history stay in a local SQLite database.
 Use Git and Node.js to register an existing checkout and manage the local queue.
 
+Version 0.7 (`0.7.0-beta.1`) is a public beta. The database schema, board format and CLI options may change before 1.0. See [CHANGELOG.md](CHANGELOG.md).
+
 ![tabane-work board: quota pacing for Claude, Codex and agy, and tasks in status lanes (fictitious data)](docs/images/board.png)
 
 ## Inspect task sessions

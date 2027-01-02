@@ -1,6 +1,6 @@
 {
   "name": "tabane-work",
-  "version": "0.1.0",
+  "version": "0.7.0-beta.1",
   "description": "Quota-aware project, task, and multi-CLI orchestration companion for tabane.",
   "type": "module",
   "license": "MIT",
