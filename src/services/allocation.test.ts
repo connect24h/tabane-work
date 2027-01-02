@@ -63,6 +63,19 @@ describe('allocation', () => {
     expect(ids(orderReadyTasks({ ready, projects, recentStarts: [], activeGoalIds: new Set() }))).toEqual([3, 2, 4, 1]);
   });
 
+  it('orders tied tasks across projects by id without changing the ready array', () => {
+    const projects = new Map([['demo', project('demo', 50)], ['other', project('other', 50)]]);
+    const ready = [
+      task({ id: 4 }),
+      task({ id: 3, projectId: 'other' }),
+      task({ id: 2 }),
+      task({ id: 1, projectId: 'other' }),
+    ];
+    const ordered = orderReadyTasks({ ready, projects, recentStarts: [], activeGoalIds: new Set() });
+    expect(ids(ordered)).toEqual([1, 2, 3, 4]);
+    expect(ids(ready)).toEqual([4, 3, 2, 1]);
+  });
+
   it('puts the bucket furthest below its share first within a project', () => {
     const projects = new Map([['demo', project('demo', 50, { feature: 50, maintenance: 30, cost: 20 })]]);
     const recentStarts = [1, 2, 3].map(() => ({ projectId: 'demo', category: 'feature' as const }));

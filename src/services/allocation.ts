@@ -81,7 +81,11 @@ function buildQueue(tasks: readonly TaskRecord[], projectPriority: number): Queu
  */
 export function orderReadyTasks(input: OrderReadyInput): TaskRecord[] {
   const byProject = new Map<string, TaskRecord[]>();
-  for (const task of input.ready) byProject.set(task.projectId, [...(byProject.get(task.projectId) ?? []), task]);
+  for (const task of input.ready) {
+    const tasks = byProject.get(task.projectId);
+    if (tasks) tasks.push(task);
+    else byProject.set(task.projectId, [task]);
+  }
   const queues = [...byProject].map(([projectId, tasks]) => {
     const project = input.projects.get(projectId);
     return buildQueue(orderProjectQueue(tasks, project, input), project?.priority ?? 0);
