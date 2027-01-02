@@ -47,6 +47,8 @@ Keep existing scheduled jobs if they already publish or refresh the dashboard. C
 
 For a new Linux installation, run `./scripts/install.sh --all --user-units` and `systemctl --user daemon-reload`. Check the first manual run before enabling the timers for the roles this host performs. A host can perform both roles.
 
+To install the units and enable the default operating set (dispatch scanner, morning digest and one sender) in one step, run `./scripts/install.sh --all --enable`. It enables `tabane-work-results.timer` as the sender; pass `--sender stratum` for counts and session metrics, or `--sender none` to skip the sender. Enable only one sender per environment.
+
 | Role | Command | Schedule |
 | --- | --- | --- |
 | Publish counts and session metrics | `systemctl --user enable --now tabane-stratum-publish.timer` | Hourly at minute 22 |

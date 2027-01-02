@@ -162,6 +162,8 @@ Linux で新しく設定するときは `./scripts/install.sh --all --user-units
 インストール時にはタイマーを起動しません。
 手動で初回の送信と表示を確認してから、担当する役割の行だけを実行してください。
 
+ユニットの配置と既定の運用セット（dispatch の定期スキャナ、morning の日次まとめ、送信タイマー1つ）の有効化までを一括で行うには `./scripts/install.sh --all --enable` を実行します。送信は既定で `tabane-work-results.timer`（件数のみ）を有効にします。件数と実行履歴を送る場合は `--sender stratum`、送信を行わない場合は `--sender none` を指定します。送信タイマーは環境ごとに1つだけ有効にします。
+
 | 役割 | 有効にするコマンド | 実行時刻 |
 | --- | --- | --- |
 | 件数と実行履歴を送る | `systemctl --user enable --now tabane-stratum-publish.timer` | 毎時22分 |
