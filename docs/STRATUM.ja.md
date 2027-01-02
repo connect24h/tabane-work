@@ -166,6 +166,8 @@ Linux で新しく設定するときは `./scripts/install.sh --all --user-units
 送信は既定で `tabane-work-results.timer`（件数のみ）を有効にします。
 件数と実行履歴を送る場合は `--sender stratum`、送信を行わない場合は `--sender none` を指定します。
 送信タイマーは環境ごとに1つだけ有効にします。
+`--enable` は、ログインセッションが無くてもタイマーが発火し続けるよう、実行ユーザーの linger（`loginctl enable-linger`）も有効にします。
+linger を設定できない場合は、実行すべき `sudo loginctl enable-linger` コマンドを表示します。
 
 | 役割 | 有効にするコマンド | 実行時刻 |
 | --- | --- | --- |
