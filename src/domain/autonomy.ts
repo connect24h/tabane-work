@@ -68,8 +68,10 @@ const manifestTimeSchema = z.string().regex(
   'Expected HH:MM from 00:00 through 23:59 or 24:00',
 );
 
+export const projectIdSchema = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,62}$/);
+
 const manifestSchema = z.object({
-  id: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,62}$/),
+  id: projectIdSchema,
   repo_path: z.string().min(1),
   default_branch: z.string().min(1).default('main'),
   priority: z.number().int().min(1).max(100).default(50),

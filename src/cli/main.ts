@@ -8,6 +8,7 @@ import { z } from 'zod';
 import { defaultDbPath, defaultStateDir, loadLocalConfig, type LocalConfig } from '../config/local-config.ts';
 import {
   DEFAULT_AUTONOMY,
+  projectIdSchema,
   TASK_CATEGORIES,
   TASK_RISKS,
   type TaskCategory,
@@ -356,6 +357,10 @@ function handleProjectAdd(rest: readonly string[], db: WorkDb, rt: CliRuntime): 
   const existing = id ? db.getProject(id) : null;
   // Only a registered project already has a repository to fall back on.
   if (!id || repo === '' || (repo === undefined && !existing)) throw new Error('Usage: project add --id <id> --repo <path>');
+  if (!existing && !projectIdSchema.safeParse(id).success) {
+    throw new Error('Usage: project add --id <id> (1-63 letters, digits, dots, underscores or hyphens, starting with a letter or digit)');
+  }
+  if (values.branch?.trim() === '') throw new Error('Usage: project add --branch <name>');
   const changes: ProjectChanges = {
     repoPath: repo === undefined ? undefined : assertGitWorkTree(db.validateRepoPath(repo)),
     defaultBranch: values.branch,

@@ -796,7 +796,21 @@ describe('tabane-work CLI', () => {
       expect(readRow()).toEqual({ ...before, enabled: 0, updated_at: expect.any(String) });
     });
 
+    it('allows updates to a legacy project with an invalid ID', () => {
+      customProject();
+      const raw = new DatabaseSync(dbPath);
+      try {
+        raw.prepare('UPDATE projects SET id = ? WHERE id = ?').run('my project', 'demo');
+      } finally {
+        raw.close();
+      }
+      const res = exec(['project', 'add', '--id', 'my project', '--branch', 'release', '--json']);
+      expect(JSON.parse(res.out)).toMatchObject({ id: 'my project', defaultBranch: 'release', priority: 80 });
+    });
+
     it.each([
+      ['--branch', ''],
+      ['--branch', ' \t '],
       ['--concurrency', '0'],
       ['--concurrency', '6'],
       ['--concurrency', 'abc'],
@@ -813,7 +827,15 @@ describe('tabane-work CLI', () => {
     });
   });
 
+  it.each(['my project', 'foo/bar', 'foo\nbar', 'a'.repeat(64)])('rejects a new project ID %j', (id) => {
+    expect(() => exec(['project', 'add', '--id', id, '--repo', gitRepo()]))
+      .toThrow(/^Usage: project add --id/);
+    expect(exec(['project', 'list']).out).toBe('No projects registered.\n');
+  });
+
   it.each([
+    ['--branch', ''],
+    ['--branch', ' \t '],
     ['--concurrency', '0'],
     ['--concurrency', 'abc'],
     ['--priority', 'abc'],
