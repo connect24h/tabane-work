@@ -435,6 +435,12 @@ function nextCommand(task: TaskRecord): string {
   return '';
 }
 
+function renderVerification(task: TaskRecord, className: string): string {
+  // During a retry the stored summary still belongs to the previous run.
+  if (task.status === 'running' || !task.verificationSummary) return '';
+  return `<div class="${className}">${escapeHtml(task.verificationSummary)}</div>`;
+}
+
 function renderTaskRow(task: TaskRecord, t: BoardMessages, local?: string, stratumHref?: string): string {
   const cmd = nextCommand(task);
   const id = local ? taskIdentity(local, task.id, stratumHref) : `#${task.id}`;
@@ -442,7 +448,7 @@ function renderTaskRow(task: TaskRecord, t: BoardMessages, local?: string, strat
     <td class="nowrap">${id}</td>
     <td class="nowrap">${escapeHtml(task.projectId)}</td>
     <td class="nowrap"><span class="pill">${escapeHtml(task.status)}</span></td>
-    <td><strong>${escapeHtml(task.title)}</strong>${approvalRequest(task)}${task.verificationSummary ? `<div class="sub">${escapeHtml(task.verificationSummary)}</div>` : ''}</td>
+    <td><strong>${escapeHtml(task.title)}</strong>${approvalRequest(task)}${renderVerification(task, 'sub')}</td>
     <td class="nowrap">${escapeHtml(task.category)} / ${escapeHtml(task.risk)}</td>
     <td class="nowrap">${escapeHtml(task.assignedWorker ?? task.preferredWorker ?? 'auto')}</td>
     <td><span class="pill">${escapeHtml(t.review[task.reviewStatus] ?? task.reviewStatus)}</span>
@@ -494,7 +500,7 @@ function renderTaskCard(task: TaskRecord, lane: Lane, input: BoardInput, t: Boar
     <div class="task-meta"><span class="repo">${escapeHtml(task.projectId)}</span><span>${escapeHtml(task.category)} / ${escapeHtml(task.risk)}</span></div>
     ${approvalRequest(task)}
     ${review}
-    ${task.verificationSummary ? `<div class="verify sub">${escapeHtml(task.verificationSummary)}</div>` : ''}
+    ${renderVerification(task, 'verify sub')}
     ${cmd ? `<code>${escapeHtml(cmd)}</code>` : ''}
     ${renderTaskActions(task, input, t)}
     <div class="task-foot"><span class="worker-name">${worker ? workerName(worker) : 'auto'}</span><time datetime="${escapeHtml(at)}" title="${escapeHtml(formatTime(new Date(at), input.timeZone, t))}">${lane.since} ${elapsedLabel(at, input.generatedAt, t)}</time></div>

@@ -159,15 +159,28 @@ describe('renderWorkBoard', () => {
     expect(html.match(/中リスクや高リスクの提案は/g)).toHaveLength(2);
   });
 
+  const laneTask = {
+    id: 1, projectId: 'demo', title: 'Title', description: '', kind: 'implement', category: 'docs', risk: 'low',
+    priority: 50, status: 'ready', preferredWorker: null, assignedWorker: null, orchestrator: null, pardevRun: null,
+    pardevTask: null, branch: null, worktreePath: null, baseCommit: null, goalId: null, resultSummary: null,
+    verificationSummary: null, reviewStatus: 'pending', reviewWorker: null, reviewNotes: null, reviewRounds: 0,
+    reviewPardevRun: null, reviewPardevTask: null, createdBy: 'manual', createdAt: '2026-12-05T00:36:00.000Z',
+    updatedAt: generatedAt.toISOString(), startedAt: null, finishedAt: null,
+  } as const;
+
+  it('hides the previous verification during a retry and shows the new result on the card and in the table', () => {
+    const retry = { ...laneTask, status: 'running', startedAt: generatedAt.toISOString(), verificationSummary: 'Previous failure' } as const;
+    const running = renderWorkBoard(board({ tasks: [retry] }));
+    expect(running).not.toContain('Previous failure');
+
+    const verified = { ...retry, status: 'review', finishedAt: generatedAt.toISOString(), verificationSummary: 'Passed <tests>' } as const;
+    const finished = renderWorkBoard(board({ tasks: [verified] }));
+    expect(finished).toContain('<div class="verify sub">Passed &lt;tests&gt;</div>');
+    expect(finished).toContain('<div class="sub">Passed &lt;tests&gt;</div>');
+  });
+
   it('groups tasks into read-only status lanes with escaped cards, elapsed time and a table fallback', () => {
-    const task = {
-      id: 1, projectId: 'demo', title: 'Title', description: '', kind: 'implement', category: 'docs', risk: 'low',
-      priority: 50, status: 'ready', preferredWorker: null, assignedWorker: null, orchestrator: null, pardevRun: null,
-      pardevTask: null, branch: null, worktreePath: null, baseCommit: null, goalId: null, resultSummary: null,
-      verificationSummary: null, reviewStatus: 'pending', reviewWorker: null, reviewNotes: null, reviewRounds: 0,
-      reviewPardevRun: null, reviewPardevTask: null, createdBy: 'manual', createdAt: '2026-12-05T00:36:00.000Z',
-      updatedAt: generatedAt.toISOString(), startedAt: null, finishedAt: null,
-    } as const;
+    const task = laneTask;
     const done = Array.from({ length: 8 }, (_, i) => ({
       ...task, id: 100 + i, status: 'done' as const, title: `Done ${i}`,
       finishedAt: new Date(generatedAt.getTime() - (i + 1) * 3600000).toISOString(),
