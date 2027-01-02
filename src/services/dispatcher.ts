@@ -48,6 +48,7 @@ export interface PlannedAssignment {
 }
 
 export interface DispatchPlan {
+  readonly workerLimits: Readonly<Record<WorkerName, number>>;
   readonly assignments: readonly PlannedAssignment[];
   readonly reviewAssignments: readonly PlannedAssignment[];
   /** Tasks whose pending review cannot start; executing the plan records the failure, planning never writes. */
@@ -92,6 +93,7 @@ function scanCooldownElapsed(project: ProjectRecord, now: Date, cooldownHours: n
 }
 
 interface PlanningState {
+  readonly workerLimits: DispatchPlan['workerLimits'];
   readonly now: Date;
   readonly options: PlanDispatchOptions;
   readonly budget: BudgetSummary;
@@ -108,8 +110,12 @@ export function planDispatch(db: WorkDb, budget: BudgetSummary, options: PlanDis
   const now = options.now ?? new Date();
   const maxDispatch = options.maxDispatch ?? Math.max(1, budget.totalConcurrency);
   const projects = db.listProjects();
+  const workerLimits = Object.fromEntries(WORKER_NAMES.map((name) => {
+    const cap = budget.workers[name].recommendedConcurrency;
+    return [name, options.interactiveWorkers?.has(name) ? Math.min(cap, 1) : cap];
+  })) as Record<WorkerName, number>;
   const state: PlanningState = {
-    now, options, budget,
+    now, options, budget, workerLimits,
     projects: new Map(projects.map((project) => [project.id, project])),
     runningPerProject: new Map(projects.map(({ id }) => [id, db.countRunningTasksByProject(id)])),
     runningPerWorker: new Map(WORKER_NAMES.map((worker) => [worker, db.countRunningTasksByWorker(worker)])),
@@ -122,7 +128,7 @@ export function planDispatch(db: WorkDb, budget: BudgetSummary, options: PlanDis
     ? 'all CLI workers reached hard stop threshold'
     : options.limits && diskStopReason(options.limits, leastFreeDisk(options.disks));
   if (stop) {
-    return { assignments: [], reviewAssignments: [], autoScanProjects: [], autoScanWorkers: {}, skippedReasons: [stop] };
+    return { workerLimits, assignments: [], reviewAssignments: [], autoScanProjects: [], autoScanWorkers: {}, skippedReasons: [stop] };
   }
 
   const reviewAssignments = assignTasks(db.listTasks({ status: 'review' })
@@ -131,7 +137,7 @@ export function planDispatch(db: WorkDb, budget: BudgetSummary, options: PlanDis
   if (paused.length > 0) {
     // Reviews finish work that already ran; new tasks and scans wait for another pace or for memory.
     return {
-      assignments: [], reviewAssignments, missingWorktreeReviews: state.missingWorktreeReviews,
+      workerLimits, assignments: [], reviewAssignments, missingWorktreeReviews: state.missingWorktreeReviews,
       autoScanProjects: [], autoScanWorkers: {},
       skippedReasons: [...paused, ...state.skippedReasons],
     };
@@ -148,7 +154,7 @@ export function planDispatch(db: WorkDb, budget: BudgetSummary, options: PlanDis
   const assignments = assignTasks(ready, state, remaining);
   const autoScans = assignments.length === 0 ? planAutoScans(state, remaining) : [];
   return {
-    assignments, reviewAssignments, missingWorktreeReviews: state.missingWorktreeReviews,
+    workerLimits, assignments, reviewAssignments, missingWorktreeReviews: state.missingWorktreeReviews,
     autoScanProjects: autoScans.map(([id]) => id),
     autoScanWorkers: Object.fromEntries(autoScans),
     autoScanLastScannedAt: Object.fromEntries(
@@ -310,9 +316,7 @@ function availableBudget(state: PlanningState): BudgetSummary {
   const workers = { ...state.budget.workers };
   for (const name of WORKER_NAMES) {
     const worker = workers[name];
-    const cap = state.options.interactiveWorkers?.has(name)
-      ? Math.min(worker.recommendedConcurrency, 1)
-      : worker.recommendedConcurrency;
+    const cap = state.workerLimits[name];
     const allowed = state.options.allowedWorkers?.has(name) ?? true;
     const blocked = !allowed || worker.blocked || (state.runningPerWorker.get(name) ?? 0) >= cap;
     workers[name] = { ...worker, blocked, recommendedConcurrency: blocked ? 0 : cap };

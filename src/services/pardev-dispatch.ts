@@ -53,6 +53,7 @@ interface DispatchOptions {
 }
 
 interface LaunchContext {
+  readonly workerLimits: DispatchPlan['workerLimits'];
   readonly orchestrator: string;
   readonly lang: Lang;
   readonly agyModel: string | undefined;
@@ -69,6 +70,7 @@ export function executeDispatchPlan(db: WorkDb, plan: DispatchPlan, options: Dis
   const runId = `tw-${now.toISOString().replace(/[-:]/g, '').slice(0, 15)}-${randomUUID().slice(0, 8)}`;
   const stateDir = resolve(options.stateDir ?? defaultStateDir());
   const ctx: LaunchContext = {
+    workerLimits: plan.workerLimits,
     orchestrator: options.orchestrator,
     lang: options.lang ?? 'en',
     agyModel: options.agyModel,
@@ -153,7 +155,10 @@ function tryLaunchImplementation(
     || (item.task.kind !== 'propose' && isReadOnlyTaskKind(item.task.kind));
   const slug = `t${item.task.id}`;
   const runner = requiresReadOnly ? { ...ctx, pardevBin: undefined } : isolatedExternalRun(ctx, db, item.project.repoPath, slug);
-  const claim = { worker: item.worker, orchestrator: ctx.orchestrator, pardevRun: runner.runId, pardevTask: slug };
+  const claim = {
+    worker: item.worker, workerLimit: ctx.workerLimits[item.worker],
+    orchestrator: ctx.orchestrator, pardevRun: runner.runId, pardevTask: slug,
+  };
   // Another dispatcher may have planned the same task or slot. Only the one that claims it launches a worker.
   if (!db.claimTask(item.task.id, claim, ctx.now)) {
     onUnclaimed?.();
@@ -288,7 +293,7 @@ function launchReview(db: WorkDb, item: PlannedAssignment, context: LaunchContex
   const run = { pardevRun: ctx.runId, pardevTask: slug };
   try {
     db.markReviewRunning(task.id, {
-      ...run, worker, expectedRound: task.reviewRounds, ...(retryOf && { retryOf }),
+      ...run, worker, workerLimit: ctx.workerLimits[worker], expectedRound: task.reviewRounds, ...(retryOf && { retryOf }),
     }, ctx.now);
   } catch {
     return null; // The planned review or its project slot may already have been claimed.

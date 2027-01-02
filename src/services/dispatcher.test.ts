@@ -1820,6 +1820,52 @@ describe('untrusted worktree git metadata', () => {
   });
 });
 
+it.each(['implementation', 'review', 'review first'] as const)(
+  'shares one worker slot across projects when competing with a planned %s',
+  (scenario) => {
+    prepareRepo();
+    addProject('other', dir);
+    const other = new WorkDb(join(dir, 'work.db'));
+    onTestFinished(() => other.close());
+    vi.stubEnv('PARDEV_BIN', undefined);
+    const runner = vi.spyOn(localRunner, 'startLocalWorker').mockImplementation(() => {});
+    onTestFinished(() => runner.mockRestore());
+    const planning = {
+      now: NOW, allowedWorkers: new Set<WorkerName>(['claude']), interactiveWorkers: new Set<WorkerName>(['claude']),
+    };
+    const implementation = addTask('other', 'claude');
+    const first = planDispatch(db, roomyBudget(), planning);
+    const tree = join(dir, 'author');
+    fixtureGit('worktree', 'add', '--detach', tree, 'HEAD');
+    writeFileSync(join(tree, 'tracked'), 'changed\n');
+    const competing = scenario === 'implementation' ? addTask('demo', 'claude') : taskInReview(tree);
+    const second = planDispatch(other, roomyBudget(), { ...planning, activeRepoIds: new Set(['other']) });
+    expect(first.assignments).toMatchObject([{ task: { id: implementation.id }, worker: 'claude' }]);
+    expect([...second.assignments, ...second.reviewAssignments]).toMatchObject([
+      { task: { id: competing.id }, worker: 'claude' },
+    ]);
+
+    const options = { orchestrator: 'test', pardevHome: dir, stateDir: dir, now: NOW };
+    const launch = () => executeDispatchPlan(db, first, options);
+    const compete = () => executeDispatchPlan(other, second, options);
+    const reviewFirst = scenario === 'review first';
+    const [start, retry] = reviewFirst ? [compete, launch] as const : [launch, compete] as const;
+    expect(start()).toMatchObject([{ taskId: reviewFirst ? competing.id : implementation.id }]);
+    expect(retry()).toEqual([]);
+    expect(runner).toHaveBeenCalledTimes(1);
+    expect(db.countRunningTasksByWorker('claude')).toBe(1);
+
+    if (reviewFirst) {
+      other.markReviewFinished(competing.id, { reviewStatus: 'passed', reviewNotes: 'OK' }, NOW);
+    } else {
+      finishImplementation(db.getTask(implementation.id)!);
+    }
+    expect(db.countRunningTasksByWorker('claude')).toBe(0);
+    expect(retry()).toMatchObject([{ taskId: reviewFirst ? implementation.id : competing.id }]);
+    expect(runner).toHaveBeenCalledTimes(2);
+  },
+);
+
 it('launches a task once when two dispatchers planned it concurrently', () => {
   prepareRepo();
   const task = addTask('demo');

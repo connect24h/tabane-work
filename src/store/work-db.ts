@@ -148,7 +148,13 @@ export interface RunningMeta {
   readonly baseCommit?: string | null;
 }
 
-export type TaskClaim = Pick<RunningMeta, 'worker' | 'orchestrator' | 'pardevRun' | 'pardevTask'>;
+export type TaskClaim = Pick<RunningMeta, 'worker' | 'orchestrator' | 'pardevRun' | 'pardevTask'> & {
+  readonly workerLimit?: number;
+};
+
+const WORKER_SLOT_COUNT_SQL = `SELECT COUNT(*) AS cnt FROM tasks
+  WHERE (assigned_worker = ? AND status = 'running' AND COALESCE(orchestrator, '') NOT GLOB 'site:*')
+     OR (review_worker = ? AND status = 'review' AND review_status = 'running')`;
 
 export interface FinishMeta {
   readonly verifiedDigest?: string;
@@ -848,9 +854,7 @@ export class WorkDb {
 
   countRunningTasksByWorker(worker: WorkerName): number {
     const row = this.db
-      .prepare(`SELECT COUNT(*) AS cnt FROM tasks
-        WHERE (assigned_worker = ? AND status = 'running' AND COALESCE(orchestrator, '') NOT GLOB 'site:*')
-           OR (review_worker = ? AND status = 'review' AND review_status = 'running')`)
+      .prepare(WORKER_SLOT_COUNT_SQL)
       .get(worker, worker) as Record<string, unknown>;
     return num(row.cnt);
   }
@@ -956,7 +960,7 @@ export class WorkDb {
 
   /**
    * Atomically takes a ready task for one launch, so concurrent dispatchers cannot start it twice or exceed the
-   * project's concurrency between planning and launch, or start it in a project paused since planning.
+   * project or worker concurrency between planning and launch, or start it in a project paused since planning.
    * A queued scan's cooldown restarts in the same transaction,
    * so no dispatcher can plan another scan while this one is launching.
    */
@@ -968,11 +972,12 @@ export class WorkDb {
           status = 'running', assigned_worker = ?, orchestrator = ?, pardev_run = ?, pardev_task = ?,
           started_at = ?, finished_at = NULL, updated_at = ?
         WHERE id = ? AND status = 'ready'
+          AND (${WORKER_SLOT_COUNT_SQL}) < ?
           AND (SELECT project.enabled = 1 AND (${PROJECT_SLOT_COUNT_SQL}) < project.concurrency
             AND (project.site_only = 0 OR tasks.kind NOT IN (SELECT value FROM json_each(?)))
             FROM projects AS project WHERE project.id = tasks.project_id)`)
         .run(claim.worker, claim.orchestrator, claim.pardevRun, claim.pardevTask, ts, ts, id,
-          JSON.stringify(WRITING_TASK_KINDS));
+          claim.worker, claim.worker, claim.workerLimit ?? Number.MAX_SAFE_INTEGER, JSON.stringify(WRITING_TASK_KINDS));
       const claimed = result.changes === 1;
       const task = claimed ? this.getTask(id) : null;
       if (task) this.moveScanTime(task, { from: task.createdAt, to: ts }, now);
@@ -1109,11 +1114,12 @@ export class WorkDb {
       .run(summary, at, at, id, claim.pardevRun, claim.pardevTask).changes === 1;
   }
 
-  /** Reserves the review and its project slot in the same SQLite update; a paused project has no slot to give. */
+  /** Reserves the review, project slot and worker slot in the same SQLite update. */
   markReviewRunning(
     id: number,
     meta: ReviewRun & {
       readonly worker: WorkerName;
+      readonly workerLimit?: number;
       readonly expectedRound?: number;
       readonly retryOf?: Pick<TaskRecord, 'reviewPardevRun' | 'reviewPardevTask' | 'reviewNotes'>;
     },
@@ -1132,12 +1138,14 @@ export class WorkDb {
           OR (? = 1 AND review_status IN ('error', 'needs_fix') AND review_pardev_run IS ?
             AND review_pardev_task IS ? AND review_notes IS ?))
         AND assigned_worker <> ? AND review_rounds = COALESCE(?, review_rounds)
+        AND (${WORKER_SLOT_COUNT_SQL}) < ?
         AND (SELECT project.enabled = 1 AND (${PROJECT_SLOT_COUNT_SQL}) < project.concurrency
           FROM projects AS project WHERE project.id = tasks.project_id)
       RETURNING *
     `).get(meta.worker, meta.pardevRun, meta.pardevTask, now.toISOString(), id,
       Number(Boolean(previous)), Number(Boolean(previous)), previous?.reviewPardevRun ?? null,
-      previous?.reviewPardevTask ?? null, previous?.reviewNotes ?? null, meta.worker, meta.expectedRound ?? null);
+      previous?.reviewPardevTask ?? null, previous?.reviewNotes ?? null, meta.worker, meta.expectedRound ?? null,
+      meta.worker, meta.worker, meta.workerLimit ?? Number.MAX_SAFE_INTEGER);
     if (!updated) throw new Error(`Task #${id} could not reserve a review slot for ${meta.worker}`);
     return mapTask(updated);
   }
