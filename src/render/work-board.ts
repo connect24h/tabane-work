@@ -457,7 +457,8 @@ const REVIEW_CLASS: Readonly<Record<string, string>> = { running: 'run', passed:
 
 function taskTimestamp(task: TaskRecord): string {
   if (task.status === 'running') return task.startedAt ?? task.updatedAt;
-  if (task.status === 'review' || task.status === 'done' || task.status === 'failed') return task.finishedAt ?? task.updatedAt;
+  if (task.status === 'done') return task.updatedAt;
+  if (task.status === 'review' || task.status === 'failed') return task.finishedAt ?? task.updatedAt;
   return task.createdAt;
 }
 

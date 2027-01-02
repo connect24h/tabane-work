@@ -168,9 +168,11 @@ describe('renderWorkBoard', () => {
       reviewPardevRun: null, reviewPardevTask: null, createdBy: 'manual', createdAt: '2026-12-05T00:36:00.000Z',
       updatedAt: generatedAt.toISOString(), startedAt: null, finishedAt: null,
     } as const;
-    const done = Array.from({ length: 8 }, (_, i) => ({
-      ...task, id: 100 + i, status: 'done' as const, title: `Done ${i}`,
-      finishedAt: new Date(generatedAt.getTime() - (i + 1) * 3600000).toISOString(),
+    // The earliest execution to finish was the last to be accepted.
+    const ago = (minutes: number) => new Date(generatedAt.getTime() - minutes * 60000).toISOString();
+    const done = Array.from({ length: 7 }, (_, i) => ({
+      ...task, id: 100 + i, status: 'done' as const, title: `Done ${i + 1}`,
+      finishedAt: ago(60 + i), updatedAt: ago(7 - i),
     }));
     const html = renderWorkBoard(board({ tasks: [
       { ...task, id: 2, status: 'running', title: '<b>run</b>', projectId: 'p<1>', assignedWorker: 'codex',
@@ -184,7 +186,7 @@ describe('renderWorkBoard', () => {
 
     const lanes = [...html.matchAll(/<section class="lane lane-([a-z]+)"[\s\S]*?<span class="count">(\d+)<\/span>/g)];
     expect(lanes.map(([, status, count]) => `${status}:${count}`)).toEqual([
-      'proposed:1', 'ready:0', 'running:1', 'review:1', 'done:8', 'failed:0',
+      'proposed:1', 'ready:0', 'running:1', 'review:1', 'done:7', 'failed:0',
     ]);
     expect(html).toContain('&lt;b&gt;run&lt;/b&gt;');
     expect(html).toContain('p&lt;1&gt;');
@@ -196,9 +198,11 @@ describe('renderWorkBoard', () => {
     expect(html).toContain('Fix &lt;it&gt;');
     expect(html).not.toContain('pardev diff');
     expect(html).not.toContain('Rejected task');
-    expect(html).toContain('Done 5');
-    expect(html).not.toContain('Done 6');
-    expect(html).toContain('ほか 2件');
+    expect(html.match(/Done \d+/g)).toEqual(['Done 7', 'Done 6', 'Done 5', 'Done 4', 'Done 3', 'Done 2']);
+    expect(html.match(/完了から \d+分/g)).toEqual([
+      '完了から 1分', '完了から 2分', '完了から 3分', '完了から 4分', '完了から 5分', '完了から 6分',
+    ]);
+    expect(html).toContain('ほか 1件');
     expect(html).toContain('<p class="empty">なし</p>');
     expect(html).toMatch(/<details class="table-view">\s*<summary>/);
     expect(html).not.toMatch(/<script|<link|@import|url\(|https?:\/\/(?!www\.w3\.org)/);
