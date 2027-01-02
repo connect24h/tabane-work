@@ -1,0 +1,10 @@
+[Unit]
+Description=Refresh the three private tabane dashboard pages
+After=network-online.target
+
+[Service]
+Type=oneshot
+UMask=0077
+Environment="PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin"
+ExecStart=%h/.local/bin/tabane-stratum-sync dashboard
+TimeoutStartSec=300

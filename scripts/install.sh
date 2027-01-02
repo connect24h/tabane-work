@@ -8,18 +8,52 @@ units="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
 core=''
 trace=''
 systemd=false
+project_id=''
+usage() {
+  cat <<'HELP'
+Usage: install.sh [--all | --with-tabane DIR --with-stratum DIR] [--user-units]
+                  [--register ID REPO BRANCH]
+  --all           Install tabane, tabane-work and stratum-trace from sibling checkouts.
+  --register      Add one existing Git checkout, initially paused. Keep existing settings.
+  --user-units    Install optional Linux user units without enabling them.
+HELP
+}
 while (($#)); do
   case "$1" in
     --with-tabane) core="$(cd -- "${2:?expected tabane checkout}" && pwd)"; shift 2 ;;
     --with-stratum) trace="$(cd -- "${2:?expected stratum-trace checkout}" && pwd)"; shift 2 ;;
     --all) core="$(cd -- "$repo/../tabane" && pwd)"; trace="$(cd -- "$repo/../stratum-trace" && pwd)"; shift ;;
     --user-units) systemd=true; shift ;;
-    *) echo "Usage: install.sh [--all | --with-tabane DIR --with-stratum DIR] [--user-units]" >&2; exit 2 ;;
+    --register)
+      if [[ $# -lt 4 || -n "$project_id" || ! "$2" =~ ^[a-z0-9][a-z0-9._-]{0,62}$ ]]; then
+        echo 'Specify one project ID (1-63 lowercase letters, digits, dots, underscores or hyphens, starting with a letter or digit).' >&2
+        usage >&2
+        exit 2
+      fi
+      project_id="$2"
+      project_dir="$(CDPATH= cd -P -- "${3:?expected checkout directory}" && pwd -P)"
+      project_branch="${4:?expected local branch}"
+      shift 4 ;;
+    --help|-h) usage; exit 0 ;;
+    *) usage >&2; exit 2 ;;
   esac
 done
 if "$systemd" && [[ "$prefix" != "$HOME/.local" ]]; then
   echo 'User units require the default ~/.local prefix' >&2
   exit 2
+fi
+
+if [[ -n "$project_id" ]]; then
+  git_cmd=(git -c core.fsmonitor=false -c core.hooksPath=/dev/null -C "$project_dir")
+  if [[ "$("${git_cmd[@]}" rev-parse --show-toplevel)" != "$project_dir" ]]; then
+    echo 'Specify the root of an existing Git checkout.' >&2
+    exit 2
+  fi
+  if [[ "$project_branch" == -* ]] || ! git check-ref-format "refs/heads/$project_branch" ||
+     ! "${git_cmd[@]}" show-ref --verify --quiet "refs/heads/$project_branch"; then
+    echo 'Specify a local branch with at least one commit. Check git branch --list.' >&2
+    exit 2
+  fi
 fi
 
 archive_dir="$(mktemp -d "${TMPDIR:-/tmp}/tabane-work-install.XXXXXX")"
@@ -89,5 +123,13 @@ if "$systemd"; then
     fi
   done
   echo 'User units installed. Run systemctl --user daemon-reload and enable selected timers manually.'
+  echo 'Sender: choose tabane-work-results.timer (counts) OR tabane-stratum-publish.timer (counts and metrics).'
+  echo 'Dashboard: tabane-stratum-dashboard.timer refreshes all three pages in the private views directory.'
+  echo 'Stratum timers require stratum-trace and tabane. Check the user service PATH for Node.js.'
 fi
 printf 'Installed %s/bin/tabane-work\n' "$prefix"
+
+if [[ -n "$project_id" ]]; then
+  "$prefix/bin/tabane-work" project add --if-new --paused --id "$project_id" --repo "$project_dir" --branch "$project_branch"
+  printf 'New registrations start paused. Review with tabane-work project list, then run tabane-work project enable %s when ready.\n' "$project_id"
+fi

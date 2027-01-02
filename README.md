@@ -1,10 +1,12 @@
 # tabane-work
 
+[日本語](README.ja.md) | [Register an existing Git checkout](docs/PROJECTS.md) | [Install all three tools](docs/STRATUM.md)
+
 tabane-work keeps a local queue of development tasks and assigns work to Claude, Codex and agy.
 Connect [tabane](https://github.com/connect24h/tabane) to choose workers based on their remaining quota.
 
 Projects, tasks and run history stay in a local SQLite database.
-You can manage the queue and generate an HTML board with Node.js alone.
+Use Git and Node.js to register an existing checkout and manage the local queue.
 
 ![tabane-work board: quota pacing for Claude, Codex and agy, and tasks in status lanes (fictitious data)](docs/images/board.png)
 
@@ -35,7 +37,23 @@ tabane-work results --json --counts-only | tabane work-results publish
 
 Run `tabane build -o "$HOME/tabane-report.html"` on the dashboard host. Omitting `--counts-only` includes recent task names, IDs and finish times. Opt in to hourly counts after installing the Linux units with `systemctl --user enable --now tabane-work-results.timer`.
 
-Set `TABANE_WORK_ENVIRONMENTS` to a file written by `tabane work-results export` and run `tabane-work board`. The header then names this environment, and the "Projects and their environments" table has one row per project and one column per environment, with the number of tasks done, so you can see where each project is developed.
+On the dashboard host, refresh the shared board and select **All environments** under **Results**.
+The **Tasks** and **Projects** headings identify the local environment.
+Only local tasks have controls.
+
+```bash
+(
+  set -eu
+  umask 077
+  snapshot="$(mktemp)"
+  trap 'rm -f -- "$snapshot"' EXIT
+  tabane work-results export > "$snapshot"
+  TABANE_WORK_ENVIRONMENTS="$snapshot" tabane-work board -o "$HOME/work.html"
+)
+```
+
+For all three pages, follow the [Stratum scheduling guide](docs/STRATUM.md#scheduled-updates).
+Choose one publisher per environment to keep counts-only uploads from replacing session metrics.
 
 ## Install
 
@@ -117,6 +135,10 @@ Only low-risk implementations with `--require test` or `--require both` qualify.
 Preview shows `ready` and successful integration reports `merged`. Changes to the patch between verification, review and integration, a moved base or a dirty checkout result in `held`. Inspect with `task diff <id>`. Stop the timer with `systemctl --user disable --now tabane-work-merge@demo.timer`.
 
 ## Start with a local project
+
+For an existing repository, follow the [registration and verification guide](docs/PROJECTS.md).
+Use `./scripts/install.sh --all --register demo-app "$HOME/src/demo-app" develop` to install and register a new project paused.
+The example below assumes the CLI is installed and registers an enabled project on `main`.
 
 ```sh
 tabane-work project add --id demo --repo /path/to/demo
@@ -232,7 +254,7 @@ The autonomy fields `push_branch`, `open_pr`, `merge_pr`, `deploy`, `run_migrati
 
 | Command | Options |
 | --- | --- |
-| `project add` | `--id` and `--repo` (required), `--branch` (default `main`), `--priority` (default 50), `--concurrency` (default 1), `--test`, `--lint`, `--paused`. For a registered `--id`, only the options given change and `--repo` is optional |
+| `project add` | `--id` and `--repo` (required), `--branch` (default `main`), `--priority` (default 50), `--concurrency` (default 1), `--test`, `--lint`, `--paused`. Use `--if-new` to keep existing settings. Otherwise, for a registered `--id`, only the options given change and `--repo` is optional |
 | `project site-only <id> on\|off` | Run the project’s writing tasks (implement, verify, design) only at sites. Use `project add --site-only` to enable this when registering a project. |
 | `project import` | `--dir` (default `manifestsDir`), `--disable <id,...>` to register those projects paused |
 | `site add <id>` | `--os <linux\|wsl\|macos>` and `--worker <name>` (required), `--project <id>` for a registered project, `--account <worker>=<label>`. Repeat `--worker`, `--project` and `--account` as needed. Prints the new token once. |

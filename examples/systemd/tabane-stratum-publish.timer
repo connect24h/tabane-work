@@ -1,0 +1,9 @@
+[Unit]
+Description=Publish encrypted project counts and session metrics
+
+[Timer]
+OnCalendar=*-*-* *:22:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

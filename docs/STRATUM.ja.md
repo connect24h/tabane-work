@@ -6,6 +6,8 @@
 
 ![架空の3環境を集計したセッション分析](images/stratum.ja.png)
 
+[English](STRATUM.md) | [既存のプロジェクトを登録する](PROJECTS.ja.md)
+
 ## 3つのリポジトリを一括で導入する
 
 空の作業ディレクトリで実行します。
@@ -36,7 +38,7 @@ tabane-work は解析時に別プロセスで呼び出します。
 
 ## この環境だけで使う
 
-初めての場合は [README の手順](../README.ja.md)でプロジェクトとタスクを登録してください。
+[作業コピーを登録](PROJECTS.ja.md)し、[README の手順](../README.ja.md#初回の操作)でタスクを追加します。
 セッションの記録がないタスクは分析画面に表示されません。
 
 ```bash
@@ -58,7 +60,8 @@ tabane-stratum -o stratum.html > report.json
 たとえば `east:12` と `west:12` は、それぞれの環境で登録した別のタスクです。
 Stratum で全環境を選んで `#12` を検索すると両方が見つかります。
 `west:12` で検索すると、対象を1件に絞れます。
-このタスクのリンクは `stratum.html#task-west:12` です。CSV では `taskKey` 列で区別できます。
+このタスクのリンクは `stratum.html#task-west:12` です。
+CSV では `taskKey` 列で区別できます。
 
 ![架空の3環境で #80 を検索し、laptop:80 を開いた画面](images/compare.ja.png)
 
@@ -69,7 +72,8 @@ Stratum で全環境を選んで `#12` を検索すると両方が見つかり�
 
 画面に「開発用ノート」と表示するには、初期設定で `--display-name "開発用ノート"` を指定します。
 後から変更するときは tabane の `config.json` の最上位にある `displayName` だけを追加または編集します。
-表示名は集計と一緒に共有されます。個人名やホスト名を避け、変更後に再送信して画面を更新してください。
+表示名は集計と一緒に共有されます。
+個人名やホスト名を避け、変更後に再送信して画面を更新してください。
 
 ## ほかの環境の結果も見る
 
@@ -98,7 +102,8 @@ tabane-stratum-sync publish
 
 先に表示側の tabane と tabane-work を更新してください。
 送信側で `tabane-stratum-sync publish --share-task-text` を実行すると、履歴のあるタスクのタイトルと説明の抜粋を暗号化して送ります。
-抜粋には機密情報が残ることがあります。事前にローカルの Stratum で内容を確認してください。
+抜粋には機密情報が残ることがあります。
+事前にローカルの Stratum で内容を確認してください。
 復号後は `tabane work-results export` の出力と表示用 HTML にも抜粋が含まれます。
 
 次回から通常の `tabane-stratum-sync publish` に戻すと、最新の集計から抜粋が外れます。
@@ -110,14 +115,19 @@ tabane-stratum-sync publish
 データを送信せず、台帳の同期と画面の更新を行います。
 
 ```bash
-TABANE_VIEW_DIR="$HOME/tabane-views" tabane-stratum-sync dashboard
+tabane-stratum-sync dashboard
 ```
+
+既定の出力先は `~/.local/state/tabane/views` です。
+`XDG_STATE_HOME` があればその配下の `tabane/views` を使い、`TABANE_VIEW_DIR` を指定するとそのディレクトリを優先します。
+表示専用の環境でも、初回の生成時に空のタスク DB を作成します。
+3ページの生成が終わってから各ファイルを置き換えるため、生成エラーが起きた場合は前回の画面が残ります。
 
 | 開くファイル | 確認できる内容 |
 | --- | --- |
-| index.html | 各環境の利用量、プロジェクトごとの実績、この環境のセッション合計 |
-| work.html | 環境別の件数と、この環境のタスク一覧 |
-| stratum.html | 全環境または選択した環境の実行履歴 |
+| `index.html` | 各環境の利用量、プロジェクトごとの実績、この環境のセッション合計 |
+| `work.html` | 環境別の件数と、この環境のタスク一覧 |
+| `stratum.html` | 全環境または選択した環境の実行履歴 |
 
 `work.html` の操作ボタンはこの環境のタスクだけに作用します。
 同じ番号のタスクがあっても、環境名が違えば別の履歴として表示します。
@@ -129,14 +139,58 @@ TABANE_VIEW_DIR="$HOME/tabane-views" tabane-stratum-sync dashboard
 tabane-work の設定の `boardLinks` には `{"label":"tabane","href":"./index.html"}` と `{"label":"Stratum","href":"./stratum.html"}` を追加します。
 既存のリンクは残し、重複する項目だけ置き換えてください。
 
+## 新しい環境のプロジェクトを確認する
+
+1. 新しい送信元で `tabane-work project list` を実行し、登録したプロジェクトを確認します。
+   `tabane-work results --json --counts-only` に ID が出たら、`tabane-stratum-sync publish` を実行します。
+2. ダッシュボード側で `tabane-stratum-sync dashboard` を実行し、`work.html` を開き直します。
+   ほかの環境の集計を受信すると、既定の設定でも先頭の「結果」に「全環境」と各環境のボタンが表示されます。
+3. 新しい環境を選び、プロジェクト ID と共有時刻（UTC）を確認します。
+   セッションがないプロジェクトも、集計に含まれていれば表示されます。
+
+「結果」の「現在」は画面生成時のローカル DB の値です。
+ほかの環境の行と「プロジェクトと開発環境」の表には、最後に受信した集計を使います。
+「タスク」と「プロジェクト一覧」には、見出しにある環境の登録内容を表示します。
+集計には有効なプロジェクトと直近7日間に更新された停止中のプロジェクトが含まれるため、登録数と集計件数は異なる場合があります。
+
+## 定期更新の設定
+
+すでに定期送信や画面生成を実行している場合は、既存の処理を使います。
+同じ環境で `tabane-work-results.timer` と `tabane-stratum-publish.timer` を併用すると、後から送った件数だけの集計で履歴が消えることがあります。
+
+Linux で新しく設定するときは `./scripts/install.sh --all --user-units` を使い、`systemctl --user daemon-reload` を実行します。
+インストール時にはタイマーを起動しません。
+手動で初回の送信と表示を確認してから、担当する役割の行だけを実行してください。
+
+| 役割 | 有効にするコマンド | 実行時刻 |
+| --- | --- | --- |
+| 件数と実行履歴を送る | `systemctl --user enable --now tabane-stratum-publish.timer` | 毎時22分 |
+| 台帳を読んで3画面を作る | `systemctl --user enable --now tabane-stratum-dashboard.timer` | 毎時05分、20分、35分、50分 |
+
+両方を担当する環境では両方のタイマーを使います。
+利用量の収集は別途 `tabane collect` で行います。
+macOS では同じ役割のコマンドを launchd などで実行します。
+
+```bash
+systemctl --user list-timers 'tabane-stratum-*'
+journalctl --user -u tabane-stratum-publish.service -u tabane-stratum-dashboard.service -n 30
+```
+
+手動で成功して定期実行だけ失敗する場合は、ユーザーサービスから Node.js、Git、台帳の認証情報を利用できるか確認します。
+Node.js を個別に導入した場合は、対象のサービスに `systemctl --user edit` で `[Service]` の `Environment="PATH=..."` を設定します。
+`~/.local/bin`、Node.js のあるディレクトリ、システムのコマンド検索先を絶対パスで指定します。
+出力先を変えた場合は、同じ方法で表示側に `TABANE_VIEW_DIR` も設定します。
+
 ## 更新とトラブル対応
 
+- Rust のビルドで `linking with cc failed` と表示されたら、`command -v cc` で C コンパイラの場所を確認します。
+  同名の別のコマンドが先に見つかる場合は、ビルド時の `PATH` でコンパイラのあるディレクトリを先に指定します。
 - 更新時は3つの作業ディレクトリでそれぞれ `git pull --ff-only` を実行し、インストールを繰り返します。
 - 環境が見つからない場合は、台帳の送信先、公開鍵、送信時の警告を確認します。
   件数だけを送信した環境は Stratum の選択肢に表示されません。
 - セッションが0件のときは、実行したタスクの番号で `tabane-work trace 12 --json` のように確認します。
   ログの場所を変更した場合は `TABANE_WORK_CLAUDE_PROJECTS_DIR` と `TABANE_WORK_CODEX_SESSIONS_DIR` を指定します。
-- 一括導入後は、開発用の端末で `bash scripts/test-stratum.sh` を実行すると、架空の2環境とローカルの Git リポジトリで確認できます。
+- 一括導入後は、開発用の端末で `bash scripts/test-stratum.sh` を実行すると、表示専用の環境、新しい送信元、ローカルの Git リポジトリで確認できます。
 
 画面にはこの環境のタスク名と説明文の一部が含まれます。
 文字列の自動除外だけで機密情報をすべて取り除くことはできません。

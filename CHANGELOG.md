@@ -9,6 +9,11 @@ dispatches coding CLIs (Codex, Claude Code, agy) to separate git worktrees withi
 
 ### Added
 
+- Register one existing Git checkout with `install.sh --register ID REPO BRANCH`. New registrations start paused and `project add --if-new` keeps existing settings.
+
+- Show shared projects in Results on the default board and identify the local environment in the Tasks and Projects headings.
+- Install optional user timers for publishing session metrics and refreshing the dashboard. The first dashboard run initializes an empty local database and a failed page build preserves the previous pages.
+
 - Install the independent Stratum CLI with `scripts/install.sh --all`. Generate a private session explorer and compare read-only environment snapshots on the board.
 
 - Task instructions tell workers not to install packages outside the worktree. npm installs into the nearest

@@ -156,7 +156,7 @@ describe('renderWorkBoard', () => {
     expect(html).not.toContain('/tasks/8/approve');
     expect(html).not.toContain('/tasks/9/approve');
     for (const id of [7, 8, 9]) expect(html).toContain(`action="/api/tasks/${id}/reject"`);
-    expect(html.match(/中・高リスクの提案は/g)).toHaveLength(2);
+    expect(html.match(/中リスクや高リスクの提案は/g)).toHaveLength(2);
   });
 
   it('groups tasks into read-only status lanes with escaped cards, elapsed time and a table fallback', () => {
@@ -259,6 +259,21 @@ describe('renderWorkBoard', () => {
       expect(html).toContain('フォーカス中');
     });
   });
+  it('shows shared results with default settings and labels the local sections', () => {
+    const environments = { local: 'east', displayName: 'Desk <1>', snapshots: [
+      { env: 'west', results: { generatedAt: '2026-01-02T03:04:00Z', days: 7, projects: [] } },
+    ] };
+    const html = renderWorkBoard(board({ environments }));
+    expect(html).toContain('id="res-env-all" checked');
+    expect(html).toContain('<tr class="res-env-1"><td class="res-env">west ');
+    expect(html).toContain('<td colspan="7" class="meta">No projects');
+    for (const id of ['tasks', 'projects']) {
+      expect(html.split(`id="${id}-heading"`)[1]?.split('</h2>')[0]).toContain('Desk &lt;1&gt; (east)');
+    }
+    expect(html).not.toContain('Desk <1>');
+    expect(renderWorkBoard(board({ environments: { ...environments, snapshots: [] } }))).not.toContain('results-heading');
+  });
+
   it('lists the projects of every environment in the results table, with a filter per environment', () => {
     const shared = (id: string, done: number) => ({ id, done, failed: 1, rejected: 0, waiting: { merge: 2, proposals: 0, attention: 3 } });
     const snapshot = (env: string, ids: string[], displayName?: string) => ({

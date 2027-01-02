@@ -117,6 +117,8 @@ const HELP = `Usage: tabane-work <command> [options]
 Workspace commands (tabane-work):
   budget [--kind <kind>] [--json]       Show the pacing budget, active pace and recommended worker
   project list|add|import|enable|pause  Manage tracked repositories and autonomy rules
+  project add --id ID --repo PATH [--branch NAME] [--paused] [--if-new]
+                                        --if-new keeps an existing registration unchanged
   project focus <id> [--minutes 60]     Pause work on a repository during an interactive session
   project unfocus <id>                 Clear the focus period
   project allocate <id> [--feature N --maintenance N --cost N | --clear]  Share of new work by kind (percent)
@@ -344,14 +346,15 @@ function handleProjectAdd(rest: readonly string[], db: WorkDb, rt: CliRuntime): 
       test: { type: 'string' },
       lint: { type: 'string' },
       paused: { type: 'boolean' },
+      'if-new': { type: 'boolean' },
       'site-only': { type: 'boolean' },
       json: { type: 'boolean', default: false },
     },
   });
   const { id, repo } = values;
-  const exists = Boolean(id && db.getProject(id));
+  const existing = id ? db.getProject(id) : null;
   // Only a registered project already has a repository to fall back on.
-  if (!id || repo === '' || (repo === undefined && !exists)) throw new Error('Usage: project add --id <id> --repo <path>');
+  if (!id || repo === '' || (repo === undefined && !existing)) throw new Error('Usage: project add --id <id> --repo <path>');
   const changes: ProjectChanges = {
     repoPath: repo === undefined ? undefined : assertGitWorkTree(db.validateRepoPath(repo)),
     defaultBranch: values.branch,
@@ -362,7 +365,19 @@ function handleProjectAdd(rest: readonly string[], db: WorkDb, rt: CliRuntime): 
     enabled: values.paused ? false : undefined,
     siteOnly: values['site-only'] ? true : undefined,
   };
-  const record = exists ? db.updateProject(id, changes) : db.upsertProject(newProject(id, changes));
+  if (values['if-new']) {
+    if (existing) {
+      if (changes.repoPath && existing.repoPath !== changes.repoPath) {
+        throw new Error('Project ID is registered to a different repository. Check project list.');
+      }
+      writeOut(rt, existing, Boolean(values.json), `Kept project ${existing.id} unchanged.`);
+      return 0;
+    }
+    if (db.listProjects().some((project) => project.repoPath === changes.repoPath)) {
+      throw new Error('Repository is already registered under a different ID. Check project list.');
+    }
+  }
+  const record = existing ? db.updateProject(id, changes) : db.upsertProject(newProject(id, changes));
   writeOut(rt, record, Boolean(values.json), `Saved project ${record.id} (${record.repoPath})`);
   return 0;
 }

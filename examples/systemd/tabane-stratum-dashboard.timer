@@ -1,0 +1,9 @@
+[Unit]
+Description=Refresh the three private tabane dashboard pages
+
+[Timer]
+OnCalendar=*-*-* *:05,20,35,50:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

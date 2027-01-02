@@ -153,7 +153,7 @@ const MESSAGES: Readonly<Record<Lang, BoardMessages>> = {
     lastTaskStarted: (time, age) => `Last task started: ${time} (${age} ago)`,
     resultsHeading: 'Results',
     resultsHeaders: ['Project', 'Done (7d)', 'Failed (7d)', 'Rejected (7d)', 'Awaiting merge', 'Awaiting approval', 'Review issues / recent failures'],
-    inboxHint: 'Check with tabane-work inbox',
+    inboxHint: 'Check local tasks with tabane-work inbox',
     approve: 'Implement',
     reject: 'Reject',
     rejectReason: 'Reason (optional)',
@@ -214,12 +214,12 @@ const MESSAGES: Readonly<Record<Lang, BoardMessages>> = {
     lastTaskStarted: (time, age) => `最終着手 ${time} (${age}前)`,
     resultsHeading: '結果',
     resultsHeaders: ['プロジェクト', '完了（7日）', '失敗（7日）', '却下（7日）', 'マージ待ち', '承認待ち', 'レビューの問題と直近の失敗'],
-    inboxHint: 'tabane-work inbox で確認',
+    inboxHint: 'この環境のタスクは tabane-work inbox で確認できます',
     approve: '実装する',
     reject: '却下する',
     rejectReason: '理由（任意）',
     actionsLabel: (id) => `タスク #${id} の判断`,
-    approveInCli: '中・高リスクの提案は、上のコマンドでワーカーに渡す指示の全文を確かめてから承認してください。',
+    approveInCli: '中リスクや高リスクの提案は、上のコマンドでワーカーに渡す指示の全文を確かめてから承認してください。',
   },
 };
 
@@ -532,6 +532,7 @@ function renderLimitStops(stops: readonly LimitStop[], now: Date, t: BoardMessag
 function renderResults(input: BoardInput, t: BoardMessages): string {
   const { projects, tasks, generatedAt: now } = input;
   const shared = input.environments ? environmentSnapshots(input.environments) : undefined;
+  if (input.boardMode !== 'results' && !shared?.snapshots.some(({ env }) => env !== shared.local)) return '';
   const cells = (counts: readonly number[]): string => counts.map((n) => `<td>${n}</td>`).join('');
   const local = summarizeResults(projects, tasks, { now }).map(({ id, done, failed, rejected, waiting }) => ({
     id: escapeHtml(id),
@@ -568,8 +569,9 @@ function renderResults(input: BoardInput, t: BoardMessages): string {
     { label: `${localName} <span class="badge good">${t.liveCounts}</span>`, choice: localName, rows: local },
     ...others,
   ];
-  const rows = groups.flatMap(({ label, rows: list }, index) =>
-    list.map(({ id, counts }) => `<tr class="res-env-${index}"><td class="res-env">${label}</td><th scope="row">${id}</th>${cells(counts)}</tr>`));
+  const rows = groups.flatMap(({ label, rows: list }, index) => list.length === 0
+    ? [`<tr class="res-env-${index}"><td class="res-env">${label}</td><td colspan="7" class="meta">${t.noProjects}</td></tr>`]
+    : list.map(({ id, counts }) => `<tr class="res-env-${index}"><td class="res-env">${label}</td><th scope="row">${id}</th>${cells(counts)}</tr>`));
   const choices = groups
     .map(({ choice }, index) => `<input type="radio" name="res-env" id="res-env-${index}"><label for="res-env-${index}">${choice}</label>`)
     .join('');
@@ -745,6 +747,9 @@ export function renderWorkBoard(input: BoardInput): string {
   const t = MESSAGES[lang];
   const identity = input.environments ? environmentIdentity(input.environments) : undefined;
   const local = identity?.local;
+  const localLabel = identity
+    ? ` <span class="sub">${lang === 'ja' ? 'この環境' : 'Local'} · ${environmentLabel(identity.local, identity.displayName)}</span>`
+    : '';
   const stratumHref = stratumTaskLink(input.links);
   const workers = [input.budget.workers.claude, input.budget.workers.codex, input.budget.workers.agy];
   const activeTasks = input.tasks.filter((t) => t.status !== 'done' && t.status !== 'rejected');
@@ -770,7 +775,7 @@ ${BOARD_STYLE}
 </header>
 
 <main>
-  ${input.boardMode === 'results' ? renderResults(input, t) : ''}
+  ${renderResults(input, t)}
   ${input.environments ? renderEnvironments(input.environments, lang, stratumHref) : ''}
   ${renderLimitStops(input.limitStops ?? [], input.generatedAt, t)}
   <section aria-labelledby="pacing-heading">
@@ -779,7 +784,7 @@ ${BOARD_STYLE}
   </section>
 
   <section aria-labelledby="tasks-heading">
-    <h2 id="tasks-heading">${t.tasksHeading} <span class="count">${activeTasks.length}</span></h2>
+    <h2 id="tasks-heading">${t.tasksHeading} <span class="count">${activeTasks.length}</span>${localLabel}</h2>
     <div class="board-scroll" role="region" aria-label="${t.lanesRegion}" tabindex="0">
       <div class="kanban">${t.lanes.map((lane) => renderLane(lane, input, t)).join('')}</div>
     </div>
@@ -795,7 +800,7 @@ ${BOARD_STYLE}
   </section>
 
   <section aria-labelledby="projects-heading">
-    <h2 id="projects-heading">${t.projectsHeading} <span class="count">${input.projects.length}</span></h2>
+    <h2 id="projects-heading">${t.projectsHeading} <span class="count">${input.projects.length}</span>${localLabel}</h2>
     <div class="scroll-x" role="region" aria-labelledby="projects-heading" tabindex="0">
       <table>
       <thead><tr>${t.projectHeaders.map((header, i) => `<th${i >= 2 ? ' class="n"' : ''}>${header}</th>`).join('')}</tr></thead>

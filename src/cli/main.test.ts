@@ -112,6 +112,22 @@ describe('tabane-work CLI', () => {
     return path;
   }
 
+  it('keeps a registered checkout unchanged on repeated setup and rejects conflicts', () => {
+    const repo = gitRepo(join(dir, 'existing checkout'));
+    const register = (id: string, path: string) => exec([
+      'project', 'add', '--if-new', '--id', id, '--repo', path, '--branch', 'main', '--paused',
+    ]);
+    expect(register('demo', repo).code).toBe(0);
+    expect(JSON.parse(exec(['project', 'list', '--json']).out)[0].enabled).toBe(false);
+    exec(['project', 'enable', 'demo']);
+    exec(['project', 'add', '--id', 'demo', '--test', 'npm test', '--branch', 'develop']);
+    const before = exec(['project', 'list', '--json']).out;
+    expect(register('demo', repo).out).toContain('Kept');
+    expect(() => register('demo', gitRepo(join(dir, 'other')))).toThrow(/different repository/);
+    expect(() => register('alias', repo)).toThrow(/already registered/);
+    expect(exec(['project', 'list', '--json']).out).toBe(before);
+  });
+
   it('registers and lists a project with --site-only', () => {
     const args = ['project', 'add', '--id', 'demo', '--repo', gitRepo()];
     const added = exec([...args, '--site-only', '--json']);

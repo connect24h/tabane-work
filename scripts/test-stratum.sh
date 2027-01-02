@@ -14,6 +14,13 @@ use_env() {
   mkdir -p "$HOME"
   cd "$HOME"
 }
+# A dashboard-only installation has no local projects and no task DB yet.
+use_env reader
+tabane init --env reader --storage folder --path "$HOME/ledger" --time-zone UTC --account codex=demo > init.log
+tabane-stratum-sync dashboard
+for page in index work stratum; do test -s "$XDG_STATE_HOME/tabane/views/$page.html"; done
+echo 'A dashboard with no local DB started successfully.'
+
 key=()
 for env in east west; do
   use_env "$env"
@@ -87,3 +94,40 @@ use_env east
 TABANE_VIEW_DIR="$HOME/views" tabane-stratum-sync dashboard
 if grep -q PRIVATE-west views/{work,stratum}.html; then exit 1; fi
 echo 'Environment labels, task keys and opt-in preview replacement passed.'
+
+# A new writer can join after the first dashboard build, even without sessions.
+use_env north
+git clone -q "$scratch/remote" ledger
+tabane init --env north --storage git --path "$HOME/ledger" --time-zone UTC --account claude=demo "${key[@]}" > init.log
+git init -q -b main repo
+for id in demo-north next-project; do
+  use_env north
+  tabane-work project add --id "$id" --repo "$HOME/repo" --test true >/dev/null
+  tabane-stratum-sync publish
+  use_env east
+  TABANE_VIEW_DIR="$HOME/views" tabane-stratum-sync dashboard
+  node - "$id" <<'JS'
+const fs = require('node:fs'), assert = require('node:assert/strict');
+const page = fs.readFileSync('views/work.html','utf8');
+const results = page.split('id="results-heading"')[1].split('</section>')[0];
+for (const id of ['demo-east','demo-west','demo-north',process.argv[2]]) assert.ok(results.includes('>'+id+'<'),id);
+assert.ok(!page.split('id="projects-heading"')[1].split('</section>')[0].includes('demo-north'));
+assert.ok(fs.readFileSync('views/index.html','utf8').includes(process.argv[2]));
+JS
+done
+echo 'A new writer without traces and its next project appeared on the existing dashboard.'
+
+# Simulate a failure at the last rendering step and compare all three previous pages.
+mkdir fake
+cat > fake/tabane <<'SH'
+#!/usr/bin/env bash
+if [[ "$1" == build ]]; then exit 42; fi
+exec "$REAL_TABANE" "$@"
+SH
+chmod +x fake/tabane
+cp -R views before
+status=0
+REAL_TABANE="$(command -v tabane)" PATH="$HOME/fake:$PATH" TABANE_VIEW_DIR="$HOME/views" tabane-stratum-sync dashboard || status=$?
+[[ "$status" == 42 ]]
+diff -r before views
+echo 'A failed refresh preserved the previous dashboard.'

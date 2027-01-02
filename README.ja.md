@@ -1,10 +1,12 @@
 # tabane-work
 
+[English](README.md) | [既存の Git プロジェクトを登録する](docs/PROJECTS.ja.md) | [3つのツールを一括導入する](docs/STRATUM.ja.md)
+
 tabane-work は、開発環境ごとにタスクを管理し、Claude、Codex、agy に作業を割り当てる CLI です。
 [tabane](https://github.com/connect24h/tabane) と組み合わせると、各 CLI の残量を見ながら次のタスクを実行できます。
 
 プロジェクト、タスク、実行履歴はローカルの SQLite に保存します。
-タスクの登録や HTML ボードの作成には Node.js だけで十分です。
+既存のリポジトリを登録するには Git と Node.js が必要です。
 
 ![架空の開発環境での残量とタスクの進み具合](docs/images/board.ja.png)
 
@@ -41,8 +43,22 @@ tabane-work results --json --counts-only | tabane work-results publish
 `--counts-only` を省くと直近のタスク名、番号、終了時刻も送信します。
 Linux で件数の共有を毎時実行する場合だけ、ユニット導入後に `systemctl --user enable --now tabane-work-results.timer` を実行します。
 
-`TABANE_WORK_ENVIRONMENTS` に `tabane work-results export` の出力ファイルを指定して `tabane-work board` を実行すると、ボードの見出しにこの環境の名前が出ます。
-「プロジェクトと開発環境」の表は、プロジェクトを行、環境を列にして、どのプロジェクトをどの環境で開発しているかを完了件数で示します。
+ほかの環境のプロジェクトを確認するには、ダッシュボード側で次のコマンドを実行し、生成した `work.html` の先頭にある「結果」で「全環境」を選びます。
+「タスク」と「プロジェクト一覧」には、見出しに記した環境の登録内容だけを表示します。
+
+```bash
+(
+  set -eu
+  umask 077
+  snapshot="$(mktemp)"
+  trap 'rm -f -- "$snapshot"' EXIT
+  tabane work-results export > "$snapshot"
+  TABANE_WORK_ENVIRONMENTS="$snapshot" tabane-work board -o "$HOME/work.html"
+)
+```
+
+Stratum も使う場合は、[送信側とダッシュボード側の定期更新](docs/STRATUM.ja.md#定期更新の設定)で3画面をまとめて更新できます。
+同じ環境では、件数だけを送るタイマーと履歴を送るタイマーのどちらか一方を使います。
 
 ## インストール
 
@@ -151,6 +167,11 @@ push、PR 操作、デプロイは行いません。
 
 ## 初回の操作
 
+既存のリポジトリがある場合は、[登録と集計の確認](docs/PROJECTS.ja.md)に沿って作業コピーを指定してください。
+インストールと同時に登録する場合は `./scripts/install.sh --all --register demo-app "$HOME/src/demo-app" develop` のように指定します。
+新規の登録は一時停止状態です。
+次の例は導入済みの環境で、既定ブランチが `main` のリポジトリを有効な状態で登録します。
+
 ```sh
 tabane-work project add --id demo --repo /path/to/demo
 tabane-work project list
@@ -213,19 +234,37 @@ tabane-work board
 どちらのコマンドにも、既定では `PATH`、`HOME`、`USER`、`LOGNAME`、`SHELL`、`LANG`、`LC_*`、`TZ`、`TERM`、`TMPDIR`、`CI` だけを渡します。
 追加の環境変数が必要なら、その名前を `TABANE_WORK_VERIFY_ENV_PASSTHROUGH` にカンマ区切りで指定します。
 
-検証と依存の準備には、`TMPDIR` として `/var/tmp/tabane-work-<uid>/verify` を渡します。ワーカーとレビューには、同じ所有者専用フォルダ（0700）の下に実行ごとに `worker-tmp/run-*` を作り、`TMPDIR` に指定します。容量の小さなメモリ上の `/tmp` を使い切るのを防ぎ、隠しフォルダを除外するテストでも一時ファイルを見つけられるようにするためです。tsx のキャッシュも `TMPDIR` に従います。
+検証と依存の準備には、`TMPDIR` として `/var/tmp/tabane-work-<uid>/verify` を渡します。
+ワーカーとレビューには、同じ所有者専用フォルダ（0700）の下に実行ごとに `worker-tmp/run-*` を作り、`TMPDIR` に指定します。
+容量の小さなメモリ上の `/tmp` を使い切るのを防ぎ、隠しフォルダを除外するテストでも一時ファイルを見つけられるようにするためです。
+tsx のキャッシュも `TMPDIR` に従います。
 
-保存先を変更するには、`TABANE_WORK_TMP_DIR` にディスク上の既存フォルダを絶対パスで指定します。作業ツリー、ワーカーが書き込める場所、キャッシュの外に置き、`/tmp` 配下のパス、リンク、ドットで始まるフォルダ、既定 ACL を避けてください。macOS での既定値は `/private/var/tmp` です。フォルダが安全に使えない場合や、新規ファイルの権限が指定どおりにならない場合は、理由を示して起動を止めます。ワーカーに書き込みを許すのは実行ごとの専用フォルダだけです。削除前には、実行ごとの状態フォルダに置いた記録と照合します。
+保存先を変更するには、`TABANE_WORK_TMP_DIR` にディスク上の既存フォルダを絶対パスで指定します。
+作業ツリー、ワーカーが書き込める場所、キャッシュの外に置き、`/tmp` 配下のパス、リンク、ドットで始まるフォルダ、既定 ACL を避けてください。
+macOS での既定値は `/private/var/tmp` です。
+フォルダが安全に使えない場合や、新規ファイルの権限が指定どおりにならない場合は、理由を示して起動を止めます。
+ワーカーに書き込みを許すのは実行ごとの専用フォルダだけです。
+削除前には、実行ごとの状態フォルダに置いた記録と照合します。
 
 内蔵ランナーは実行終了時にこのフォルダを削除します。
 `sync` は外部ランナーの終了を確認して専用フォルダを削除し、内蔵ランナーが停止待ちや削除失敗で残したフォルダも再度確認します。
-ワーカーのプロセスグループに動いているプロセスが残っている間と、動いているかを判定できない間は、フォルダを残します。外部ランナーの起動に失敗し、ワーカーが起動した形跡がなければ、その場で削除します。
-削除はフォルダの中のリンクをたどりません。`/proc/self/fd` がない環境では専用フォルダを削除しません。
+ワーカーのプロセスグループに動いているプロセスが残っている間と、動いているかを判定できない間は、フォルダを残します。
+外部ランナーの起動に失敗し、ワーカーが起動した形跡がなければ、その場で削除します。
+削除はフォルダの中のリンクをたどりません。
+`/proc/self/fd` がない環境では専用フォルダを削除しません。
 
-ツールのキャッシュは既定で `~/.cache/tabane-work` に置きます。`XDG_CACHE_HOME`（Prisma などが使います）は `worker/` の下を指し、`NODE_DISABLE_COMPILE_CACHE=1` で Node のコンパイルキャッシュを無効にします。このフォルダにはサンドボックス内のコマンドが書き込めるので、サンドボックスの外で動くワーカー本体がそこからコンパイル済みのコードを読み込まないようにするためです。検証と依存の準備には、サンドボックス内のワーカーのファイルと分けた `verify/` の下を指す `NODE_COMPILE_CACHE` を渡します。
-`PLAYWRIGHT_BROWSERS_PATH` は、利用者自身のキャッシュにあるブラウザを指したままにします。
-`cleanup --yes` は、7日より古いファイルを消し、続いてキャッシュと検証用の一時ファイルが合計2 GB に収まるまで古い順に消します。直近1時間のファイルは容量を理由には消しません。フォルダの中のリンクはたどりません。`/proc/self/fd` がない環境では `worker/` を整理しません。
-キャッシュの場所は `TABANE_WORK_CACHE_DIR`、上限は `TABANE_WORK_CACHE_MAX_AGE_DAYS` と `TABANE_WORK_CACHE_MAX_GB` で変更できます（0 で上限なし）。`TABANE_WORK_CACHE=0` にすると、呼び出し元のキャッシュ設定を引き継ぎます。一時フォルダには引き続き専用の場所を使います。
+ツールのキャッシュは既定で `~/.cache/tabane-work` に置きます。
+`XDG_CACHE_HOME`（Prisma などが使います）は `worker/` の下を指し、`NODE_DISABLE_COMPILE_CACHE=1` で Node.js のコンパイルキャッシュを無効にします。
+このフォルダにはサンドボックス内のコマンドが書き込めるので、サンドボックスの外で動くワーカー本体がそこからコンパイル済みのコードを読み込まないようにするためです。
+検証と依存の準備には、サンドボックス内のワーカーのファイルと分けた `verify/` の下を指す `NODE_COMPILE_CACHE` を渡します。
+`PLAYWRIGHT_BROWSERS_PATH` は、利用者自身のキャッシュにあるブラウザーを指したままにします。
+`cleanup --yes` は、7日より古いファイルを消し、続いてキャッシュと検証用の一時ファイルが合計2 GB に収まるまで古い順に消します。
+直近1時間のファイルは容量を理由には消しません。
+フォルダの中のリンクはたどりません。
+`/proc/self/fd` がない環境では `worker/` を整理しません。
+キャッシュの場所は `TABANE_WORK_CACHE_DIR`、上限は `TABANE_WORK_CACHE_MAX_AGE_DAYS` と `TABANE_WORK_CACHE_MAX_GB` で変更できます（0 で上限なし）。
+`TABANE_WORK_CACHE=0` にすると、呼び出し元のキャッシュ設定を引き継ぎます。
+一時フォルダには引き続き専用の場所を使います。
 サンドボックスがこのフォルダへの書き込みを許さないワーカーや、ワーカーが自分で `/tmp` の下を指定した場合は対象外です。
 更新時、過去に取り込んだ標準テストコマンドは自動検出された可能性があるため解除されます。
 検証を再開するには、`test_command` を明示したマニフェストを再取り込みしてください。
@@ -311,7 +350,7 @@ tabane-work 本体はこれらの操作を行いません。
 
 | コマンド | オプション |
 | --- | --- |
-| `project add` | `--id` と `--repo`（必須）、`--branch`（既定は `main`）、`--priority`（既定は50）、`--concurrency`（既定は1）、`--test`、`--lint`、`--paused`。登録済みの `--id` では指定したオプションだけを変更し、`--repo` は省略できます。 |
+| `project add` | `--id` と `--repo`（必須）、`--branch`（既定は `main`）、`--priority`（既定は50）、`--concurrency`（既定は1）、`--test`、`--lint`、`--paused`。`--if-new` は登録済みの設定を維持します。通常、登録済みの `--id` では指定したオプションだけを変更し、`--repo` は省略できます。 |
 | `project site-only <id> on\|off` | プロジェクトの書き込みタスク（implement、verify、design）を拠点でのみ実行します。登録時は `project add --site-only` で有効にできます。 |
 | `project import` | `--dir`（既定は `manifestsDir`）、`--disable <id,...>`（指定したプロジェクトを一時停止の状態で登録） |
 | `site add <id>` | `--os <linux\|wsl\|macos>` と `--worker <name>`（必須）、登録済みプロジェクトを指定する `--project <id>`、`--account <worker>=<label>`。`--worker`、`--project`、`--account` は繰り返し指定できます。発行したトークンは1回だけ表示します。 |
