@@ -167,11 +167,11 @@ describe('goals', () => {
 
     const task = addTask('demo');
     expect(task.goalId).toBeNull();
-    const closed = db.rejectTask(task.id, 'closed', T0);
-    expect(db.linkTaskToGoal(task.id, goal.id, T1).updatedAt).toBe(closed.updatedAt);
-    expect(db.linkTaskToGoal(task.id, null, T1).updatedAt).toBe(closed.updatedAt);
-    expect(db.linkTaskToGoal(task.id, goal.id).goalId).toBe(goal.id);
-    expect(db.linkTaskToGoal(task.id, null).goalId).toBeNull();
+    expect(db.linkTaskToGoal(task.id, goal.id, T0).updatedAt).toBe(T0.toISOString());
+    expect(db.linkTaskToGoal(task.id, null, T1).updatedAt).toBe(T1.toISOString());
+    const closed = db.rejectTask(task.id, 'closed', T1);
+    expect(db.linkTaskToGoal(task.id, goal.id, T2)).toMatchObject({ goalId: goal.id, updatedAt: closed.updatedAt });
+    expect(db.linkTaskToGoal(task.id, null, T2)).toMatchObject({ goalId: null, updatedAt: closed.updatedAt });
   });
 
   it('refuses links to a goal of another project, a closed goal or a missing one', () => {

@@ -753,8 +753,12 @@ export class WorkDb {
     const task = this.getTask(taskId);
     if (!task) throw new Error(`Task not found: ${taskId}`);
     if (goalId !== null) this.goals.assertLinkable(goalId, task.projectId);
+    // Reports use updated_at for both closed outcomes and the start of rework approval waits.
     this.db.prepare(`UPDATE tasks SET goal_id = ?,
-      updated_at = CASE WHEN status IN ('done', 'rejected', 'failed') THEN updated_at ELSE ? END
+      updated_at = CASE
+        WHEN status IN ('done', 'rejected', 'failed') THEN updated_at
+        WHEN status = 'proposed' AND review_status = 'needs_fix' THEN updated_at
+        ELSE ? END
       WHERE id = ?`).run(goalId, now.toISOString(), taskId);
     return this.getTask(taskId)!;
   }

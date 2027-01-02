@@ -236,6 +236,29 @@ describe('weekly report', () => {
     expect(JSON.stringify(report())).not.toContain('Private task');
   });
 
+  it('preserves the re-proposal date when linking and unlinking a goal', () => {
+    insertTask(db, { id: 1, status: 'review', review: 'running', created: at('10-01') });
+    db.prepare('UPDATE tasks SET review_pardev_run = ?, review_pardev_task = ? WHERE id = ?').run('run', 'task', 1);
+    const store = new WorkDb(dbPath);
+    const pendingSince = at('11-11');
+    function expectPending() {
+      const snapshot = report();
+      expect(snapshot.overall.approvalPending).toEqual({ count: 1, oldestAt: pendingSince });
+      expect(snapshot.staleProposals).toEqual([{ taskId: 1, projectId: 'alpha', pendingSince }]);
+    }
+    try {
+      const goal = store.goals.add('alpha', { title: 'Faster reviews', metric: 'hours' }, new Date(at('11-01')));
+      store.proposeTaskRework(1, { reviewNotes: 'Add tests' }, new Date(pendingSince));
+      expectPending();
+      store.linkTaskToGoal(1, goal.id, new Date(at('12-09')));
+      expectPending();
+      store.linkTaskToGoal(1, null, new Date(at('12-10')));
+      expectPending();
+    } finally {
+      store.close();
+    }
+  });
+
   it('reads a live WAL and legacy schema without migrating or modifying the data', () => {
     db.exec('PRAGMA user_version = 2');
     insertTask(db, { id: 1, status: 'proposed', created: at('10-01') });
