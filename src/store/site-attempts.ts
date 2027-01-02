@@ -54,7 +54,10 @@ export const siteClaimSchema = z.strictObject({
   baseRef: z.string().min(1).optional(),
   worker: z.enum(WORKER_NAMES).optional(),
 });
-export const siteHeartbeatSchema = z.strictObject({ freeDiskGb: z.number().nonnegative().nullish() });
+export const siteHeartbeatSchema = z.strictObject({
+  freeDiskGb: z.number().nonnegative().nullish(),
+  worker: z.enum(WORKER_NAMES).optional(),
+});
 const generation = z.number().int().positive();
 export const siteProgressSchema = z.strictObject({ generation, note: z.string() });
 const resultSchema = z.strictObject({
@@ -102,6 +105,8 @@ type ClaimOperation = z.infer<typeof siteClaimSchema> & {
   readonly policy?: SiteClaimPolicy;
 };
 
+type HeartbeatOperation = z.infer<typeof siteHeartbeatSchema> & { readonly action: 'heartbeat' };
+
 type ClaimCandidate =
   | { readonly task: TaskRecord; readonly worker: WorkerName; readonly skippedForQuota: boolean }
   | { readonly action: 'claim_empty' | 'claim_no_quota' };
@@ -115,7 +120,7 @@ type Report = { readonly id: string; readonly generation: number } & (
 );
 export type SiteOperation =
   | ClaimOperation
-  | { readonly action: 'heartbeat'; readonly freeDiskGb?: number | null | undefined }
+  | HeartbeatOperation
   | Report;
 
 export type SiteOperationReply = { readonly kind: 'claimed'; readonly claim: SiteClaim }
@@ -187,7 +192,7 @@ export class SiteAttemptStore {
         case 'claim':
           return this.claim(auth.id, operation, now);
         case 'heartbeat':
-          this.heartbeat(auth.id, operation.freeDiskGb, now);
+          this.heartbeat(auth.id, operation, now);
           return { kind: 'ok' };
         default:
           return this.report(auth.id, operation, now);
@@ -359,14 +364,17 @@ export class SiteAttemptStore {
     return attempt;
   }
 
-  private heartbeat(siteId: string, freeDiskGb: number | null | undefined, now: Date): void {
+  private heartbeat(siteId: string, { freeDiskGb, worker }: HeartbeatOperation, now: Date): void {
     const at = now.toISOString();
     this.db.prepare(`
       UPDATE sites SET last_seen_at = ?, free_disk_gb = CASE WHEN ? THEN ? ELSE free_disk_gb END,
         updated_at = ? WHERE id = ?
     `).run(at, freeDiskGb === undefined ? 0 : 1, freeDiskGb ?? null, at, siteId);
-    this.db.prepare("UPDATE site_attempts SET expires_at = ? WHERE site_id = ? AND status = 'running'")
-      .run(expiresAt(now), siteId);
+    // Clients that predate the worker field omit it, so their heartbeats still extend every running attempt.
+    this.db.prepare(`
+      UPDATE site_attempts SET expires_at = ? WHERE site_id = ? AND status = 'running'
+        AND (? OR task_id IN (SELECT id FROM tasks WHERE assigned_worker = ?))
+    `).run(expiresAt(now), siteId, worker === undefined ? 1 : 0, worker ?? null);
   }
 
   private report(siteId: string, report: Report, now: Date): SiteOperationReply {

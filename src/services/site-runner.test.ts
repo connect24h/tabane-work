@@ -404,6 +404,11 @@ describe('site runner with the central API', () => {
     makeRepository();
     createTask();
     const ticks = heartbeatTicks();
+    const senders: unknown[] = [];
+    interceptFetch((path, init) => {
+      if (path === '/v1/heartbeat') senders.push(JSON.parse(String(init?.body)).worker);
+      return undefined;
+    });
     const worker = async ({ cwd }: { cwd: string }) => {
       now = new Date(NOW + 4 * 60_000);
       await ticks.advance('waiting');
@@ -416,6 +421,27 @@ describe('site runner with the central API', () => {
       once: true, worker, tests: async () => {}, wait: ticks.wait,
     })).toBe(0);
     expect(db.siteAttempts.list()[0]?.result?.status).toBe('succeeded');
+    // One heartbeat comes from the poll before the claim and one from the running attempt.
+    expect(senders).toEqual(['codex', 'codex']);
+  });
+
+  it('leaves another worker’s lease unchanged when polling the same site', async () => {
+    createTask();
+    const signal = new AbortController().signal;
+    const codex = createSiteClient(loadConfig());
+    await codex.heartbeat(signal);
+    const claim = await codex.claim(signal);
+    now = new Date(NOW + 5 * 60_000);
+    writeConfig({ worker: 'claude' });
+    const worker = vi.fn();
+
+    expect(await runSite(loadConfig(), { once: true, worker })).toBe(0);
+
+    expect(worker).not.toHaveBeenCalled();
+    expect(db.sites.get(SITE_ID)?.lastSeenAt).toBe(now.toISOString());
+    expect(db.siteAttempts.list()).toMatchObject([
+      { id: claim?.attempt.id, status: 'running', expiresAt: new Date(NOW + 10 * 60_000).toISOString() },
+    ]);
   });
 
   it('interrupts the worker and stops before pushing when a heartbeat is rejected', async () => {

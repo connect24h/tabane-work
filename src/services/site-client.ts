@@ -75,7 +75,8 @@ export function createSiteClient(config: SiteRunConfig) {
       const reading = measureFreeDisk(config.workDir);
       const freeDiskGb = 'freeBytes' in reading ? reading.freeBytes / BYTES_PER_GB : null;
       await post(config, {
-        path: '/v1/heartbeat', body: siteHeartbeatSchema.parse({ freeDiskGb }), signal, statuses: [204],
+        path: '/v1/heartbeat', body: siteHeartbeatSchema.parse({ freeDiskGb, worker: config.worker }),
+        signal, statuses: [204],
       });
     },
     async claim(signal: AbortSignal): Promise<SiteClaim | null> {

@@ -416,6 +416,55 @@ describe('site API over HTTP', () => {
     expect((await post(`${route}/result`, { ...result, generation: 1 })).status).toBe(409);
   });
 
+  it('expires a stopped worker’s attempt after 10 minutes while another worker at the site keeps polling', async () => {
+    const candidate = task();
+    const { attempt } = await claim(a, { worker: 'codex' });
+    for (const [minutes, freeDiskGb] of [[5, 21], [9, 22]] as const) {
+      now = leaseEnd(minutes);
+      expect((await post('/v1/heartbeat', { freeDiskGb, worker: 'claude' })).status).toBe(204);
+      expect((await post('/v1/claim', { worker: 'claude' })).status).toBe(204);
+      expect(db.sites.get(a.id)).toMatchObject({ freeDiskGb, lastSeenAt: now.toISOString() });
+    }
+    now = new Date(leaseEnd(10).getTime() - 1);
+    await post('/v1/heartbeat', { worker: 'claude' });
+    expect(db.siteAttempts.list()).toMatchObject([
+      { id: attempt.id, status: 'running', expiresAt: leaseEnd(10).toISOString() },
+    ]);
+
+    now = leaseEnd(10);
+    await post('/v1/heartbeat', { worker: 'claude' });
+
+    expect(db.siteAttempts.list()).toMatchObject([
+      { id: attempt.id, status: 'expired', expiresAt: leaseEnd(10).toISOString() },
+    ]);
+    expect(db.getTask(candidate.id)).toMatchObject({ status: 'running', assignedWorker: 'codex' });
+  });
+
+  it.each([
+    { sender: 'the assigned worker', body: { worker: 'codex' } },
+    { sender: 'a client that sends no worker', body: {} },
+  ])('extends only the site’s own attempt on a heartbeat from $sender', async ({ body }) => {
+    project('demo', { concurrency: 2 });
+    task();
+    task();
+    const { attempt } = await claim(a, { worker: 'codex' });
+    const other = (await claim(b, { worker: 'codex' })).attempt;
+    now = leaseEnd(9);
+    expect((await post('/v1/heartbeat', { ...body, freeDiskGb: 21 })).status).toBe(204);
+    expect(db.sites.get(a.id)).toMatchObject({ freeDiskGb: 21, lastSeenAt: now.toISOString() });
+
+    now = leaseEnd(10);
+    await post('/v1/heartbeat', { worker: 'claude' });
+
+    const attempts = db.siteAttempts.list();
+    expect(attempts.find(({ id }) => id === attempt.id)).toMatchObject({
+      status: 'running', expiresAt: leaseEnd(19).toISOString(),
+    });
+    expect(attempts.find(({ id }) => id === other.id)).toMatchObject({
+      status: 'expired', expiresAt: leaseEnd(10).toISOString(),
+    });
+  });
+
   it.each(['expired', 'reported', 'running'] as const)('respects project review concurrency when the site lease is %s', async (status) => {
     const candidate = task();
     const implementation = db.markTaskRunning(candidate.id, {
@@ -460,6 +509,7 @@ describe('site API over HTTP', () => {
     expect((await request('/v1/claim', a, { body: ' '.repeat(65_537) })).status).toBe(413);
     expect((await request('/v1/claim', a, { body: '{' })).status).toBe(400);
     expect((await post('/v1/heartbeat', { freeDiskGb: -1 })).status).toBe(400);
+    expect((await post('/v1/heartbeat', { worker: 'unknown' })).status).toBe(400);
     expect((await post(`/v1/attempts/${attempt.id}/result`, { ...result, generation: 1, summary: '字'.repeat(2001) })).status).toBe(400);
     expect((await post(`/v1/attempts/${attempt.id}/result`, { ...result, generation: 1, status: 'done' })).status).toBe(400);
   });
