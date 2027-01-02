@@ -19,7 +19,8 @@ Usage: install.sh [--all | --with-tabane DIR --with-stratum DIR] [--user-units]
   --register      Add one existing Git checkout, initially paused. Keep existing settings.
   --user-units    Install optional Linux user units without enabling them.
   --enable        Install the user units, then enable+start the default operating set in one
-                  step: the dispatch scanner, the morning digest and one sender timer.
+                  step: the dispatch scanner, the morning digest and one sender timer. Also
+                  enables linger (loginctl) so the timers run without an active login session.
   --sender KIND   Which sender to enable with --enable: results (encrypted counts, default),
                   stratum (counts and session metrics) or none. Enable only one sender.
 HELP
@@ -135,6 +136,11 @@ if "$systemd"; then
     fi
   done
   if "$enable"; then
+    # Persist the user manager via linger so the timers fire without an active login session.
+    if command -v loginctl >/dev/null 2>&1; then
+      loginctl enable-linger "$(id -un)" 2>/dev/null \
+        || printf 'Could not enable linger; run: sudo loginctl enable-linger %s (otherwise timers fire only during an active login session).\n' "$(id -un)" >&2
+    fi
     timers=(tabane-work-dispatch.timer tabane-work-morning.timer)
     case "$sender" in
       results) timers+=(tabane-work-results.timer) ;;

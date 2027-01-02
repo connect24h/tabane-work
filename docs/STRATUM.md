@@ -47,7 +47,7 @@ Keep existing scheduled jobs if they already publish or refresh the dashboard. C
 
 For a new Linux installation, run `./scripts/install.sh --all --user-units` and `systemctl --user daemon-reload`. Check the first manual run before enabling the timers for the roles this host performs. A host can perform both roles.
 
-To install the units and enable the default operating set (dispatch scanner, morning digest and one sender) in one step, run `./scripts/install.sh --all --enable`. It enables `tabane-work-results.timer` as the sender; pass `--sender stratum` for counts and session metrics, or `--sender none` to skip the sender. Enable only one sender per environment.
+To install the units and enable the default operating set (dispatch scanner, morning digest and one sender) in one step, run `./scripts/install.sh --all --enable`. It enables `tabane-work-results.timer` as the sender; pass `--sender stratum` for counts and session metrics, or `--sender none` to skip the sender. Enable only one sender per environment. `--enable` also turns on linger (`loginctl enable-linger`) for the current user so the timers keep firing without an active login session; if linger cannot be set, the installer prints the `sudo loginctl enable-linger` command to run.
 
 | Role | Command | Schedule |
 | --- | --- | --- |
