@@ -1,4 +1,5 @@
 import { parseArgs } from 'node:util';
+import { z } from 'zod';
 import { terminalSafe } from '../render/terminal-text.ts';
 import { GOAL_STATUSES, type GoalChanges, type GoalRecord, type GoalStatus } from '../store/goals.ts';
 import type { WorkDb } from '../store/work-db.ts';
@@ -50,7 +51,18 @@ function parseId(positionals: readonly string[], usage: string): number {
   return id;
 }
 
+const goalTextSchema = z.string().trim().min(1).max(200);
+const dueSchema = z.union([z.iso.date(), z.literal('none')]);
+
 function changesFrom(values: Partial<Record<keyof typeof VALUE_OPTIONS | keyof typeof TEXT_OPTIONS, string>>): GoalChanges {
+  for (const key of ['title', 'metric'] as const) {
+    if (values[key] !== undefined && !goalTextSchema.safeParse(values[key]).success) {
+      throw new Error(`--${key} must be 1 to 200 characters`);
+    }
+  }
+  if (values.due !== undefined && !dueSchema.safeParse(values.due).success) {
+    throw new Error('--due must be a valid calendar date (YYYY-MM-DD) or none');
+  }
   const pick = <T>(key: string, value: T | undefined): Record<string, T> => (value === undefined ? {} : { [key]: value });
   return {
     ...pick('title', values.title),
@@ -80,7 +92,7 @@ function handleAdd(args: readonly string[], db: WorkDb, rt: Output): number {
     args: [...args],
     options: { project: { type: 'string' }, ...TEXT_OPTIONS, ...VALUE_OPTIONS, json: { type: 'boolean', default: false } },
   });
-  if (!values.project || !values.title || !values.metric) {
+  if (!values.project || values.title === undefined || values.metric === undefined) {
     throw new Error('Usage: goal add --project <id> --title <title> --metric <metric> [--baseline N] [--target N] [--current N] [--due YYYY-MM-DD]');
   }
   const { title, metric, ...rest } = changesFrom(values);

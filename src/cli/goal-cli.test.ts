@@ -62,6 +62,26 @@ describe('goal CLI', () => {
     expect(exec(['goal', 'list', '--status', 'all']).out).toContain('achieved');
   });
 
+  it.each([
+    ['--due', '2026-02-30', '--due must be a valid calendar date (YYYY-MM-DD) or none'],
+    ['--due', '2026-2-01', '--due must be a valid calendar date (YYYY-MM-DD) or none'],
+    ['--title', '', '--title must be 1 to 200 characters'],
+    ['--title', 'x'.repeat(201), '--title must be 1 to 200 characters'],
+    ['--metric', '   ', '--metric must be 1 to 200 characters'],
+    ['--metric', 'x'.repeat(201), '--metric must be 1 to 200 characters'],
+  ])('rejects invalid %s on add and update without changing goals (case %#)', (option, value, message) => {
+    const id = addGoal();
+    const list = () => exec(['goal', 'list', '--status', 'all', '--json']).out;
+    const original = list();
+    const add = ['goal', 'add', '--project', 'demo'];
+    if (option !== '--title') add.push('--title', 'New goal');
+    if (option !== '--metric') add.push('--metric', 'Count');
+    for (const cmd of [add, ['goal', 'update', String(id), '--current', '8']]) {
+      expect(() => exec([...cmd, option, value])).toThrow(new Error(message));
+      expect(list()).toBe(original);
+    }
+  });
+
   it('refuses malformed numbers, statuses and missing arguments', () => {
     const id = addGoal();
     expect(() => exec(['goal', 'update', String(id), '--target', '12abc'])).toThrow(/Invalid number "12abc"/);

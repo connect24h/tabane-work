@@ -845,10 +845,16 @@ describe('tabane-work CLI', () => {
     expect(JSON.parse(ok.out)).toMatchObject({ priority: 70 });
   });
 
-  it('persists optional verification requirements and rejects invalid or unavailable checks', () => {
+  it.each(['add', 'propose'])('rejects invalid --require without creating a task on task %s', (sub) => {
+    exec(['project', 'add', '--id', 'demo', '--repo', gitRepo()]);
+    expect(() => exec(['task', sub, '--project', 'demo', '--title', 'Example', '--require', 'unknown']))
+      .toThrow(new Error('--require must be test, lint, or both'));
+    expect(JSON.parse(exec(['task', 'list', '--json']).out)).toEqual([]);
+  });
+
+  it('persists optional verification requirements and rejects unavailable checks', () => {
     exec(['project', 'add', '--id', 'demo', '--repo', gitRepo(), '--test', 'true']);
     const cmd = ['task', 'propose', '--project', 'demo', '--title', 'Example', '--require'];
-    expect(() => exec([...cmd, 'unknown'])).toThrow();
     expect(() => exec([...cmd, 'both'])).toThrow(/lint/i);
     expect(() => exec([...cmd, 'test', '--kind', 'research'])).toThrow(/implement/);
     exec([...cmd, 'test']);

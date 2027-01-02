@@ -659,11 +659,13 @@ function handleTask(args: readonly string[], db: WorkDb, { cfg, rt }: ProjectCli
     if (!values.project || !values.title) {
       throw new Error(`Usage: task ${sub} --project <id> --title <title> [--desc <text>]`);
     }
+    const requiredCheck = requiredCheckSchema.optional().safeParse(values.require);
+    if (!requiredCheck.success) throw new Error('--require must be test, lint, or both');
     const created = db.createTask({
       projectId: values.project,
       title: values.title,
       description: values.desc,
-      ...(values.require === undefined ? {} : { requiredCheck: requiredCheckSchema.parse(values.require) }),
+      ...(requiredCheck.data === undefined ? {} : { requiredCheck: requiredCheck.data }),
       kind: asEnum<TaskKind>(values.kind, TASK_KINDS, 'implement'),
       category: asEnum<TaskCategory>(values.category, TASK_CATEGORIES, 'feature'),
       risk: asEnum<TaskRisk>(values.risk, TASK_RISKS, 'medium'),
