@@ -41,7 +41,7 @@ export function handleMorning(args: readonly string[], dbPath: string, rt: CliRu
   const { done, rework, verificationSkipped } = report.last24h;
   const text = values.json ? JSON.stringify(report, null, 2) : [
     row('要判断', report.decisions),
-    row('レビュー通過・取り込み待ち', report.reviewPassed),
+    row('レビュー通過（取り込み待ち）', report.reviewPassed),
     row(`失敗（直近${DEFAULT_WINDOW_DAYS}日）`, report.failed),
     '直近24時間',
     row('完了', done),
