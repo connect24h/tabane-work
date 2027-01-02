@@ -160,6 +160,28 @@ describe('weekly report', () => {
     expect(markdown).toContain('- #8（alpha） 2026-11-11');
   });
 
+  it.each([
+    { status: 'proposed' },
+    { status: 'ready' },
+    { status: 'proposed', review: 'needs_fix', rounds: 1, runs: [at('12-06')], updated: at('12-07') },
+  ])('counts manual completion without a review wait for %o', (task) => {
+    insertTask(db, { id: 1, created: at('12-05'), ...task });
+    const store = new WorkDb(dbPath);
+    try {
+      store.markTaskDone(1, 'completed', new Date(at('12-08')));
+    } finally {
+      store.close();
+    }
+    expect(report().overall).toMatchObject({ done: 1, medianReviewWaitMs: null });
+
+    insertTask(db, { id: 2, status: 'done', created: at('12-05'), started: at('12-08'),
+      finished: at('12-08', 1), updated: at('12-08', 3) });
+    const result = report();
+    const expected = { done: 2, medianReviewWaitMs: 2 * HOUR };
+    expect(result.overall).toMatchObject(expected);
+    expect(result.projects).toContainEqual(expect.objectContaining({ projectId: 'alpha', ...expected }));
+  });
+
   it('measures only the retry when a running task is manually completed', () => {
     insertTask(db, { id: 1, status: 'failed', created: at('12-05'), started: at('12-06'),
       finished: at('12-06', 1), updated: at('12-06', 1), runs: [at('12-06')] });

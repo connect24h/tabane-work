@@ -118,6 +118,8 @@ function taskMetrics(
 ): Omit<Metrics, 'disk'> {
   const outcomes = tasks.filter((task) => inPeriod(task.updatedAt, period));
   const done = outcomes.filter((task) => task.status === 'done');
+  // Manual completion fills finishedAt even if only a previous attempt has run.
+  const startedDone = done.filter((task) => task.startedAt !== null);
   const rejected = outcomes.filter((task) => task.status === 'rejected');
   const failed = tasks.filter((task) => task.status === 'failed' && inPeriod(task.finishedAt, period));
   const byKind: Partial<Record<FailureKind, number>> = { implement: 0, scan: 0 };
@@ -133,7 +135,7 @@ function taskMetrics(
     rejected: rejected.length,
     failed: { total: failed.length, byKind },
     medianExecutionMs: median(finished.map((task) => elapsed(task.startedAt, task.finishedAt))),
-    medianReviewWaitMs: median([...done, ...rejected].map((task) => elapsed(task.finishedAt, task.updatedAt))),
+    medianReviewWaitMs: median([...startedDone, ...rejected].map((task) => elapsed(task.finishedAt, task.updatedAt))),
     rework: { needsFix: returned, reviewed: reviewed.length, rate: reviewed.length ? returned / reviewed.length : null },
     rerunTasks: tasks.filter((task) => task.runCount >= 2 && inPeriod(task.lastRunAt, period)).length,
     acceptanceBySource: acceptanceBySource(tasks, period),
