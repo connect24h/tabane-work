@@ -57,7 +57,10 @@ it('previews without changing HEAD, applies only the reviewed patch once', () =>
   expect(mergeLocal(db, 'demo', true)).toEqual([]);
 });
 
-it.each(['review', 'worker', 'dirty', 'branch', 'policy', 'focus', 'advanced'])('holds on %s changes', reason => {
+it.each([
+  ['review', 'missing-evidence'], ['worker', 'patch-changed'], ['dirty', 'target-changed'], ['branch', 'target-changed'],
+  ['policy', 'policy'], ['focus', 'policy'], ['advanced', 'target-changed'],
+])('holds on %s changes', (reason, code) => {
   review(reason === 'review');
   if (reason === 'worker') writeFileSync(join(tree, 'code.txt'), 'different');
   if (reason === 'dirty') writeFileSync(join(repo, 'pending'), 'local');
@@ -66,15 +69,34 @@ it.each(['review', 'worker', 'dirty', 'branch', 'policy', 'focus', 'advanced'])(
   if (reason === 'focus') db.setProjectFocus('demo', new Date(Date.now() + 60_000).toISOString());
   if (reason === 'policy') db.upsertProject({ ...db.getProject('demo')!, autonomy: DEFAULT_AUTONOMY });
   const head = git('rev-parse', 'HEAD');
-  expect(mergeLocal(db, 'demo', true)[0]?.state).toBe('held');
+  expect(mergeLocal(db, 'demo', false)).toEqual([{ id, state: 'held', reason: code }]);
+  expect(mergeLocal(db, 'demo', true)).toEqual([{ id, state: 'held', reason: code }]);
   expect(git('rev-parse', 'HEAD')).toBe(head);
   expect(db.getTask(id)?.status).toBe('review');
 });
 
-it.each(['sensitive', 'symlink'])('holds unsupported %s changes in preview and apply', reason => {
+it.each([['sensitive', 'sensitive-path'], ['symlink', 'unsupported-entry']])('holds unsupported %s changes in preview and apply', (reason, code) => {
   if (reason === 'symlink') symlinkSync('code.txt', join(tree, 'link'));
   else writeFileSync(join(tree, '.env'), 'fixture');
   review();
-  for (const apply of [false, true]) expect(mergeLocal(db, 'demo', apply)[0]?.state).toBe('held');
+  for (const apply of [false, true]) expect(mergeLocal(db, 'demo', apply)).toEqual([{ id, state: 'held', reason: code }]);
   expect(git('rev-parse', 'HEAD')).toBe(base);
+});
+
+it('reports an in-progress Git operation', () => {
+  review();
+  writeFileSync(join(repo, '.git', 'MERGE_HEAD'), `${base}\n`);
+  for (const apply of [false, true]) expect(mergeLocal(db, 'demo', apply)).toEqual([{ id, state: 'held', reason: 'git-in-progress' }]);
+  expect(git('rev-parse', 'HEAD')).toBe(base);
+});
+
+it('maps unexpected errors to a generic reason without their text', () => {
+  review();
+  const secret = join(root, 'private-detail');
+  db.validateRepoPath = () => { throw new Error(secret); };
+  for (const apply of [false, true]) {
+    const results = mergeLocal(db, 'demo', apply);
+    expect(results).toEqual([{ id, state: 'held', reason: 'unknown' }]);
+    expect(JSON.stringify(results)).not.toContain('private-detail');
+  }
 });

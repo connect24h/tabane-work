@@ -134,7 +134,21 @@ systemctl --user enable --now tabane-work-merge@demo.timer
 
 Only low-risk implementations with `--require test` or `--require both` qualify. The built-in runner requires passing tests and approval by a different CLI. It creates one commit from the reviewed patch and fast-forwards the local default branch. It skips Git hooks and does not push, manage PRs or deploy.
 
-Preview shows `ready` and successful integration reports `merged`. Changes to the patch between verification, review and integration, a moved base or a dirty checkout result in `held`. Inspect with `task diff <id>`. Stop the timer with `systemctl --user disable --now tabane-work-merge@demo.timer`.
+Preview shows `ready` and successful integration reports `merged`. Anything else is `held` with a fixed `reason` code, for example `[{"id":12,"state":"held","reason":"target-changed"}]`. `ready` and `merged` results have no `reason`. The exit code is 0 in every case.
+
+| `reason` | Meaning |
+| --- | --- |
+| `policy` | The project or task does not qualify: paused or focused project, autonomy not `auto`, quiet hours, risk, required check, reviewer or verification result. |
+| `missing-evidence` | No reviewed patch is recorded for the current review. |
+| `target-changed` | The default branch is not checked out, has moved from the task's base, or the checkout has local changes. |
+| `git-in-progress` | A merge, rebase, cherry-pick, revert or bisect is in progress. |
+| `patch-changed` | The worktree patch is empty, binary, or differs from the reviewed patch. |
+| `sensitive-path` | The patch touches a sensitive path such as `.env`, credentials or key files. |
+| `unsupported-entry` | The patch adds a symlink or submodule. |
+| `git-error` | Git refused an operation. |
+| `unknown` | Any other failure. Details are withheld so no paths or error text reach the output. |
+
+Inspect with `task diff <id>`. Stop the timer with `systemctl --user disable --now tabane-work-merge@demo.timer`.
 
 ## Start with a local project
 

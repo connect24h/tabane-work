@@ -142,6 +142,7 @@ Workspace commands (tabane-work):
   task approve <id> [--yes]             Show the worker prompt, then confirm (--yes without a terminal)
   task link <id> <goal-id|none>         Link a task to an active goal of its project (task add --goal <id> too)
   merge-local --project <id> [--apply]  Preview or integrate verified low-risk changes locally
+                                       Prints ready, merged or held; held results carry a fixed reason code
   morning [--json] [--save]             Show pending decisions and the last 24 hours of activity
   inbox [--json]                        Show tasks waiting for a decision and recent failures
   results [--json] [--counts-only] [--days 7]  Summarize project outcomes and waiting tasks

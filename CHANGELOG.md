@@ -10,6 +10,8 @@ coding CLIs (Codex, Claude Code, agy) to separate git worktrees within a pacing 
 
 ### Added
 
+- `merge-local` reports a fixed `reason` code with each `held` result, such as `policy`, `target-changed` or `patch-changed`. Other failures report `unknown` without error text.
+
 - Register one existing Git checkout with `install.sh --register ID REPO BRANCH`. New registrations start paused and `project add --if-new` keeps existing settings.
 
 - Show shared projects in Results on the default board and identify the local environment in the Tasks and Projects headings.

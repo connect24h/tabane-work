@@ -13,6 +13,20 @@ import { openTrustedWorktree, readWorktreePatch, type TrustedWorktree } from './
 
 const oid = z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/);
 
+export const HELD_REASONS = ['policy', 'missing-evidence', 'target-changed', 'git-in-progress', 'patch-changed',
+  'sensitive-path', 'unsupported-entry', 'git-error', 'unknown'] as const;
+export type HeldReason = typeof HELD_REASONS[number];
+export type LocalMergeResult = { id: number; state: 'ready' | 'merged' } | { id: number; state: 'held'; reason: HeldReason };
+
+// Only these fixed codes leave this module. Messages from any other error may contain paths or Git output.
+class Held extends Error {
+  readonly reason: HeldReason;
+  constructor(reason: HeldReason) {
+    super(reason);
+    this.reason = reason;
+  }
+}
+
 export function patchDigest(content: string): string {
   return createHash('sha256').update(content).digest('hex');
 }
@@ -36,18 +50,28 @@ function git(repo: string, args: string[], options: { index?: string; input?: st
   const result = spawnSync('git', [...SAFE_GIT_ARGS, '-C', repo, ...args], {
     env, encoding: 'utf8', input: options.input, timeout: 30_000, maxBuffer: MAX_GIT_OUTPUT_BYTES,
   });
-  if (result.status !== 0) throw new Error('Git refused the operation');
+  if (result.status !== 0) throw new Held('git-error');
   return result.stdout.trimEnd();
 }
 
 function cleanTarget(repo: string, branch: string, base: string): void {
   if (git(repo, ['symbolic-ref', 'HEAD']) !== `refs/heads/${branch}`
     || git(repo, ['rev-parse', 'HEAD']) !== base || git(repo, ['status', '--porcelain', '--untracked-files=normal', '--ignore-submodules=none'])) {
-    throw new Error('Target changed');
+    throw new Held('target-changed');
   }
   const admin = git(repo, ['rev-parse', '--absolute-git-dir']);
   for (const marker of ['MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'rebase-apply', 'rebase-merge', 'sequencer', 'BISECT_LOG']) {
-    if (existsSync(join(admin, marker))) throw new Error('Git operation in progress');
+    if (existsSync(join(admin, marker))) throw new Held('git-in-progress');
+  }
+}
+
+// A complete patch is refused only when an untracked file has a sensitive name.
+function completePatch(tree: TrustedWorktree, base: string): string {
+  try {
+    return readWorktreePatch(tree, base, { forReview: true, requireComplete: true });
+  } catch (error) {
+    if (error instanceof Error && error.message === 'Incomplete review patch') throw new Held('sensitive-path');
+    throw error;
   }
 }
 
@@ -59,17 +83,17 @@ function candidate(db: WorkDb, task: TaskRecord) {
     || !task.reviewWorker || task.reviewWorker === task.assignedWorker
     || !task.requiredCheck || task.requiredCheck === 'lint' || checkBlocker(project, task.requiredCheck)
     || isInQuietHours(new Date(), project.quietHours, loadLocalConfig().timeZone)
-    || !/^configured verification( and lint)? passed$/.test(task.verificationSummary ?? '')) throw new Error('Policy');
+    || !/^configured verification( and lint)? passed$/.test(task.verificationSummary ?? '')) throw new Held('policy');
   const digest = db.reviewedDigest(task.id);
-  if (!digest) throw new Error('Missing evidence');
+  if (!digest) throw new Held('missing-evidence');
   const base = oid.parse(task.baseCommit);
   const repo = db.validateRepoPath(project.repoPath);
   const branch = project.defaultBranch;
   cleanTarget(repo, branch, base);
   const tree = openTrustedWorktree(repo, db.validateRepoPath(task.worktreePath));
-  const input = readWorktreePatch(tree, base, { forReview: true, requireComplete: true });
+  const input = completePatch(tree, base);
   if (!input || input.includes('\uFFFD') || /^Binary files /m.test(input) || patchDigest(input) !== digest) {
-    throw new Error('Unsupported or changed patch');
+    throw new Held('patch-changed');
   }
   return { repo, branch, base, input, id: task.id };
 }
@@ -86,10 +110,10 @@ function integrate({ repo, branch, base, input, id }: ReturnType<typeof candidat
     git(repo, ['apply', '--cached', '--whitespace=nowarn', '-'], { ...options, input });
     const paths = git(repo, ['diff', '--cached', '--no-renames', '--name-only', '-z', base], options);
     if (!paths || paths.split('\0').some(path => /(^|\/)(\.env|\.git|credentials|id_)|\.(pem|key)$/i.test(path))) {
-      throw new Error('Sensitive path');
+      throw new Held('sensitive-path');
     }
     const raw = git(repo, ['diff', '--cached', '--raw', '--no-renames', '-z', base], options);
-    if (/(^|\0):\d+ (120000|160000) /.test(raw)) throw new Error('Unsupported entry');
+    if (/(^|\0):\d+ (120000|160000) /.test(raw)) throw new Held('unsupported-entry');
     if (!apply) return;
     git(repo, ['read-tree', base], { index });
     git(repo, ['apply', '--cached', '--whitespace=nowarn', '-'], { index, input });
@@ -97,21 +121,22 @@ function integrate({ repo, branch, base, input, id }: ReturnType<typeof candidat
     const commit = oid.parse(git(repo, ['commit-tree', tree, '-p', base, '-m', `Integrate reviewed task #${id}`]));
     cleanTarget(repo, branch, base);
     git(repo, ['merge', '--ff-only', '--no-overwrite-ignore', '--no-autostash', commit]);
-    if (git(repo, ['rev-parse', 'HEAD']) !== commit) throw new Error('Target moved');
+    if (git(repo, ['rev-parse', 'HEAD']) !== commit) throw new Held('target-changed');
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
 }
 
-export function mergeLocal(db: WorkDb, projectId: string, apply: boolean) {
+export function mergeLocal(db: WorkDb, projectId: string, apply: boolean): LocalMergeResult[] {
   return db.listTasks({ projectId, status: 'review' }).filter(task => task.reviewStatus === 'passed').map(task => {
     const id = task.id;
     try {
-      if (apply) db.applyLocalMerge(id, current => integrate(candidate(db, current), true));
-      else integrate(candidate(db, task), false);
+      if (!apply) integrate(candidate(db, task), false);
+      else if (!db.reviewedDigest(id)) throw new Held('missing-evidence');
+      else db.applyLocalMerge(id, current => integrate(candidate(db, current), true));
       return { id, state: apply ? 'merged' : 'ready' };
-    } catch {
-      return { id, state: 'held' };
+    } catch (error) {
+      return { id, state: 'held', reason: error instanceof Held ? error.reason : 'unknown' };
     }
   });
 }
