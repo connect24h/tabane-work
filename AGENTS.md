@@ -6,7 +6,7 @@
 
 - **Never hardcode** machine-specific absolute home paths, personal emails, internal repository names, Slack channel IDs, hostnames, API keys, tokens, or private keys in code, tests, docs, or examples.
 - Put all local overrides (`protectedPaths`, `manifestsDir`, `defaultDisabledProjects`, `timeZone`) in `~/.config/tabane-work/config.json` (mode `0600`, outside this repo) or environment variables.
-- Always run `pnpm check` before committing. `pnpm check` runs `tsc`, `eslint`, `vitest`, and `scripts/privacy-audit.mjs`.
+- Always run `pnpm check` before committing. `pnpm check` runs `tsc`, `eslint`, `scripts/privacy-audit.mjs`, `vitest`, and the trace-explorer tests (`node --test scripts/trace-explorer/test.mjs`).
 
 ## Coding Standards
 

@@ -27,7 +27,6 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm check
-      - run: node --test scripts/trace-explorer/test.mjs
       - run: pnpm pack --out dist/tabane-work.tgz
       - run: npm install --prefix dist/smoke --offline --ignore-scripts --no-audit --no-fund ./dist/tabane-work.tgz
       - run: node scripts/smoke-package.mjs dist/smoke/node_modules/tabane-work/dist/tabane-work.mjs
@@ -47,7 +46,6 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm check
-      - run: node --test scripts/trace-explorer/test.mjs
       - run: pnpm pack --out dist/tabane-work.tgz
       - run: npm install --prefix dist/smoke --offline --ignore-scripts --no-audit --no-fund ./dist/tabane-work.tgz
       - run: node scripts/smoke-package.mjs dist/smoke/node_modules/tabane-work/dist/tabane-work.mjs
