@@ -465,6 +465,18 @@ describe('tabane-work CLI', () => {
     expect(lines.slice(1)).toEqual([expect.stringContaining('below the 20 GB minimum')]);
   });
 
+  it.each(['abc', '0', '101', '1.5', '', '1e1'])('rejects --max "%s" before reading the quota', (raw) => {
+    const readStatus = vi.fn(() => MOCK_STATUS);
+    expect(() => exec(['dispatch', '--max', raw], { readStatus }))
+      .toThrow(new Error(`--max must be an integer from 1 to 100 (got "${raw}")`));
+    expect(readStatus).not.toHaveBeenCalled();
+    expect(existsSync(dbPath)).toBe(false);
+  });
+
+  it.each(['1', '5', '100'])('accepts --max %s for dry-run dispatch', (raw) => {
+    expect(exec(['dispatch', '--dry-run', '--max', raw]).code).toBe(0);
+  });
+
   it('approves proposals at dispatch when autoApprove is on, but not in a dry run', () => {
     vi.stubEnv('TABANE_WORK_STATE_DIR', join(dir, 'state'));
     vi.stubEnv('TABANE_WORK_PACE', 'conserve');
@@ -715,6 +727,12 @@ describe('tabane-work CLI', () => {
     expect(refreshed).not.toContain('Stopped by limits');
   });
 
+  it.each(['0', '70000', 'abc', '', '1.5', '1e3'])('rejects --port "%s" before starting the board server', (raw) => {
+    const rt = { stdout: { write: () => {} }, stderr: { write: () => {} }, dbPath };
+    expect(() => startServe(['--port', raw], rt))
+      .toThrow(new Error(`--port must be an integer from 1 to 65535 (got "${raw}")`));
+  });
+
   it('refuses to serve without board actions in the config', () => {
     expect(() => startServe([], { stdout: { write: () => {} }, stderr: { write: () => {} }, dbPath }))
       .toThrow(/boardActions/);
@@ -847,7 +865,7 @@ describe('tabane-work CLI', () => {
   it('persists optional verification requirements and rejects invalid or unavailable checks', () => {
     exec(['project', 'add', '--id', 'demo', '--repo', gitRepo(), '--test', 'true']);
     const cmd = ['task', 'propose', '--project', 'demo', '--title', 'Example', '--require'];
-    expect(() => exec([...cmd, 'unknown'])).toThrow();
+    expect(() => exec([...cmd, 'unknown'])).toThrow(new Error('--require must be test, lint or both'));
     expect(() => exec([...cmd, 'both'])).toThrow(/lint/i);
     expect(() => exec([...cmd, 'test', '--kind', 'research'])).toThrow(/implement/);
     exec([...cmd, 'test']);

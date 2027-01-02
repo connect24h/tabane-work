@@ -389,6 +389,14 @@ function parseIntegerOption(raw: string): number | null {
   return Number.isSafeInteger(parsed) ? parsed : null;
 }
 
+function parsePositiveOption(flag: string, raw: string, max: number): number {
+  const parsed = z.number().int().min(1).max(max).safeParse(parseIntegerOption(raw));
+  if (!parsed.success) {
+    throw new Error(`${flag} must be an integer from 1 to ${max} (got ${JSON.stringify(raw)})`);
+  }
+  return parsed.data;
+}
+
 function parseTaskId(args: readonly string[], usage: string): number {
   const raw = args[0];
   const id = raw && /^[1-9]\d*$/.test(raw) ? Number(raw) : NaN;
@@ -658,11 +666,13 @@ function handleTask(args: readonly string[], db: WorkDb, { cfg, rt }: ProjectCli
     if (!values.project || !values.title) {
       throw new Error(`Usage: task ${sub} --project <id> --title <title> [--desc <text>]`);
     }
+    const requiredCheck = requiredCheckSchema.optional().safeParse(values.require);
+    if (!requiredCheck.success) throw new Error('--require must be test, lint or both');
     const created = db.createTask({
       projectId: values.project,
       title: values.title,
       description: values.desc,
-      ...(values.require === undefined ? {} : { requiredCheck: requiredCheckSchema.parse(values.require) }),
+      ...(requiredCheck.data === undefined ? {} : { requiredCheck: requiredCheck.data }),
       kind: asEnum<TaskKind>(values.kind, TASK_KINDS, 'implement'),
       category: asEnum<TaskCategory>(values.category, TASK_CATEGORIES, 'feature'),
       risk: asEnum<TaskRisk>(values.risk, TASK_RISKS, 'medium'),
@@ -707,7 +717,7 @@ function handleTask(args: readonly string[], db: WorkDb, { cfg, rt }: ProjectCli
   throw new Error(`Unknown task subcommand: ${sub}`);
 }
 
-function handleDispatch(args: readonly string[], db: WorkDb, { cfg, rt }: ProjectCliContext): number {
+function parseDispatchOptions(args: readonly string[]) {
   const { values } = parseArgs({
     args: [...args],
     options: {
@@ -718,6 +728,13 @@ function handleDispatch(args: readonly string[], db: WorkDb, { cfg, rt }: Projec
       json: { type: 'boolean', default: false },
     },
   });
+  return {
+    ...values,
+    maxDispatch: values.max === undefined ? undefined : parsePositiveOption('--max', values.max, 100),
+  };
+}
+
+function handleDispatch(values: ReturnType<typeof parseDispatchOptions>, db: WorkDb, { cfg, rt }: ProjectCliContext): number {
   // Read the quota before taking `now`: an observation stamped after `now` does not count as fresh.
   const { status, now, budget, diagnostics } = readBudget(cfg, rt);
   // Claims left by a dispatcher that stopped before launching would otherwise hold project slots forever.
@@ -732,7 +749,7 @@ function handleDispatch(args: readonly string[], db: WorkDb, { cfg, rt }: Projec
     now,
     pace: cfg.pace,
     timeZone: cfg.timeZone,
-    ...(values.max === undefined ? {} : { maxDispatch: z.coerce.number().int().min(1).max(100).parse(values.max) }),
+    ...(values.maxDispatch === undefined ? {} : { maxDispatch: values.maxDispatch }),
     allowAutoScan: Boolean(values['allow-auto-scan']),
     interactiveWorkers: cfg.interactiveCap ? detectInteractiveWorkers() : new Set(),
     ...(cfg.workers ? { allowedWorkers: new Set(cfg.workers) } : {}),
@@ -877,10 +894,11 @@ function handleBoard(args: readonly string[], db: WorkDb, cfg: LocalConfig, rt: 
  */
 export function startServe(args: readonly string[], rt: CliRuntime): Server {
   const { values } = parseArgs({ args: [...args], options: { port: { type: 'string' } } });
+  const requestedPort = values.port === undefined ? undefined : parsePositiveOption('--port', values.port, 65535);
   const cfg = loadLocalConfig();
   const actions = cfg.boardActions;
   if (!actions) throw new Error('serve needs boardActions in the local config (url, origin, returnUrl).');
-  const port = values.port === undefined ? actions.port : z.coerce.number().int().min(1).max(65535).parse(values.port);
+  const port = requestedPort ?? actions.port;
   if (actions.proxyKeyFile !== undefined && (statSync(actions.proxyKeyFile).mode & 0o077) !== 0) {
     throw new Error(`The proxy key file ${actions.proxyKeyFile} must not be readable by other users (mode 0600).`);
   }
@@ -952,9 +970,11 @@ export function runCli(argv: readonly string[], rt: CliRuntime): number {
   if (cmd === 'morning') return handleMorning(argv.slice(1), rt.dbPath ?? defaultDbPath(), rt);
   if (cmd === 'report') return handleReport(argv.slice(1), rt);
 
+  const dispatch = cmd === 'dispatch' ? parseDispatchOptions(argv.slice(1)) : undefined;
   const cfg = loadLocalConfig();
   const db = new WorkDb(rt.dbPath ?? defaultDbPath(), cfg.protectedPaths);
   try {
+    if (dispatch) return handleDispatch(dispatch, db, { cfg, rt });
     switch (cmd) {
       case 'merge-local': {
         const { values } = parseArgs({ args: argv.slice(1), options: {
@@ -975,8 +995,6 @@ export function runCli(argv: readonly string[], rt: CliRuntime): number {
         return handleInbox(argv.slice(1), db, rt);
       case 'results':
         return handleResults(argv.slice(1), db, rt);
-      case 'dispatch':
-        return handleDispatch(argv.slice(1), db, { cfg, rt });
       case 'sync':
         return handleSync(argv.slice(1), db, rt);
       case 'board':
