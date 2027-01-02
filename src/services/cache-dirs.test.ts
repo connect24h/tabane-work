@@ -1,4 +1,4 @@
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -200,6 +200,17 @@ describe('pruneCache', () => {
   }
   const env = (extra: NodeJS.ProcessEnv = {}) => ({ TABANE_WORK_CACHE_DIR: dir, TABANE_WORK_TMP_DIR: dir, ...extra });
 
+  it('keeps a newly initialized Git repository usable in verification scratch space', () => {
+    const { TMPDIR } = verificationProcessEnvironment(env());
+    const repo = join(TMPDIR, 'repo');
+    execFileSync('git', ['init', '-q', repo]);
+    const old = file(join(TMPDIR, 'expired', 'nested', 'old'), 9 * DAY_MS);
+
+    expect(pruneCache({ env: env(), now }).files).toBe(1);
+    expect(existsSync(dirname(dirname(old)))).toBe(false);
+    expect(execFileSync('git', ['rev-parse', '--git-dir'], { cwd: repo, encoding: 'utf8' }).trim()).toBe('.git');
+  });
+
   it('includes verification scratch files in cache limits but leaves worker runs to sync', () => {
     const { TMPDIR } = verificationProcessEnvironment(env());
     const old = file(join(TMPDIR, 'tsx', 'old'), 9 * DAY_MS);
@@ -289,6 +300,14 @@ describe('pruneCache', () => {
     pruneCache({ env: env({ TABANE_WORK_CACHE_MAX_AGE_DAYS: '1' }), now });
     expect(existsSync(outside)).toBe(true);
     expect(existsSync(join(dir, 'outside', 'empty'))).toBe(true);
+  });
+
+  it.runIf(canPinDirectories())('removes a tree containing only empty folders', () => {
+    const run = join(dir, 'run');
+    mkdirSync(join(run, 'nested', 'empty'), { recursive: true });
+
+    expect(removeCacheTree(run, () => true)).toBe(true);
+    expect(existsSync(run)).toBe(false);
   });
 
   it.runIf(canPinDirectories())('removes a whole folder only when it is the expected one, and never through a link', () => {

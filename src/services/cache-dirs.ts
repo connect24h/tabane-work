@@ -144,10 +144,18 @@ export function listCacheFiles(dir: string, prefix = '', found: CachedFile[] = [
 }
 
 /**
- * Removes the listed files, and the directories left empty, deepest first. `dir` itself stays: running processes
+ * Removes the listed files and only directories emptied by these removals. `dir` itself stays: running processes
  * may still use it. The tree is walked again, so a folder that became a link since the listing is not entered.
  */
 export function removeCacheFiles(dir: string, doomed: ReadonlyMap<string, number>, prefix = ''): PruneResult {
+  if (doomed.size === 0) return { files: 0, bytes: 0 };
+  return removeEntries(dir, prefix, { doomed, removeEmpty: false });
+}
+
+function removeEntries(
+  dir: string, prefix: string, options: { doomed: ReadonlyMap<string, number>; removeEmpty: boolean },
+): PruneResult {
+  const { doomed, removeEmpty } = options;
   const pinned = pinDirectory(dir);
   let files = 0;
   let bytes = 0;
@@ -158,11 +166,11 @@ export function removeCacheFiles(dir: string, doomed: ReadonlyMap<string, number
       const path = prefix + name;
       try {
         if (lstatSync(child, { throwIfNoEntry: false })?.isDirectory()) {
-          const below = removeCacheFiles(child, doomed, `${path}/`);
+          const below = removeEntries(child, `${path}/`, options);
           files += below.files;
           bytes += below.bytes;
           // Fails on a folder that is not empty, and on a link that took its place.
-          rmdirSync(child);
+          if (removeEmpty || below.files > 0) rmdirSync(child);
         } else if (doomed.has(path)) {
           // Removes a link itself, never what it points to.
           unlinkSync(child);
@@ -191,7 +199,8 @@ export function removeCacheTree(dir: string, accept: (stat: BigIntStats) => bool
     if (!accept(fstatSync(fd, { bigint: true }))) return false;
     // The trailing dot reopens the pinned folder itself; the descriptor's own entry is a link and would be refused.
     const pinned = `${FD_ROOT}/${fd}/.`;
-    removeCacheFiles(pinned, new Map(listCacheFiles(pinned).map((file) => [file.path, file.size])));
+    const doomed = new Map(listCacheFiles(pinned).map((file) => [file.path, file.size]));
+    removeEntries(pinned, '', { doomed, removeEmpty: true });
     // Fails if anything is left, and on a link that took the folder's place.
     rmdirSync(dir);
     return true;

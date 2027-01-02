@@ -75,6 +75,7 @@ describe('tabane-work CLI', () => {
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), 'tabane-work-cli-'));
     dbPath = join(dir, 'work.db');
+    vi.stubEnv('TABANE_WORK_TMP_DIR', dir);
     vi.stubEnv('TABANE_WORK_CONFIG', join(dir, 'config.json'));
     vi.stubEnv('TABANE_CONFIG_DIR', join(dir, 'tabane'));
     vi.stubEnv('TABANE_WORK_ENVIRONMENTS', undefined);
